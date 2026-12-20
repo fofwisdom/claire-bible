@@ -32,7 +32,7 @@ T = TypeVar("T")
 DB_BUSY_TIMEOUT_MS = 30000
 DB_BUSY_TIMEOUT_SEC = 30.0
 
-SCHEMA_VERSION = 95
+SCHEMA_VERSION = 96
 SCHEMA_LINEAGE = "claire-bible/common"
 PAIR_REVIEW_BACKFILL_KEY = "pair_review_backfill_v38"
 RETIRED_SCHEMA_VERSIONS = frozenset({12})
@@ -730,6 +730,35 @@ CREATE INDEX IF NOT EXISTS idx_propositions_kb_pred
 CREATE INDEX IF NOT EXISTS idx_propositions_contradiction
     ON propositions(kb_id, contradiction_group_id)
     WHERE contradiction_group_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS contradiction_groups (
+    group_id TEXT PRIMARY KEY,
+    kb_id INTEGER NOT NULL,
+    category TEXT NOT NULL CHECK (category IN ('conflict', 'schema_mismatch')),
+    kind TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    title TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    witness_json TEXT NOT NULL,
+    resolution_hint TEXT NOT NULL,
+    proposition_count INTEGER NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_contradiction_groups_kb
+    ON contradiction_groups(kb_id, category, kind);
+
+CREATE TABLE IF NOT EXISTS contradiction_group_members (
+    group_id TEXT NOT NULL,
+    proposition_id TEXT NOT NULL,
+    kb_id INTEGER NOT NULL,
+    role TEXT NOT NULL DEFAULT '',
+    step_order INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (group_id, proposition_id)
+);
+CREATE INDEX IF NOT EXISTS idx_contradiction_group_members_kb
+    ON contradiction_group_members(kb_id, group_id);
+CREATE INDEX IF NOT EXISTS idx_contradiction_group_members_prop
+    ON contradiction_group_members(kb_id, proposition_id);
 
 CREATE TABLE IF NOT EXISTS proposition_evidence (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1861,6 +1890,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_v93_public_crawling_settings(conn)
     _migrate_v94_moved_locked(conn)
     _migrate_v95_strip_heatmap_matrix(conn)
+    _migrate_v96_contradiction_groups(conn)
     _migrate_v33_knowledge_federation_limits(conn)
     _migrate_judged_counts(conn)
     _purge_markdown_bodies(conn)
@@ -4316,6 +4346,42 @@ def _migrate_v95_strip_heatmap_matrix(conn: sqlite3.Connection) -> None:
             "UPDATE documents SET meta=? WHERE id=?",
             (json.dumps(meta, ensure_ascii=False), row["id"]),
         )
+
+
+def _migrate_v96_contradiction_groups(conn: sqlite3.Connection) -> None:
+    """v96: create contradiction_groups and contradiction_group_members tables and indexes. Idempotent."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS contradiction_groups (
+            group_id TEXT PRIMARY KEY,
+            kb_id INTEGER NOT NULL,
+            category TEXT NOT NULL CHECK (category IN ('conflict', 'schema_mismatch')),
+            kind TEXT NOT NULL,
+            severity TEXT NOT NULL,
+            title TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            witness_json TEXT NOT NULL,
+            resolution_hint TEXT NOT NULL,
+            proposition_count INTEGER NOT NULL,
+            updated_at REAL NOT NULL
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_contradiction_groups_kb ON contradiction_groups(kb_id, category, kind)")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS contradiction_group_members (
+            group_id TEXT NOT NULL,
+            proposition_id TEXT NOT NULL,
+            kb_id INTEGER NOT NULL,
+            role TEXT NOT NULL DEFAULT '',
+            step_order INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (group_id, proposition_id)
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_contradiction_group_members_kb ON contradiction_group_members(kb_id, group_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_contradiction_group_members_prop ON contradiction_group_members(kb_id, proposition_id)")
 
 
 _WORLDVIEW_SOURCE_DECL = "TEXT CHECK (worldview_source IN ('extracted', 'llm_judged', 'human_curated'))"
@@ -6870,6 +6936,78 @@ def set_proposition_contradiction_group(conn: sqlite3.Connection, proposition_id
     if commit:
         conn.commit()
     return updated
+
+
+def replace_kb_contradiction_groups(
+    conn: sqlite3.Connection,
+    *,
+    kb_id: int,
+    groups: Sequence[Mapping[str, Any]],
+    updated_at: float | None = None,
+    commit: bool = True,
+) -> int:
+    """Replace all contradiction_groups and contradiction_group_members rows for kb_id."""
+    if not _table_exists(conn, "contradiction_groups") or not _table_exists(conn, "contradiction_group_members"):
+        return 0
+    ts = float(updated_at) if updated_at is not None else time.time()
+    kid = int(kb_id)
+    conn.execute("DELETE FROM contradiction_group_members WHERE kb_id = ?", (kid,))
+    conn.execute("DELETE FROM contradiction_groups WHERE kb_id = ?", (kid,))
+    inserted = 0
+    for grp in groups:
+        gid = str(grp["group_id"])
+        cat = str(grp.get("category") or "conflict")
+        if cat not in ("conflict", "schema_mismatch"):
+            cat = "conflict"
+        kind = str(grp.get("kind") or "contradiction")
+        severity = str(grp.get("severity") or ("warning" if cat == "schema_mismatch" else "high"))
+        title = str(grp.get("title") or kind)
+        reason = str(grp.get("reason") or "")
+        witness_obj = grp.get("witness")
+        witness_json = witness_obj if isinstance(witness_obj, str) else json.dumps(witness_obj if isinstance(witness_obj, dict) else {}, ensure_ascii=False)
+        resolution_hint = str(grp.get("resolution_hint") or "")
+        prop_ids = list(dict.fromkeys(str(pid) for pid in (grp.get("proposition_ids") or ()) if pid))
+        prop_count = int(grp.get("proposition_count", len(prop_ids)))
+        conn.execute(
+            """
+            INSERT INTO contradiction_groups
+            (group_id, kb_id, category, kind, severity, title, reason, witness_json, resolution_hint, proposition_count, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (gid, kid, cat, kind, severity, title, reason, witness_json, resolution_hint, prop_count, ts),
+        )
+        raw_members = grp.get("members") or ()
+        seen_members: set[str] = set()
+        if raw_members:
+            for item in raw_members:
+                pid, role, step_order = str(item[0]), str(item[1]), int(item[2])
+                if not pid or pid in seen_members:
+                    continue
+                seen_members.add(pid)
+                conn.execute(
+                    """
+                    INSERT INTO contradiction_group_members
+                    (group_id, proposition_id, kb_id, role, step_order)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (gid, pid, kid, role, step_order),
+                )
+        for pid in prop_ids:
+            if pid in seen_members:
+                continue
+            seen_members.add(pid)
+            conn.execute(
+                """
+                INSERT INTO contradiction_group_members
+                (group_id, proposition_id, kb_id, role, step_order)
+                VALUES (?, ?, ?, '', 0)
+                """,
+                (gid, pid, kid),
+            )
+        inserted += 1
+    if commit:
+        conn.commit()
+    return inserted
 
 
 def _merge_temporal_summary(existing_vf: object, existing_vt: object, norm_vf: str | None, norm_vt: str | None) -> tuple[str | None, str | None, str | None, str | None]:

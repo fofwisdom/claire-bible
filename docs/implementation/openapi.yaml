@@ -1588,6 +1588,89 @@ paths:
           schema:
             type: string
           description: "Optional ISO-8601 UTC/date instant for half-open [valid_from, valid_to) filtering."
+  "/api/v1/kbs/{kb}/contradictions":
+    get:
+      tags:
+        - "Graph & Search"
+      summary: "List persisted logical conflicts and schema mismatches"
+      description: "Return Schema v96 contradiction groups separated into logical conflicts (minimal witness cycles, reciprocals, disjoint relations, temporal overlaps) and pattern-grouped schema mismatches."
+      operationId: v1GetContradictions
+      x-claire-access: read
+      x-claire-surface: system
+      x-claire-capability: read
+      security:
+        - OAuth2:
+            - readonly
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: "List persisted logical conflicts and schema mismatches"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ContradictionListResponse"
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: "Request payload failed schema validation."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: kb
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Knowledge base selector: 'personal' for the authenticated caller's personal KB, or an 18-digit external KB number."
+        - name: category
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - conflict
+              - schema_mismatch
+          description: "Optional category filter."
+        - name: include_inferred
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: true
+          description: "Include rule-inferred assertions."
+        - name: as_of
+          in: query
+          required: false
+          schema:
+            type: string
+          description: "Optional ISO-8601 UTC/date instant for half-open [valid_from, valid_to) filtering."
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 100
+          description: "Maximum groups to return (1-500)."
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 0
+          description: "Pagination offset."
   "/api/v1/kbs/{kb}/entities":
     get:
       tags:
@@ -5981,6 +6064,513 @@ components:
         - total
       title: BridgeSuggestionListResponse
       type: object
+    ConsolidatedObservationItem:
+      additionalProperties: false
+      description: "Deduplicated/clustered observation entry with mention and document counts."
+      properties:
+        canonical_text:
+          title: "Canonical Text"
+          type: string
+        mention_count:
+          title: "Mention Count"
+          type: integer
+        doc_count:
+          title: "Doc Count"
+          type: integer
+        doc_ids:
+          items:
+            type: string
+          title: "Doc Ids"
+          type: array
+        worldview:
+          anyOf:
+            - enum:
+                - real
+                - fictional
+              type: string
+            - type: "null"
+          default: null
+          title: Worldview
+        worldview_disputed:
+          default: false
+          title: "Worldview Disputed"
+          type: boolean
+        proposition_ids:
+          items:
+            type: string
+          title: "Proposition Ids"
+          type: array
+        variants:
+          items:
+            "$ref": "#/components/schemas/ConsolidatedObservationVariant"
+          title: Variants
+          type: array
+      required:
+        - canonical_text
+        - mention_count
+        - doc_count
+      title: ConsolidatedObservationItem
+      type: object
+    ConsolidatedObservationVariant:
+      additionalProperties: false
+      description: "Raw observation variant merged into a consolidated observation cluster."
+      properties:
+        text:
+          title: Text
+          type: string
+        proposition_id:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Proposition Id"
+        doc_ids:
+          items:
+            type: string
+          title: "Doc Ids"
+          type: array
+        worldview:
+          anyOf:
+            - enum:
+                - real
+                - fictional
+              type: string
+            - type: "null"
+          default: null
+          title: Worldview
+      required:
+        - text
+      title: ConsolidatedObservationVariant
+      type: object
+    ConsolidatedRelationItem:
+      additionalProperties: false
+      description: "Adjacent relation grouped by (direction, relation, target_id) with aggregated evidence."
+      properties:
+        id:
+          title: Id
+          type: string
+        name:
+          title: Name
+          type: string
+        type:
+          title: Type
+          type: string
+        relation:
+          title: Relation
+          type: string
+        direction:
+          enum:
+            - in
+            - out
+          title: Direction
+          type: string
+        evidence_count:
+          title: "Evidence Count"
+          type: integer
+        doc_count:
+          title: "Doc Count"
+          type: integer
+        doc_ids:
+          items:
+            type: string
+          title: "Doc Ids"
+          type: array
+        origins:
+          items:
+            type: string
+          title: Origins
+          type: array
+        inferred:
+          default: false
+          title: Inferred
+          type: boolean
+        provisional:
+          default: false
+          title: Provisional
+          type: boolean
+        valid_from:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Valid From"
+        valid_to:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Valid To"
+        proposition_ids:
+          items:
+            type: string
+          title: "Proposition Ids"
+          type: array
+        quotes:
+          items:
+            "$ref": "#/components/schemas/ConsolidatedRelationQuote"
+          title: Quotes
+          type: array
+        contradiction_group_id:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Contradiction Group Id"
+        contradiction_kind:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Contradiction Kind"
+        contradiction_category:
+          anyOf:
+            - enum:
+                - conflict
+                - schema_mismatch
+              type: string
+            - type: "null"
+          default: null
+          title: "Contradiction Category"
+        relation_worldview:
+          anyOf:
+            - enum:
+                - real
+                - fictional
+              type: string
+            - type: "null"
+          default: null
+          title: "Relation Worldview"
+        worldview_disputed:
+          default: false
+          title: "Worldview Disputed"
+          type: boolean
+      required:
+        - id
+        - name
+        - type
+        - relation
+        - direction
+        - evidence_count
+        - doc_count
+      title: ConsolidatedRelationItem
+      type: object
+    ConsolidatedRelationQuote:
+      additionalProperties: false
+      description: "Source document quote supporting a consolidated relation row."
+      properties:
+        document_id:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Document Id"
+        doc_title:
+          default: ""
+          title: "Doc Title"
+          type: string
+        quote:
+          default: ""
+          title: Quote
+          type: string
+      title: ConsolidatedRelationQuote
+      type: object
+    ContradictionAssertionItem:
+      additionalProperties: false
+      description: "Hydrated assertion row inside a contradiction or schema mismatch group."
+      properties:
+        prop_id:
+          title: "Prop Id"
+          type: string
+        from_id:
+          title: "From Id"
+          type: string
+        from_label:
+          title: "From Label"
+          type: string
+        from_type:
+          default: ""
+          title: "From Type"
+          type: string
+        predicate:
+          title: Predicate
+          type: string
+        to_id:
+          title: "To Id"
+          type: string
+        to_label:
+          title: "To Label"
+          type: string
+        to_type:
+          default: ""
+          title: "To Type"
+          type: string
+        origin:
+          default: asserted
+          title: Origin
+          type: string
+        rule_id:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Rule Id"
+        valid_from:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Valid From"
+        valid_to:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Valid To"
+        role:
+          default: ""
+          title: Role
+          type: string
+        step_order:
+          default: 0
+          title: "Step Order"
+          type: integer
+        doc_ids:
+          items:
+            type: string
+          title: "Doc Ids"
+          type: array
+        doc_id:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Doc Id"
+        doc_title:
+          default: ""
+          title: "Doc Title"
+          type: string
+        quote:
+          default: ""
+          title: Quote
+          type: string
+      required:
+        - prop_id
+        - from_id
+        - from_label
+        - predicate
+        - to_id
+        - to_label
+      title: ContradictionAssertionItem
+      type: object
+    ContradictionGroupItem:
+      additionalProperties: false
+      description: "Schema v96 contradiction or schema mismatch group with witness and evidence."
+      properties:
+        group_id:
+          title: "Group Id"
+          type: string
+        kb_id:
+          title: "Kb Id"
+          type: integer
+        category:
+          enum:
+            - conflict
+            - schema_mismatch
+          title: Category
+          type: string
+        kind:
+          title: Kind
+          type: string
+        severity:
+          title: Severity
+          type: string
+        title:
+          title: Title
+          type: string
+        reason:
+          title: Reason
+          type: string
+        resolution_hint:
+          title: "Resolution Hint"
+          type: string
+        proposition_count:
+          title: "Proposition Count"
+          type: integer
+        updated_at:
+          title: "Updated At"
+          type: number
+        witness:
+          "$ref": "#/components/schemas/ContradictionWitness"
+        witness_nodes:
+          items:
+            type: string
+          title: "Witness Nodes"
+          type: array
+        witness_edges:
+          items:
+            type: string
+          title: "Witness Edges"
+          type: array
+        assertions:
+          items:
+            "$ref": "#/components/schemas/ContradictionAssertionItem"
+          title: Assertions
+          type: array
+      required:
+        - group_id
+        - kb_id
+        - category
+        - kind
+        - severity
+        - title
+        - reason
+        - resolution_hint
+        - proposition_count
+        - updated_at
+      title: ContradictionGroupItem
+      type: object
+    ContradictionListResponse:
+      additionalProperties: false
+      description: "Response for `GET /api/v1/kbs/{kb}/contradictions`."
+      properties:
+        kb_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: "Kb Number"
+        category:
+          anyOf:
+            - enum:
+                - conflict
+                - schema_mismatch
+              type: string
+            - type: "null"
+          default: null
+          title: Category
+        conflicts_count:
+          default: 0
+          title: "Conflicts Count"
+          type: integer
+        schema_mismatches_count:
+          default: 0
+          title: "Schema Mismatches Count"
+          type: integer
+        schema_mismatch_rows_count:
+          default: 0
+          title: "Schema Mismatch Rows Count"
+          type: integer
+        total:
+          default: 0
+          title: Total
+          type: integer
+        limit:
+          default: 100
+          title: Limit
+          type: integer
+        offset:
+          default: 0
+          title: Offset
+          type: integer
+        groups:
+          items:
+            "$ref": "#/components/schemas/ContradictionGroupItem"
+          title: Groups
+          type: array
+      required:
+        - kb_number
+      title: ContradictionListResponse
+      type: object
+    ContradictionSummary:
+      additionalProperties: false
+      description: "Aggregate counts separating logical conflicts from schema mismatches."
+      properties:
+        conflicts_count:
+          default: 0
+          title: "Conflicts Count"
+          type: integer
+        schema_mismatches_count:
+          default: 0
+          title: "Schema Mismatches Count"
+          type: integer
+        schema_mismatch_rows_count:
+          default: 0
+          title: "Schema Mismatch Rows Count"
+          type: integer
+        total:
+          default: 0
+          title: Total
+          type: integer
+      title: ContradictionSummary
+      type: object
+    ContradictionWitness:
+      additionalProperties: false
+      description: "Structured witness metadata for a contradiction or schema mismatch group."
+      properties:
+        nodes:
+          items:
+            "$ref": "#/components/schemas/ContradictionWitnessEntity"
+          title: Nodes
+          type: array
+        edges:
+          items:
+            type: string
+          title: Edges
+          type: array
+        pattern:
+          anyOf:
+            - "$ref": "#/components/schemas/ContradictionWitnessPattern"
+            - type: "null"
+          default: null
+      title: ContradictionWitness
+      type: object
+    ContradictionWitnessEntity:
+      additionalProperties: false
+      description: "Ordered entity node inside a contradiction witness path."
+      properties:
+        id:
+          title: Id
+          type: string
+        name:
+          title: Name
+          type: string
+        type:
+          default: ""
+          title: Type
+          type: string
+      required:
+        - id
+        - name
+      title: ContradictionWitnessEntity
+      type: object
+    ContradictionWitnessPattern:
+      additionalProperties: false
+      description: "Aggregated type-rule pattern for a disjoint_domain_range schema mismatch."
+      properties:
+        predicate:
+          title: Predicate
+          type: string
+        source_type:
+          title: "Source Type"
+          type: string
+        target_type:
+          title: "Target Type"
+          type: string
+        reason_code:
+          title: "Reason Code"
+          type: string
+        suggested_relation:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Suggested Relation"
+      required:
+        - predicate
+        - source_type
+        - target_type
+        - reason_code
+      title: ContradictionWitnessPattern
+      type: object
     ContributionDetailResponse:
       additionalProperties: false
       description: "Response for contribution mutations."
@@ -8111,6 +8701,23 @@ components:
             "$ref": "#/components/schemas/EntityRelationSummary"
           title: Relations
           type: array
+        consolidated_observations:
+          items:
+            "$ref": "#/components/schemas/ConsolidatedObservationItem"
+          title: "Consolidated Observations"
+          type: array
+        consolidated_relations:
+          items:
+            "$ref": "#/components/schemas/ConsolidatedRelationItem"
+          title: "Consolidated Relations"
+          type: array
+        contradiction_summary:
+          "$ref": "#/components/schemas/ContradictionSummary"
+        contradictions:
+          items:
+            "$ref": "#/components/schemas/ContradictionGroupItem"
+          title: Contradictions
+          type: array
         propositions:
           items:
             "$ref": "#/components/schemas/PropositionItem"
@@ -8302,6 +8909,27 @@ components:
             - type: "null"
           default: null
           title: "Valid To"
+        contradiction_group_id:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Contradiction Group Id"
+        contradiction_kind:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Contradiction Kind"
+        contradiction_category:
+          anyOf:
+            - enum:
+                - conflict
+                - schema_mismatch
+              type: string
+            - type: "null"
+          default: null
+          title: "Contradiction Category"
         relation_worldview:
           anyOf:
             - enum:
@@ -10737,13 +11365,6 @@ components:
             type: string
           title: "Presentation Pdf Parsers"
           type: array
-        heatmap_matrix:
-          anyOf:
-            - additionalProperties: true
-              type: object
-            - type: "null"
-          default: null
-          title: "Heatmap Matrix"
         has_decision_stream:
           default: false
           title: "Has Decision Stream"
@@ -11975,6 +12596,9 @@ components:
         max_active:
           title: "Max Active"
           type: integer
+        max_days:
+          title: "Max Days"
+          type: integer
         scopes:
           items:
             enum:
@@ -11988,6 +12612,7 @@ components:
         - next_cursor
         - total
         - max_active
+        - max_days
         - scopes
       title: SupportBundleListResponse
       type: object

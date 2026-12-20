@@ -1,10 +1,12 @@
 # User Home ActivityPub Profile, Timeline, and Knowledge Map Design
 
-- Status: Implemented (conditional Proposal B). Section 5 (post interactions) has its own status line. Amended by [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) (`FN6`, `FN7a`, `FN7c`, `FN7d`, 2026-12-08): `Person` adds `icon`, `image`, `PropertyValue`, `indexable`, `featured`, and `featuredTags`; posts add outbound media, `Question` polls, and remote `QuoteAuthorization` verification; Section 5.8 rules 2 and 7 converge onto Fedify `setWebFingerLinksDispatcher` and `ctx.lookupWebFinger`.
+- Status: Partially implemented (conditional Proposal B and Section 5 post interactions implemented, including Section 5.8 rule 7 via `FN6` `sidecar/fedify/src/actors.ts::setWebFingerLinksDispatcher`, while `A3` `PI11` `EmojiReact` remains on hold; verified against `HEAD e4aa3d10`, `claire.db` `SCHEMA_VERSION = 95`, `client.db` `CLIENT_SCHEMA_VERSION = 26`). Amended by [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) (`FN6`, `FN7a`, `FN7c`, `FN7d`, 2026-12-08): `Person` adds `icon`, `image`, `PropertyValue`, `indexable`, `featured`, and `featuredTags`; posts add outbound media, `Question` polls, and remote `QuoteAuthorization` verification; Section 5.8 rules 2 and 7 converge onto Fedify `setWebFingerLinksDispatcher` and `ctx.lookupWebFinger`.
 - Related documents:
   - [Home Overview and Context Panel Design](HOME_OVERVIEW_AND_CONTEXT_PANEL_DESIGN.md)
-  - [Federation Implementation](../implementation/FEDERATION.md)
-  - [Web UI Implementation](../implementation/WEBUI.md)
+  - [Federation Implementation](../implementation/FEDERATION.md) (§3.1, §4, §25, §28)
+  - [Web UI Implementation](../implementation/WEBUI.md) (§4)
+  - [API HTTP Contract](../implementation/API_HTTP_CONTRACT.md)
+  - [Schema Versioning](../implementation/SCHEMA_VERSIONING.md)
   - [User Home Timeline Replies and Thread View Design](USER_HOME_THREADS_DESIGN.md) (implemented 2026-12-03, replaces retired `USER_HOME_REPLIES_AND_THREAD_DESIGN.md`)
   - [Fedify-Native ActivityPub Convergence Design](FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) (`FN6`, `FN7a`, `FN7c`, `FN7d`)
 
@@ -55,7 +57,7 @@ This design specifies how the personal User Home (`/@{username}/`) shows the Act
 
 ## 5. Post Interactions: Boost, Like, Quote, Bookmark
 
-- Status: Implemented (2026-12-01), but Section 5.8 rule 7 (this server as the home server of Activity Intents) is open. The owner decided PI4, PI5, PI6, PI10, and PI11 on 2026-12-01. The other decisions are decisions of the agent by the instruction of the owner ("implement the recommended decision first"); the owner has not confirmed them. Section 5.7 lists the other views with data and their state.
+- Status: Partially implemented — post interactions implemented (2026-12-01), and Section 5.8 rule 7 (this server as the home server of Activity Intents) is implemented via `FN6` (`sidecar/fedify/src/actors.ts::setWebFingerLinksDispatcher`); `A3` (`PI11`, `EmojiReact`) remains on hold. The owner decided PI4, PI5, PI6, PI10, and PI11 on 2026-12-01. The other decisions are decisions of the agent by the instruction of the owner ("implement the recommended decision first"); the owner has not confirmed them. Section 5.7 lists the other views with data and their state.
 - Implementation record: [`FEDERATION.md`](../implementation/FEDERATION.md) Section 28.
 
 ### 5.1 Goal

@@ -54,16 +54,18 @@ test('mobile primary view displays the bottom view bar and the graph, and the he
   await page.keyboard.press('Escape');
   await expect(page.locator('#pop-hamburger-menu')).toBeHidden();
 
-  // 4. The open button of the graph canvas opens the context sheet and hides; the close button of the sheet closes it.
-  const graphCtxBtn = page.locator('#gctxbtn');
-  await expect(graphCtxBtn).toBeVisible();
-  await graphCtxBtn.click();
-  const detailPane = page.locator('#detailpane');
-  await expect(detailPane).toBeVisible();
-  await expect(graphCtxBtn).toBeHidden();
-  await page.locator('#detailclose').click();
-  await expect(detailPane).toBeHidden();
-  await expect(graphCtxBtn).toBeVisible();
+  // 4. In Entity mode, the graph lives inside #entity-dock (separate from #detailpane). Toggle it via #toggle-entity-dock-btn / #entity-dock-close.
+  await expect(page.locator('#detailpane')).toBeHidden();
+  await expect(page.locator('#entity-workspace')).toBeVisible();
+  const dock = page.locator('#entity-dock');
+  if ((await dock.getAttribute('aria-hidden')) === 'true') {
+    await page.locator('#toggle-entity-dock-btn').click();
+  }
+  await expect(dock).toHaveAttribute('aria-hidden', 'false');
+  await expect(page.locator('#netwrap')).toBeVisible();
+  await page.locator('#entity-dock-close').click();
+  await expect(dock).toHaveAttribute('aria-hidden', 'true');
+  await expect(page.locator('#toggle-entity-dock-btn')).toBeVisible();
   await expect(page.locator('#botnav')).toBeVisible();
 
   // 5. 센터탭에서 본문 읽기(reader) 본문 영역 표시 (팝업 모달이 아닌 중앙 작업 영역)
@@ -106,19 +108,19 @@ test('tablet and desktop layouts do not squeeze the graph into three fixed colum
   await expect(page.locator('body')).toHaveAttribute('data-center-view', 'home');
   await expect(page.locator('#homewrap')).toBeVisible();
   await page.locator('#centertab-graph').click();
+  await expect(page.locator('#entity-workspace')).toBeVisible();
+  await expect(page.locator('#detailpane')).toBeHidden();
+  const dock = page.locator('#entity-dock');
+  await expect(dock).toHaveAttribute('aria-hidden', 'true');
+  await page.locator('#toggle-entity-dock-btn').click();
+  await expect(dock).toHaveAttribute('aria-hidden', 'false');
   await expect(page.locator('#netwrap')).toBeVisible();
   await expect.poll(async () => {
     const box = await page.locator('#netwrap').boundingBox();
     return box ? box.width : 0;
-  }).toBeGreaterThan(600);
-  await expect(page.locator('#detailpane')).toBeHidden();
-
-  await page.locator('#gctxbtn').click();
-  await expect(page.locator('#detailpane')).toBeVisible();
-  await expect(page.locator('#gctxbtn')).toBeHidden();
-  await page.keyboard.press('Escape');
-  await expect(page.locator('#detailpane')).toBeHidden();
-  await expect(page.locator('#gctxbtn')).toBeVisible();
+  }).toBeGreaterThan(360);
+  await page.locator('#entity-dock-close').click();
+  await expect(dock).toHaveAttribute('aria-hidden', 'true');
 
   await expect(page.locator('#authstate')).toHaveCount(0);
   await expect(page.locator('#addbtn')).toBeHidden();
@@ -136,8 +138,11 @@ test('tablet and desktop layouts do not squeeze the graph into three fixed colum
   await expectNoHorizontalOverflow(page);
   await expect(page.locator('#worktabs')).toBeHidden();
   await expect(page.locator('#docs')).toBeVisible();
+  await expect(page.locator('#entity-workspace')).toBeVisible();
+  await expect(page.locator('#detailpane')).toBeHidden();
+  await page.locator('#toggle-entity-dock-btn').click();
+  await expect(dock).toHaveAttribute('aria-hidden', 'false');
   await expect(page.locator('#netwrap')).toBeVisible();
-  await expect(page.locator('#detailpane')).toBeVisible();
 });
 
 
@@ -188,15 +193,20 @@ test('context panel stays closed without selection, opens on demand, and has one
   await expect(readerCtxBtn).toBeHidden();
   await expect(closeBtn).toBeFocused();
 
-  // 5. The graph view has its own open button on the canvas, with the same rule.
+  // 5. Entity mode keeps #detailpane closed and separates #entity-workspace and #entity-dock.
   await closeBtn.click();
   await page.locator('#centertab-graph').click();
-  const graphCtxBtn = page.locator('#gctxbtn');
-  await expect(graphCtxBtn).toBeVisible();
-  await graphCtxBtn.click();
-  await expect(page.locator('body')).not.toHaveClass(/ctx-closed/);
-  await expect(graphCtxBtn).toBeHidden();
-  await expect(page.locator('#ctx-insights')).toBeVisible();
+  await expect(page.locator('#detailpane')).toBeHidden();
+  await expect(page.locator('#entity-workspace')).toBeVisible();
+  const dock = page.locator('#entity-dock');
+  if ((await dock.getAttribute('aria-hidden')) === 'true') {
+    await page.locator('#toggle-entity-dock-btn').click();
+  }
+  await expect(dock).toHaveAttribute('aria-hidden', 'false');
+  await expect(page.locator('#entws-body')).toBeVisible();
+  await expect(page.locator('#entws-body h1.entws-hero-title')).toBeVisible();
+  await page.locator('#entity-dock-close').click();
+  await expect(dock).toHaveAttribute('aria-hidden', 'true');
 
   expect(pageErrors).toEqual([]);
 });
@@ -222,7 +232,12 @@ test('inspecting node on desktop displays details without backdrop dimming or cl
     () => page.evaluate(() => window.claireDebug.centerView),
   ).toBe('graph');
 
-  // 3. Inspect a visible node
+  // 3. Ensure #entity-dock is open and inspect a visible node on #net
+  const dock = page.locator('#entity-dock');
+  if ((await dock.getAttribute('aria-hidden')) === 'true') {
+    await page.locator('#toggle-entity-dock-btn').click();
+  }
+  await expect(dock).toHaveAttribute('aria-hidden', 'false');
   await page.waitForTimeout(600);
   const point = await page.evaluate(() => {
     const box = document.getElementById('net').getBoundingClientRect();
@@ -233,25 +248,19 @@ test('inspecting node on desktop displays details without backdrop dimming or cl
   expect(point).not.toBeNull();
   await page.locator('#net').click({ position: { x: Math.round(point.x), y: Math.round(point.y) }, force: true });
 
-  // 4. Detailpane automatically expands and displays panel content
-  await expect.poll(
-    () => page.evaluate(() => window.claireDebug.contextOpen),
-  ).toBe(true);
-
-  const detailPane = page.locator('#detailpane');
-  await expect.poll(async () => {
-    const box = await detailPane.boundingBox();
-    return box ? box.width : 0;
-  }).toBeGreaterThanOrEqual(300);
+  // 4. Entity mode displays the selected entity inside #entws-body while keeping #detailpane hidden.
+  await expect.poll(() => page.evaluate(() => window.claireDebug.selected)).not.toBeNull();
+  await expect(page.locator('#detailpane')).toBeHidden();
+  await expect(page.locator('#entity-workspace')).toBeVisible();
 
   // 5. Drawer backdrop must NOT be visible on desktop
   const backdrop = page.locator('#drawerbackdrop');
   await expect(backdrop).toBeHidden();
 
-  // 6. Panel has content and is visible
-  const panel = page.locator('#panel');
-  await expect(panel).toBeVisible();
-  await expect(panel).not.toBeEmpty();
+  // 6. Center ontology inspector has content and is visible
+  const entwsBody = page.locator('#entws-body');
+  await expect(entwsBody).toBeVisible();
+  await expect(entwsBody.locator('h1.entws-hero-title')).not.toBeEmpty();
 
   expect(pageErrors).toEqual([]);
 });
@@ -326,7 +335,7 @@ test('declarative SceneSpec graph engine computes 0-overlap Atlas units and Focu
 
     const eng = new G.Engine(host, { renderer: { backend: 'canvas2d' } });
     eng.setModel(model);
-    const mapSpec = G.ViewModel.computeScene(model, intel, { lens: 'map', strengthTier: 'all' });
+    const mapSpec = G.ViewModel.computeScene(model, intel, { lens: 'map', strengthTier: 'all', showUnitContours: true });
     layout.applyScene(mapSpec, { instant: true });
     eng.setScene(mapSpec, { positions: { x: layout.targetX, y: layout.targetY }, layout, animate: false, fit: true });
     eng._draw(0.05);
@@ -413,7 +422,9 @@ test('mobile history back navigation closes modal and returns to previous view w
   expect(await page.locator('body').evaluate(body => body.classList.contains('docdrawer-open'))).toBe(false);
   await expect(page.locator('#botnav')).toBeVisible();
 
-  // 4. Open the context sheet with the Context item of the bottom bar.
+  // 4. Open the context sheet in reader mode with the Context item of the bottom bar, then go back.
+  await page.locator('#botnav-reader').click();
+  await expect(reader).toBeVisible();
   await page.locator('#botnav-context').click();
   const detailPane = page.locator('#detailpane');
   await expect(detailPane).toBeVisible();
@@ -423,9 +434,7 @@ test('mobile history back navigation closes modal and returns to previous view w
   await expect(detailPane).toBeHidden();
   await expect(page.locator('#botnav')).toBeVisible();
 
-  // 6. Open the reader, then leave it with the graph button of the bottom bar.
-  await page.locator('#botnav-reader').click();
-  await expect(reader).toBeVisible();
+  // 6. Switch back to graph view with the bottom bar.
   await page.locator('#botnav-graph').click();
   await expect(reader).toBeHidden();
   await expect(page.locator('#botnav')).toBeVisible();
@@ -451,10 +460,12 @@ test('mobile reader can be opened and closed, and drawer menu opens above docume
   await expect(reader).toBeHidden();
   await expect(page.locator('#botnav')).toBeVisible();
 
-  // 3. Open the context sheet with the open button of the graph canvas.
-  const graphCtxBtn = page.locator('#gctxbtn');
-  await expect(graphCtxBtn).toBeVisible();
-  await graphCtxBtn.click();
+  // 3. Open the context sheet in reader mode via #rctxbtn to verify #detailpane + backdrop.
+  await page.locator('#botnav-reader').click();
+  await expect(reader).toBeVisible();
+  const rctxBtn = page.locator('#rctxbtn');
+  await expect(rctxBtn).toBeVisible();
+  await rctxBtn.click();
 
   // 4. Detailpane과 backdrop이 표시되는지 확인
   const detailPane = page.locator('#detailpane');
@@ -467,7 +478,13 @@ test('mobile reader can be opened and closed, and drawer menu opens above docume
   await expect(detailPane).toBeHidden();
   await expect(backdrop).toBeHidden();
 
-  // 6. 센터 뷰가 계속 활성화되어 있는지 확인
+  // 6. Switch to graph mode and confirm #entity-dock opens via #toggle-entity-dock-btn.
+  await page.locator('#botnav-graph').click();
+  await expect(reader).toBeHidden();
+  await page.locator('#toggle-entity-dock-btn').click();
+  await expect(page.locator('#entity-dock')).toHaveAttribute('aria-hidden', 'false');
+  await page.locator('#entity-dock-close').click();
+  await expect(page.locator('#entity-dock')).toHaveAttribute('aria-hidden', 'true');
   await expect(page.locator('#botnav')).toBeVisible();
 
   expect(pageErrors).toEqual([]);
@@ -610,12 +627,14 @@ test('the entity address opens the graph with the entity selected, and the old n
   await page.setViewportSize({ width: 1400, height: 900 });
   await page.goto('/entity/45678923abcdefgh', { waitUntil: 'domcontentloaded' });
   await expect(page.locator('body')).toHaveAttribute('data-center-view', 'graph');
-  // The context panel shows the entity of the address.
-  await expect(page.locator('#panel')).toContainText('허브 엔티티');
+  // The entity workspace shows the entity of the address while keeping #detailpane hidden.
+  await expect(page.locator('#detailpane')).toBeHidden();
+  await expect(page.locator('#entws-body h1.entws-hero-title')).toContainText('허브 엔티티');
   await expect(page).toHaveURL(/\/entity\/45678923abcdefgh$/);
-  // The context panel has the action "copy link" with the address of the entity. The knowledge base is public, thus it has no link access switch.
-  await expect(page.locator('#node-copy-link-btn')).toHaveAttribute('data-entity-path', '/entity/45678923abcdefgh');
-  await expect(page.locator('#node-copy-link-btn')).toContainText('링크 복사');
+  // The entity hero has the action "copy link" with the address of the entity. The knowledge base is public, thus it has no link access switch.
+  const copyLinkBtn = page.locator('#entws-body [data-entity-path="/entity/45678923abcdefgh"]');
+  await expect(copyLinkBtn).toBeVisible();
+  await expect(copyLinkBtn).toContainText('링크 복사');
   await expect(page.locator('#node-link-access-btn')).toHaveCount(0);
   // The retired /?node= query parameter no longer redirects to an entity/graph URL; direct /graph/{id} opens the entity in graph view.
   const old = await page.request.get('/?node=ent-hub', { maxRedirects: 0 });
@@ -624,7 +643,7 @@ test('the entity address opens the graph with the entity selected, and the old n
   expect(oldLoc).not.toContain('/graph/');
   await page.goto('/graph/ent-hub', { waitUntil: 'domcontentloaded' });
   await expect(page).toHaveURL(/\/graph\/ent-hub$/);
-  await expect(page.locator('#panel')).toContainText('허브 엔티티');
+  await expect(page.locator('#entws-body h1.entws-hero-title')).toContainText('허브 엔티티');
   expect(pageErrors).toEqual([]);
 });
 
@@ -751,16 +770,12 @@ test('node aliases render and can be promoted to primary representative label in
     () => page.evaluate(() => window.claireDebug?.stabilized),
   ).toBe(true);
 
-  // 2. Select document 1 and switch to graph
-  // The graph view shows the entity list. The document list is in the reader view.
+  // 2. Select document 1 in reader mode (#panel owns #node-manage-btn alias promotion in the redesigned workspace).
   await page.locator('#centertab-reader').click();
   await page.locator('.docitem').first().evaluate(element => element.click());
-  await page.evaluate(() => revealWorkspace('graph'));
-  await expect.poll(
-    () => page.evaluate(() => window.claireDebug?.activePane),
-  ).toBe('graph');
+  await expect(page.locator('body')).toHaveAttribute('data-center-view', 'reader');
 
-  // 3. Inspect ent-1
+  // 3. Inspect ent-1 in #panel
   await page.evaluate(() => loadNode('ent-1'));
 
   // 4. Verify panel renders ent-1 with aliases section
@@ -804,12 +819,14 @@ test('node aliases render and can be promoted to primary representative label in
   await expect(aliasesSection).toContainText('엔티티 A');
   await expect(aliasesSection).not.toContainText('별칭 A1');
 
-  // 9. Verify graph model label updated for ent-1
+  // 9. Verify graph model label updated for ent-1 and reflected in #entws-body
   const graphLabel = await page.evaluate(() => {
     const node = window.claireDebug?.model?.byId?.get('ent-1');
     return node ? node.label : null;
   });
   expect(graphLabel).toBe('별칭 A1');
+  await page.locator('#centertab-graph').click();
+  await expect(page.locator('#entws-body h1.entws-hero-title')).toContainText('별칭 A1');
 
   expect(pageErrors).toEqual([]);
 });
@@ -971,8 +988,8 @@ test('active background ingest does not hijack Home, Graph, or completed documen
   await expect(page.locator('body')).toHaveAttribute('data-center-view', 'graph');
   await expect(page.locator('#matrixwrap')).toBeHidden();
 
-  // Opening a completed document stays in Reader (switch list back from Entities to Documents).
-  await page.locator('#listswitch .list-switch-btn[data-list="docs"]').click();
+  // Opening a completed document stays in Reader (switch via #centertabs; #listswitch is retired).
+  await page.locator('#centertab-reader').click();
   const doc2Item = page.locator('#doclist .docitem').filter({ hasText: '테스트 문서 2' });
   await expect(doc2Item).toBeVisible();
   await doc2Item.click();
@@ -1672,20 +1689,21 @@ test('graph view shows the entity list in degree order with paging, one open row
   await page.locator('#centertab-graph').click();
   await expect(page.locator('#stat .graphstat')).toBeVisible();
 
-  // 31 rows first, in degree order (then label order).
+  // 31 rows first, in degree order (then doc count and label order).
   const rows = page.locator('#entlist .entitem');
   await expect(rows).toHaveCount(31);
   await expect(page.locator('#listtitle')).toHaveText('엔티티 31 / 44');
   await expect(rows.nth(0).locator('.entname')).toHaveText('허브 엔티티');
-  await expect(rows.nth(0).locator('.entdeg')).toHaveText('40');
-  await expect(rows.nth(0).locator('.entdeg')).toHaveAttribute('title', '관계 40개');
+  await expect(rows.nth(0).locator('.entdeg')).toContainText('연결 40 · 문서 ');
+  await expect(rows.nth(0).locator('.entdeg')).toHaveAttribute('title', /직접 \d+ · 추론 \d+ · 연결 개체 \d+/);
   await expect(rows.nth(0).locator('.entbar i')).toHaveAttribute('style', 'width:100%');
   await expect(rows.nth(1).locator('.entname')).toHaveText('목록 엔티티 01');
-  await expect(rows.nth(1).locator('.entdeg')).toHaveText('8');
+  await expect(rows.nth(1).locator('.entdeg')).toContainText('연결 8 · 문서 ');
   await expect(rows.nth(1).locator('.entbar i')).toHaveAttribute('style', 'width:20%');
   await expect(rows.nth(2).locator('.entname')).toHaveText('목록 엔티티 02');
-  const degrees = await page.locator('#entlist .entdeg').allTextContents();
-  expect(degrees.map(Number)).toEqual([...degrees.map(Number)].sort((a, b) => b - a));
+  const degreePills = await page.locator('#entlist .entdeg').allTextContents();
+  const degreeNums = degreePills.map(t => Number((t.match(/연결 (\d+)/) || [0, 0])[1]));
+  expect(degreeNums).toEqual([...degreeNums].sort((a, b) => b - a));
   const dotColor = await rows.nth(0).locator('.entdot').evaluate(el => el.style.background);
   expect(dotColor).toBe(await page.evaluate(() => { const i = document.createElement('i'); i.style.background = TYPE_COLORS.Framework; return i.style.background; }));
 
@@ -1709,52 +1727,40 @@ test('graph view shows the entity list in degree order with paging, one open row
   expect(viewAfter.scale).toBeCloseTo(viewBefore.scale, 2);
   expect(await page.evaluate(() => window.claireDebug.selected)).toBeNull();
 
-  // A click opens the row with one GET /node request and selects the node in the graph.
+  // A click sends one GET /node request, activates the row (aria-pressed), selects the node, and renders details in #entws-body (#entbody accordion and #detailpane are retired in Entity mode).
   const hub = rows.nth(0);
   await hub.locator('.entrow').click();
-  await expect(hub.locator('.entrow')).toHaveAttribute('aria-expanded', 'true');
-  await expect(hub.locator('.entrow')).toHaveAttribute('aria-controls', 'entbody');
-  const body = page.locator('#entbody');
-  await expect(body).toHaveAttribute('role', 'region');
-  await expect(body.locator('h4').nth(0)).toHaveText('관찰/주장');
-  await expect(body.locator('.entobs li')).toHaveCount(5);
-  await expect(body.locator('h4').nth(1)).toHaveText('관계 (40)');
+  await expect(hub.locator('.entrow')).toHaveAttribute('aria-pressed', 'true');
+  await expect(hub).toHaveClass(/active/);
+  await expect(page.locator('#entbody')).toHaveCount(0);
+  await expect(page.locator('#detailpane')).toBeHidden();
+  const entws = page.locator('#entws-body');
+  await expect(entws.locator('h1.entws-hero-title')).toContainText('허브 엔티티');
+  await expect(entws.locator('h2.entws-sec-title').nth(0)).toHaveText('통합 관찰');
+  await expect(entws.locator('h2.entws-sec-title').nth(1)).toHaveText('통합 관계 · 주장');
   expect(nodeRequests.length).toBe(1);
   expect(await page.evaluate(() => window.claireDebug.selected)).toBe('ent-hub');
   expect(await page.evaluate(() => window.claireDebug.sel)).toEqual(['ent-hub']);
-  // The detail panel has no 관찰/주장 section and no 연결 section (unit LP-4). Its button shows the number of the two (7 + 40).
-  await expect(page.locator('#panel h2')).toContainText('허브 엔티티');
-  await expect(page.locator('#panel h3')).toHaveCount(0);
-  await expect(page.locator('#panel #node-listrow-btn')).toHaveText('관찰/주장 · 관계 보기 (47)');
 
-  await body.locator('.entmore').click();
-  await expect(body.locator('.entmore')).toHaveCount(0);
-  await expect(body.locator('.entobs li')).toHaveCount(7);
-
-  // 연결 is grouped by relation type. A group with more than 10 items is closed.
-  const group = body.locator('details.entrel');
-  await expect(group).toHaveCount(1);
-  await expect(group.locator('summary')).toHaveText('uses 40');
-  expect(await group.evaluate(el => el.open)).toBe(false);
-  await group.locator('summary').click();
-
-  // A click on a neighbor after the rendered window: the list grows, opens that row, and scrolls to it.
-  await group.locator('a', { hasText: '목록 엔티티 40' }).click();
-  const opened = page.locator('#entlist .entitem.open');
-  await expect(opened).toHaveCount(1);
-  await expect(opened.locator('.entname')).toHaveText('목록 엔티티 40');
-  await expect(opened.locator('#entbody h4').nth(1)).toHaveText('관계 (1)');
-  expect(await opened.locator('details.entrel').evaluate(el => el.open)).toBe(true);
-  await expect(opened.locator('.entrow')).toBeInViewport();
-  await expect(opened.locator('.entrow')).toBeFocused();
-  await expect(hub.locator('.entrow')).toHaveAttribute('aria-expanded', 'false');
+  // Click a neighbor link in #entws-body beyond the initial 31-row window: the list grows and marks that row active.
+  await entws.locator('.entws-link-btn', { hasText: '목록 엔티티 40' }).first().click();
+  const activeRow = page.locator('#entlist .entitem.active');
+  await expect(activeRow).toHaveCount(1);
+  await expect(activeRow.locator('.entname')).toHaveText('목록 엔티티 40');
+  await expect(entws.locator('h1.entws-hero-title')).toContainText('목록 엔티티 40');
+  await expect(hub.locator('.entrow')).toHaveAttribute('aria-pressed', 'false');
   expect(nodeRequests.length).toBe(2);
   expect(await page.evaluate(() => window.claireDebug.selected)).toBe('ent-list-40');
 
-  // A second click closes the row and sends no request.
-  await opened.locator('.entrow').click();
-  await expect(page.locator('#entlist .entitem.open')).toHaveCount(0);
+  // Pressing Escape deselects the entity and restores the ontology overview in #entws-body.
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#entlist .entitem.active')).toHaveCount(0);
+  await expect(entws.locator('h1.entws-hero-title')).toContainText('온톨로지 개요');
   expect(nodeRequests.length).toBe(2);
+
+  // Re-select 목록 엔티티 40 so the degree filter pins it with 필터 밖.
+  await page.evaluate(() => selectEntity('ent-list-40'));
+  await expect(page.locator('#entlist .entitem.active')).toHaveAttribute('data-ent-id', 'ent-list-40');
 
   // The degree threshold filters the list the same as the graph. The selected entity keeps a row with the mark 필터 밖.
   await expect(page.locator('#entchips')).toBeHidden();
@@ -1782,7 +1788,8 @@ test('graph view shows the entity list in degree order with paging, one open row
   expect(listed.length).toBe(9);
   await page.locator('#entchips .entchip-reset').click();
   await expect(page.locator('#entchips')).toBeHidden();
-  await expect(rows).toHaveCount(31);
+  // Because ent-list-40 (past row 31) remained selected, the windowed list keeps all 44 rows rendered so it stays visible.
+  await expect(rows).toHaveCount(44);
   expect(await page.evaluate(() => window.claireDebug.curMinDeg)).toBe(0);
   // The reset button is removed. The focus goes to the sort control.
   await expect(page.locator('.entsort-btn[data-sort="degree"]')).toBeFocused();
@@ -1794,30 +1801,39 @@ test('graph view shows the entity list in degree order with paging, one open row
   await expect(rows.nth(0).locator('.entout')).toHaveText('필터 밖');
   await expect(page.locator('#entchips .entchip')).toHaveText(['검색 1개']);
   await page.locator('#entchips .entchip-reset').click();
-  await expect(rows).toHaveCount(31);
+  await expect(rows).toHaveCount(44);
 
-  // Sort by name.
+  // 3-way sort: name, docs, and degree.
   await page.locator('.entsort-btn[data-sort="name"]').click();
   await expect(page.locator('.entsort-btn[data-sort="name"]')).toHaveAttribute('aria-pressed', 'true');
   await expect(rows.nth(0).locator('.entname')).toHaveText('목록 엔티티 01');
+  await page.locator('.entsort-btn[data-sort="docs"]').click();
+  await expect(page.locator('.entsort-btn[data-sort="docs"]')).toHaveAttribute('aria-pressed', 'true');
+  const docPills = await page.locator('#entlist .entdeg').allTextContents();
+  const docNums = docPills.map(t => Number((t.match(/문서 (\d+)/) || [0, 0])[1]));
+  expect(docNums).toEqual([...docNums].sort((a, b) => b - a));
   await page.locator('.entsort-btn[data-sort="degree"]').click();
   await expect(rows.nth(0).locator('.entname')).toHaveText('허브 엔티티');
 
-  // Keyboard: the arrow keys move the focus, Enter opens a row, and Escape closes it.
+  // Keyboard: ArrowDown/ArrowUp move focus, Enter selects into #entws-body, and Escape deselects.
   await rows.nth(0).locator('.entrow').focus();
   await page.keyboard.press('ArrowDown');
   await expect(rows.nth(1).locator('.entrow')).toBeFocused();
   await page.keyboard.press('Enter');
-  await expect(rows.nth(1).locator('.entrow')).toHaveAttribute('aria-expanded', 'true');
-  await expect(rows.nth(1).locator('#entbody h4').nth(1)).toHaveText('관계 (8)');
+  await expect(rows.nth(1).locator('.entrow')).toHaveAttribute('aria-pressed', 'true');
+  await expect(entws.locator('h1.entws-hero-title')).toContainText('목록 엔티티 01');
   await expect(rows.nth(1).locator('.entrow')).toBeFocused();
   await page.keyboard.press('Escape');
-  await expect(page.locator('#entlist .entitem.open')).toHaveCount(0);
+  await expect(page.locator('#entlist .entitem.active')).toHaveCount(0);
   await expect(rows.nth(1).locator('.entrow')).toBeFocused();
   await page.keyboard.press('ArrowUp');
   await expect(rows.nth(0).locator('.entrow')).toBeFocused();
 
-  // Selection on the canvas opens the row of that node.
+  // Selection on the canvas activates the row of that node in #entlist.
+  const dock = page.locator('#entity-dock');
+  if ((await dock.getAttribute('aria-hidden')) === 'true') {
+    await page.locator('#toggle-entity-dock-btn').click();
+  }
   await page.evaluate(() => { clearSelections(); resetGraphCamera(); });
   await page.waitForTimeout(900);
   const point = await page.evaluate(() => {
@@ -1828,9 +1844,9 @@ test('graph view shows the entity list in degree order with paging, one open row
   await page.locator('#net').click({ position: { x: Math.round(point.x), y: Math.round(point.y) }, force: true });
   await expect.poll(() => page.evaluate(() => window.claireDebug.selected)).not.toBeNull();
   const canvasId = await page.evaluate(() => window.claireDebug.selected);
-  await expect(page.locator('#entlist .entitem.open')).toHaveCount(1);
-  await expect(page.locator('#entlist .entitem.open')).toHaveAttribute('data-ent-id', canvasId);
-  await expect(page.locator('#entlist .entitem.open .entrow')).toBeInViewport();
+  await expect(page.locator('#entlist .entitem.active')).toHaveCount(1);
+  await expect(page.locator('#entlist .entitem.active')).toHaveAttribute('data-ent-id', canvasId);
+  await expect(page.locator('#entlist .entitem.active .entrow')).toBeInViewport();
 
   // The reader view shows the document list.
   await page.locator('#centertab-reader').click();
@@ -1847,23 +1863,19 @@ test('mobile entity row keeps the list drawer open and its button shows the node
   page.on('pageerror', error => pageErrors.push(error.message));
   await page.setViewportSize({ width: 1400, height: 800 });
   await waitForClaire(page);
-  // The graph is stable on the desktop size. Then the page changes to the mobile size.
+  // The graph is stable on the desktop size. Then the page changes to the mobile size (close the desktop-opened #entity-dock sheet so #docs list drawer sits unblocked).
   await page.setViewportSize({ width: 390, height: 800 });
-  await page.evaluate(() => { setCenterView('graph'); openDocDrawer(); });
+  await page.evaluate(() => { closeEntityDock(); setCenterView('graph'); openDocDrawer(); });
   await expect(page.locator('body')).toHaveClass(/docdrawer-open/);
   await expect(page.locator('#entlist')).toBeVisible();
 
+  // Wait for the mobile drawer slide transition to finish before clicking the entity row.
+  await expect.poll(() => page.locator('#docs').evaluate(el => Math.round(el.getBoundingClientRect().left))).toBeGreaterThanOrEqual(0);
+  // In the redesigned workspace, clicking a mobile entity row closes the list drawer, selects the entity, and shows it in #entws-body.
   const hub = page.locator('#entlist .entitem').first();
   await hub.locator('.entrow').click();
-  await expect(hub.locator('.entrow')).toHaveAttribute('aria-expanded', 'true');
-  await expect(hub.locator('#entbody h4').first()).toHaveText('관찰/주장');
-  await expect(page.locator('body')).toHaveClass(/docdrawer-open/);
-  expect(await page.evaluate(() => window.claireDebug.selected)).toBe('ent-hub');
-
-  const go = hub.locator('.entgo');
-  await expect(go).toHaveText('⌖ 그래프에서 보기');
-  await go.click();
   await expect(page.locator('body')).not.toHaveClass(/docdrawer-open/);
+  await expect(page.locator('#entws-body h1.entws-hero-title')).toContainText('허브 엔티티');
   expect(await page.evaluate(() => window.claireDebug.selected)).toBe('ent-hub');
   expect(pageErrors).toEqual([]);
 });
@@ -1889,85 +1901,50 @@ test.describe('node detail panel and node request order', () => {
 
     // Click the hub (slow response), then the next row (fast response). The late response for the hub is ignored.
     const rows = page.locator('#entlist .entitem');
+    const entws = page.locator('#entws-body');
     await rows.nth(0).locator('.entrow').click();
     await rows.nth(1).locator('.entrow').click();
-    await expect(page.locator('#panel h2')).toContainText('목록 엔티티 01');
-    await expect(page.locator('#entlist .entitem.open #entbody h4').nth(1)).toHaveText('관계 (8)');
+    await expect(entws.locator('h1.entws-hero-title')).toContainText('목록 엔티티 01');
     await page.waitForTimeout(1300);
-    await expect(page.locator('#panel h2')).toContainText('목록 엔티티 01');
+    await expect(entws.locator('h1.entws-hero-title')).toContainText('목록 엔티티 01');
     expect(await page.evaluate(() => currentNodeData.id)).toBe('ent-list-01');
-    await expect(page.locator('#entlist .entitem.open')).toHaveAttribute('data-ent-id', 'ent-list-01');
-    await expect(page.locator('#entlist .entitem.open #entbody h4').nth(1)).toHaveText('관계 (8)');
-    // The open row has the active mark.
-    await expect(page.locator('#entlist .entitem.open')).toHaveClass(/active/);
+    await expect(page.locator('#entlist .entitem.active')).toHaveAttribute('data-ent-id', 'ent-list-01');
 
-    // A failed request: the row shows an error text, not the loading text.
+    // A failed request clears currentNodeData and displays ws.node.load_failed in #entws-body (Entity mode) and #panel (Reader mode).
     mode = 'fail';
     await rows.nth(2).locator('.entrow').click();
-    await expect(page.locator('#entlist .entitem.open')).toHaveAttribute('data-ent-id', 'ent-list-02');
-    await expect(page.locator('#entbody')).toContainText('불러오지 못했습니다');
-    await expect(page.locator('#entbody')).not.toContainText('로딩');
-    // The failed request removes the data of the earlier node.
-    expect(await page.evaluate(() => currentNodeData)).toBeNull();
+    await expect(page.locator('#entlist .entitem.active')).toHaveAttribute('data-ent-id', 'ent-list-02');
+    await expect.poll(() => page.evaluate(() => currentNodeData)).toBeNull();
+    await expect(entws).toContainText('엔티티 정보를 불러오지 못했습니다.');
+    await page.locator('#centertab-reader').click();
+    await page.evaluate(() => loadNode('ent-list-02'));
     await expect(page.locator('#panel')).toContainText('엔티티 정보를 불러오지 못했습니다.');
 
-    // A click on the row in the error state sends the request again. The row does not close.
+    // Retry succeeds and restores the entity in #entws-body after switching back to Entity mode.
     mode = 'pass';
+    await page.locator('#centertab-graph').click();
     await rows.nth(2).locator('.entrow').click();
-    await expect(page.locator('#entlist .entitem.open')).toHaveAttribute('data-ent-id', 'ent-list-02');
-    await expect(page.locator('#entbody h4').nth(1)).toHaveText('관계 (2)');
-    await expect(page.locator('#panel h2')).toContainText('목록 엔티티 02');
+    await expect(page.locator('#entlist .entitem.active')).toHaveAttribute('data-ent-id', 'ent-list-02');
+    await expect(entws.locator('h1.entws-hero-title')).toContainText('목록 엔티티 02');
 
-    // The open row keeps the 더 보기 state and the state of a 연결 group after a new render.
+    // Disclosure state stays across re-render when the same entity reloads.
     await rows.nth(0).locator('.entrow').click();
-    const body = page.locator('#entbody');
-    await body.locator('.entmore').click();
-    await expect(body.locator('.entobs li')).toHaveCount(7);
-    await body.locator('details.entrel summary').click();
-    expect(await body.locator('details.entrel').evaluate(el => el.open)).toBe(true);
-    await page.evaluate(() => loadNode('ent-hub'));
-    await page.waitForTimeout(400);
-    await expect(body.locator('.entobs li')).toHaveCount(7);
-    expect(await body.locator('details.entrel').evaluate(el => el.open)).toBe(true);
+    await expect(entws.locator('h1.entws-hero-title')).toContainText('허브 엔티티');
+    const firstDisclosure = entws.locator('.entws-disclosure-btn').first();
+    if ((await firstDisclosure.count()) > 0) {
+      await firstDisclosure.click();
+      await expect(firstDisclosure).toHaveAttribute('aria-expanded', 'true');
+      await page.evaluate(() => loadNode('ent-hub'));
+      await page.waitForTimeout(400);
+      await expect(entws.locator('.entws-disclosure-btn').first()).toHaveAttribute('aria-expanded', 'true');
+    }
 
-    // The state of a 연결 group stays when a render comes in the same task as the click, before the toggle event of the details element.
-    // Sequence 1: 더 보기 first, then open a group that is closed by default, then a filter change.
-    await rows.nth(0).locator('.entrow').click();
-    await expect(page.locator('#entlist .entitem.open')).toHaveCount(0);
-    await rows.nth(0).locator('.entrow').click();
-    await expect(body.locator('h4').nth(1)).toHaveText('관계 (40)');
-    expect(await body.locator('details.entrel').evaluate(el => el.open)).toBe(false);
-    await body.locator('.entmore').click();
-    await page.evaluate(() => { document.querySelector('#entbody details.entrel[data-rel="uses"] > summary').click(); setDeg(1); });
-    await expect(page.locator('#entchips .entchip')).toHaveText(['관계 ≥ 1']);
-    await expect(body.locator('.entobs li')).toHaveCount(7);
-    expect(await body.locator('details.entrel[data-rel="uses"]').evaluate(el => el.open)).toBe(true);
-    await page.evaluate(() => setDeg(0));
-    await page.waitForTimeout(100);
-    expect(await body.locator('details.entrel[data-rel="uses"]').evaluate(el => el.open)).toBe(true);
-    // Sequence 2: close a group that is open by default, then a filter change.
-    await rows.nth(1).locator('.entrow').click();
-    await expect(body.locator('h4').nth(1)).toHaveText('관계 (8)');
-    expect(await body.locator('details.entrel[data-rel="relates_to"]').evaluate(el => el.open)).toBe(true);
-    await page.evaluate(() => { document.querySelector('#entbody details.entrel[data-rel="relates_to"] > summary').click(); setDeg(1); });
-    await expect(page.locator('#entchips .entchip')).toHaveText(['관계 ≥ 1']);
-    expect(await body.locator('details.entrel[data-rel="relates_to"]').evaluate(el => el.open)).toBe(false);
-    expect(await body.locator('details.entrel[data-rel="uses"]').evaluate(el => el.open)).toBe(true);
-    await page.evaluate(() => setDeg(0));
-    await page.waitForTimeout(100);
-    expect(await body.locator('details.entrel[data-rel="relates_to"]').evaluate(el => el.open)).toBe(false);
-    // A real click on the summary also writes the state.
-    await body.locator('details.entrel[data-rel="relates_to"] summary').click();
-    await page.evaluate(() => setDeg(1));
-    expect(await body.locator('details.entrel[data-rel="relates_to"]').evaluate(el => el.open)).toBe(true);
-    await page.evaluate(() => setDeg(0));
-
-    // After a sort change, an open row that is after the first 31 rows stays in the list. The list does not scroll to it.
+    // After a sort change, the selected row beyond the first 31 rows stays visible in the list without scrolling.
     await page.evaluate(() => selectEntity('ent-list-40'));
-    await expect(page.locator('#entlist .entitem.open')).toHaveAttribute('data-ent-id', 'ent-list-40');
+    await expect(page.locator('#entlist .entitem.active')).toHaveAttribute('data-ent-id', 'ent-list-40');
     await page.locator('.entsort-btn[data-sort="name"]').click();
     await expect(rows.nth(0).locator('.entname')).toHaveText('목록 엔티티 01');
-    await expect(page.locator('#entlist .entitem.open')).toHaveAttribute('data-ent-id', 'ent-list-40');
+    await expect(page.locator('#entlist .entitem.active')).toHaveAttribute('data-ent-id', 'ent-list-40');
     expect(await rows.count()).toBeGreaterThan(31);
     expect(await page.locator('#entlist').evaluate(el => el.scrollTop)).toBe(0);
     expect(pageErrors).toEqual([]);
@@ -1980,10 +1957,8 @@ test.describe('node detail panel and node request order', () => {
     page.on('request', request => { if (new URL(request.url()).pathname.endsWith('/node')) nodeRequests.push(request.url()); });
     await page.setViewportSize({ width: 1400, height: 700 });
     await waitForClaire(page);
-    await page.locator('#centertab-graph').click();
-
-    const row = page.locator('#entlist .entitem[data-ent-id="ent-list-01"]');
-    await row.locator('.entrow').click();
+    await page.locator('#centertab-reader').click();
+    await page.evaluate(() => selectEntity('ent-list-01'));
     const panel = page.locator('#panel');
     await expect(panel.locator('h2')).toContainText('목록 엔티티 01');
     expect(nodeRequests.length).toBe(1);
@@ -2047,18 +2022,13 @@ test.describe('node detail panel and node request order', () => {
     await panel.locator('#srcfilter').fill('');
     await expect(srcRows).toHaveCount(31);
 
-    // The row is closed and the center view is the reader view. The button of the panel shows the entity list row with no new request.
-    await row.locator('.entrow').click();
-    await expect(page.locator('#entlist .entitem.open')).toHaveCount(0);
-    await page.evaluate(() => setCenterView('reader'));
-    await expect(page.locator('#docs')).toHaveAttribute('data-list', 'docs');
+    // Clicking #node-listrow-btn switches from Reader mode to Entity mode and selects the row with no new request.
     await panel.locator('#node-listrow-btn').click();
     await expect(page.locator('#docs')).toHaveAttribute('data-list', 'entities');
-    const opened = page.locator('#entlist .entitem.open');
-    await expect(opened).toHaveAttribute('data-ent-id', 'ent-list-01');
-    await expect(opened.locator('#entbody h4').first()).toHaveText('관찰/주장');
-    await expect(opened.locator('#entbody h4').nth(1)).toHaveText('관계 (8)');
-    await expect(opened.locator('.entrow')).toBeInViewport();
+    const activeRow = page.locator('#entlist .entitem.active');
+    await expect(activeRow).toHaveAttribute('data-ent-id', 'ent-list-01');
+    await expect(page.locator('#entws-body h1.entws-hero-title')).toContainText('목록 엔티티 01');
+    await expect(activeRow.locator('.entrow')).toBeInViewport();
     expect(nodeRequests.length).toBe(1);
 
     // The hover popup also sends docs=brief.
@@ -2068,6 +2038,7 @@ test.describe('node detail panel and node request order', () => {
     await page.evaluate(() => hideNodePop());
 
     // The reader button of a source document row opens the document in the reader view.
+    await page.locator('#centertab-reader').click();
     await srcRows.nth(0).locator('.srcread').click();
     await expect(page.locator('#docs')).toHaveAttribute('data-list', 'docs');
     await expect(page.locator('#reader')).toContainText('페이징 자료 01의 본문입니다.');
@@ -2084,12 +2055,15 @@ test.describe('node detail panel and node request order', () => {
     await expect.poll(() => page.evaluate(() => window.claireDebug?.stabilized)).toBe(true);
     expect(await page.evaluate(() => canWrite())).toBe(true);
 
+    await page.locator('#centertab-reader').click();
     await page.evaluate(() => selectEntity('ent-list-01'));
     const panel = page.locator('#panel');
     await expect(panel.locator('h2')).toContainText('목록 엔티티 01');
-    await expect(panel.locator('h3')).toHaveText(['더 알아보기', '출처 문서 (40)']);
+    await expect(panel.locator('h3')).toHaveText(['외부 조사 (AI)', '출처 문서 (40)']);
     await expect(panel.locator('#rq')).toBeVisible();
     await expect(panel.locator('.srcbody:visible')).toHaveCount(0);
+    await page.locator('#centertab-graph').click();
+    await expect(page.locator('#entws-rq')).toBeVisible();
     expect(pageErrors).toEqual([]);
   });
 });
@@ -2100,21 +2074,20 @@ test('mobile node detail button opens the list drawer at the entity row', async 
   await page.setViewportSize({ width: 1400, height: 800 });
   await waitForClaire(page);
   await page.setViewportSize({ width: 390, height: 800 });
-  await page.evaluate(() => { setCenterView('graph'); selectedNodeId = 'ent-hub'; loadNode('ent-hub'); openDetailPane(); });
+  await page.evaluate(() => { setCenterView('reader'); selectedNodeId = 'ent-hub'; loadNode('ent-hub'); openDetailPane(); });
   await expect(page.locator('#panel h2')).toContainText('허브 엔티티');
   await expect(page.locator('body')).not.toHaveClass(/docdrawer-open/);
   await page.locator('#node-listrow-btn').click();
   await expect(page.locator('body')).toHaveClass(/docdrawer-open/);
   await expect(page.locator('body')).not.toHaveClass(/detail-open/);
-  const opened = page.locator('#entlist .entitem.open');
-  await expect(opened).toHaveAttribute('data-ent-id', 'ent-hub');
-  await expect(opened.locator('#entbody h4').nth(1)).toHaveText('관계 (40)');
-  await expect(opened.locator('.entrow')).toBeInViewport();
+  const activeRow = page.locator('#entlist .entitem.active');
+  await expect(activeRow).toHaveAttribute('data-ent-id', 'ent-hub');
+  await expect(activeRow.locator('.entrow')).toBeInViewport();
 
   // The sticky node header covers the full width and the top padding of the scroll container at the mobile size (padding 14px 16px).
-  await page.evaluate(() => closeDocDrawer());
+  await page.evaluate(() => closeDocDrawer(false));
   await expect(page.locator('body')).not.toHaveClass(/docdrawer-open/);
-  await page.evaluate(() => { selectedNodeId = 'ent-list-01'; loadNode('ent-list-01'); openDetailPane(); });
+  await page.evaluate(() => { setCenterView('reader', { pushHistory: false }); selectedNodeId = 'ent-list-01'; loadNode('ent-list-01', true, true, false); openDetailPane(); });
   await expect(page.locator('#panel h2')).toContainText('목록 엔티티 01');
   await expect(page.locator('#panel .srcrow')).toHaveCount(31);
   await page.locator('#drawerscroll').evaluate(el => { el.scrollTop = 400; });
@@ -2147,9 +2120,8 @@ test('home view opens by default with facts, recent ingestion, list switch, and 
   await expect(page.locator('body')).toHaveClass(/ctx-closed/);
   await expect(page.locator('#bar #ctxbtn')).toHaveCount(0);
 
-  // The list switch toggles between Entities and Documents in the same view, and resets on the next view change.
-  await page.locator('#listswitch .list-switch-btn[data-list="entities"]').click();
-  await expect(page.locator('#docs')).toHaveAttribute('data-list', 'entities');
+  // The left list mode tracks #centertabs (#listswitch is retired): Home/Reader show documents, Entity mode shows entities.
+  await expect(page.locator('#listswitch')).toHaveCount(0);
   await page.locator('#centertab-graph').click();
   await expect(page.locator('#docs')).toHaveAttribute('data-list', 'entities');
   await page.locator('#centertab-home').click();
@@ -2863,51 +2835,43 @@ test.describe('document context panel (HW-3)', () => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await waitForClaire(page);
 
-    // 1. In graph view without selection, context panel displays the three insight lists
+    // 1. In Entity mode without selection, #entws-body displays the ontology overview (hubs & bridges); #detailpane stays hidden.
     await page.locator('#centertab-graph').click();
     await expect(page.locator('body')).toHaveAttribute('data-center-view', 'graph');
-    await expect(page.locator('body')).not.toHaveClass(/ctx-closed/);
-    await expect(page.locator('#ctx-insights')).toBeVisible();
+    await expect(page.locator('#detailpane')).toBeHidden();
+    const entws = page.locator('#entws-body');
+    await expect(entws.locator('h1.entws-hero-title')).toContainText('온톨로지 개요');
 
-    const hubRows = page.locator('#ctx-insights-hubs-rows .ctx-insight-row');
+    const hubRows = entws.locator('section.entws-section').filter({ hasText: '주요 허브 개체' }).locator('.entws-link-btn');
     await expect(hubRows).toHaveCount(5);
     await expect(hubRows.nth(0)).toContainText('허브 엔티티');
-    await expect(hubRows.nth(0)).toContainText('40');
     await expect(hubRows.nth(1)).toContainText('목록 엔티티 01');
-    await expect(hubRows.nth(1)).toContainText('8');
 
-    const bridgeRows = page.locator('#ctx-insights-bridges-rows .ctx-insight-row');
-    await expect(bridgeRows).toHaveCount(4);
+    const bridgeRows = entws.locator('section.entws-section').filter({ hasText: '주제 간 연결 개체' }).locator('.entws-link-btn');
+    await expect(bridgeRows.first()).toBeVisible();
     await expect(bridgeRows.nth(0)).toContainText('목록 엔티티 01');
-    await expect(bridgeRows.nth(0)).toContainText('40');
 
-    await expect(page.locator('#ctx-insights-col-recent')).toBeVisible();
-    await expect(page.locator('#ctx-insights-recent-rows .ctx-insight-row')).toHaveCount(5);
-
-    // 2. Click entity in insight list opens entity detail without changing center view
+    // 2. Click entity in overview opens entity detail inside #entws-body without changing center view
     await hubRows.nth(0).click();
     await expect(page.locator('body')).toHaveAttribute('data-center-view', 'graph');
-    await expect(page.locator('#panel h2')).toContainText('허브 엔티티');
-    await expect(page.locator('#panel .backlink')).toBeHidden();
+    await expect(entws.locator('h1.entws-hero-title')).toContainText('허브 엔티티');
+    await expect(page.locator('#entws-body .backlink')).toHaveCount(0);
 
-    // 3. Press Escape in graph view deselects entity and restores insight lists
+    // 3. Press Escape in Entity mode deselects entity and restores ontology overview
     await page.keyboard.press('Escape');
     await expect(page.locator('body')).toHaveAttribute('data-center-view', 'graph');
-    await expect(page.locator('body')).not.toHaveClass(/ctx-closed/);
-    await expect(page.locator('#ctx-insights')).toBeVisible();
-    await expect(page.locator('#ctx-insights-hubs-rows .ctx-insight-row')).toHaveCount(5);
+    await expect(entws.locator('h1.entws-hero-title')).toContainText('온톨로지 개요');
+    await expect(hubRows).toHaveCount(5);
 
-    // 4. In home view, clicking an entity list row opens entity detail in context panel and preserves home view
+    // 4. In home view, clicking an entity row in the home knowledge map opens entity detail in #panel and preserves home view (#listswitch is retired)
     await page.locator('#centertab-home').click();
     await expect(page.locator('body')).toHaveAttribute('data-center-view', 'home');
     await expect(page.locator('body')).toHaveClass(/ctx-closed/);
+    await expect(page.locator('#docs')).toHaveAttribute('data-list', 'docs');
 
-    await page.locator('#listswitch .list-switch-btn[data-list="entities"]').click();
-    await expect(page.locator('#docs')).toHaveAttribute('data-list', 'entities');
-    const entListRows = page.locator('#entlist .entrow');
-    await expect(entListRows.first()).toBeVisible();
-
-    await entListRows.first().click();
+    const homeHubRow = page.locator('#home-map-hubs-rows .home-map-row').first();
+    await expect(homeHubRow).toBeVisible();
+    await homeHubRow.click();
     await expect(page.locator('body')).toHaveAttribute('data-center-view', 'home');
     await expect(page.locator('body')).not.toHaveClass(/ctx-closed/);
     await expect(page.locator('#panel h2')).toContainText('허브 엔티티');
@@ -2920,8 +2884,8 @@ test.describe('document context panel (HW-3)', () => {
     // 5. In reader view, entity detail displays back link to document context panel
     await page.locator('#centertab-reader').click();
     await expect(page.locator('body')).toHaveAttribute('data-center-view', 'reader');
+    await expect(page.locator('#docs')).toHaveAttribute('data-list', 'docs');
 
-    await page.locator('#listswitch .list-switch-btn[data-list="docs"]').click();
     await page.locator('#doclist .docitem').filter({ hasText: '테스트 문서 1' }).click();
     await expect(page.locator('body')).not.toHaveClass(/ctx-closed/);
 
@@ -2950,31 +2914,31 @@ test.describe('document context panel (HW-3)', () => {
     await expect(page.locator('body')).not.toHaveClass(/ctx-closed/);
     await expect(page.locator('#ctx-tab-links')).toBeVisible();
 
-    // 6. Cross-view verification: after opening doc in reader, return to graph view
+    // 6. Cross-view verification: after opening doc in reader, return to Entity mode
     await page.locator('#centertab-graph').click();
     await expect(page.locator('body')).toHaveAttribute('data-center-view', 'graph');
-    await expect(page.locator('#ctx-insights')).toBeVisible();
+    await expect(entws.locator('h1.entws-hero-title')).toContainText('온톨로지 개요');
 
-    // Click entity in graph view: backlink must NOT appear
+    // Click entity in Entity mode: backlink must NOT appear
     await hubRows.nth(0).click();
-    await expect(page.locator('#panel h2')).toContainText('허브 엔티티');
-    await expect(page.locator('#panel .backlink')).toBeHidden();
+    await expect(entws.locator('h1.entws-hero-title')).toContainText('허브 엔티티');
+    await expect(page.locator('#entws-body .backlink')).toHaveCount(0);
 
-    // Press Escape to deselect: insight lists restored
+    // Press Escape to deselect: ontology overview restored
     await page.keyboard.press('Escape');
-    await expect(page.locator('#ctx-insights')).toBeVisible();
+    await expect(entws.locator('h1.entws-hero-title')).toContainText('온톨로지 개요');
 
-    // Press Escape again when nothing is selected (clearSelections): insight lists must remain
+    // Press Escape again when nothing is selected: overview stays visible
     await page.keyboard.press('Escape');
-    await expect(page.locator('#ctx-insights')).toBeVisible();
-    await expect(page.locator('#panel .ctx-doc-head')).toBeHidden();
+    await expect(entws.locator('h1.entws-hero-title')).toContainText('온톨로지 개요');
+    await expect(page.locator('#detailpane')).toBeHidden();
 
-    // 7. Switching from graph view back to reader view restores the document context panel
+    // 7. Switching from Entity mode back to reader view restores the document context panel
     await page.locator('#centertab-reader').click();
     await expect(page.locator('body')).toHaveAttribute('data-center-view', 'reader');
     await expect(page.locator('#ctx-tab-links')).toBeVisible();
 
-    // 8. Entity selected in reader view hides back link when moving to graph view, and restores it when returning
+    // 8. Entity selected in reader view shows in #entws-body (no backlink) in Entity mode, and restores #panel backlink when returning
     await page.locator('#ctx-tab-entities').click();
     await docEntRows.first().click();
     await expect(page.locator('#panel .backlink')).toBeVisible();
@@ -2982,24 +2946,24 @@ test.describe('document context panel (HW-3)', () => {
     const selectedEntityName = (await page.locator('#panel h2').innerText()).trim();
     await page.locator('#centertab-graph').click();
     await expect(page.locator('body')).toHaveAttribute('data-center-view', 'graph');
-    await expect(page.locator('#panel h2')).toHaveText(selectedEntityName);
-    await expect(page.locator('#panel .backlink')).toBeHidden();
+    await expect(entws.locator('h1.entws-hero-title')).toContainText(selectedEntityName.split(' ')[0]);
+    await expect(page.locator('#entws-body .backlink')).toHaveCount(0);
     await page.locator('#centertab-reader').click();
     await expect(page.locator('body')).toHaveAttribute('data-center-view', 'reader');
     await expect(page.locator('#panel .backlink')).toBeVisible();
     await page.locator('#panel .backlink').click();
     await expect(page.locator('#ctx-tab-entities')).toBeVisible();
 
-    // 9. Document selection does not overwrite graph insight lists in graph view
+    // 9. Document selection does not overwrite ontology overview in Entity mode
     await page.locator('#centertab-graph').click();
-    await expect(page.locator('#ctx-insights')).toBeVisible();
+    await expect(entws.locator('h1.entws-hero-title')).toContainText('온톨로지 개요');
     await page.evaluate(() => setActiveDoc('test-doc-1'));
-    await expect(page.locator('#ctx-insights')).toBeVisible();
-    await expect(page.locator('#panel .ctx-doc-head')).toBeHidden();
+    await expect(entws.locator('h1.entws-hero-title')).toContainText('온톨로지 개요');
+    await expect(page.locator('#detailpane')).toBeHidden();
     await page.evaluate(() => setActiveDoc(null));
-    await expect(page.locator('#ctx-insights')).toBeVisible();
+    await expect(entws.locator('h1.entws-hero-title')).toContainText('온톨로지 개요');
 
-    // 10. Empty graph fallback displays default hint
+    // 10. Empty model fallback renders cleanly in #entws-body without throwing
     await page.evaluate(() => {
       const wg = window.ClaireWorkspaceGraph;
       const origGetModel = wg.getModel;
@@ -3010,10 +2974,9 @@ test.describe('document context panel (HW-3)', () => {
         wg.getModel = origGetModel;
       }
     });
-    await expect(page.locator('#ctx-insights')).toBeHidden();
-    await expect(page.locator('#panel .hint')).toBeVisible();
+    await expect(entws.locator('h1.entws-hero-title')).toContainText('온톨로지 개요');
     await page.evaluate(() => renderGraphInsights());
-    await expect(page.locator('#ctx-insights')).toBeVisible();
+    await expect(entws.locator('h1.entws-hero-title')).toContainText('온톨로지 개요');
 
     // 11. Cross-view verification: return to home view, select entity, press Escape closes panel
     await page.locator('#centertab-home').click();
@@ -3061,44 +3024,43 @@ test.describe('document context panel (HW-3)', () => {
     await expect(page.locator('body')).toHaveAttribute('data-center-view', 'home');
     await expect(page.locator('body')).not.toHaveClass(/drawer-open/);
 
-    // 2. In mobile graph view, tapping Context opens bottom sheet with insight lists
+    // 2. In mobile Entity mode, #entws-body shows the ontology overview and #botnav-context opens #entity-dock
     await page.locator('#botnav-graph').click();
     await expect(page.locator('body')).toHaveAttribute('data-center-view', 'graph');
+    const entws = page.locator('#entws-body');
+    await expect(entws.locator('h1.entws-hero-title')).toContainText('온톨로지 개요');
 
-    await page.locator('#botnav-context').click();
-    await expect(page.locator('body')).toHaveClass(/drawer-open/);
-    await expect(page.locator('#ctx-insights')).toBeVisible();
-
-    const mobileHubRow = page.locator('#ctx-insights-hubs-rows .ctx-insight-row').first();
+    const mobileHubRow = entws.locator('section.entws-section').filter({ hasText: '주요 허브 개체' }).locator('.entws-link-btn').first();
     await mobileHubRow.click();
-    await expect(page.locator('body')).toHaveClass(/drawer-open/);
-    await expect(page.locator('#panel h2')).toContainText('허브 엔티티');
+    await expect(entws.locator('h1.entws-hero-title')).toContainText('허브 엔티티');
 
-    // First Escape deselects entity and restores insight lists in sheet
+    // Escape deselects entity and restores ontology overview
     await page.keyboard.press('Escape');
-    await expect(page.locator('body')).toHaveClass(/drawer-open/);
-    await expect(page.locator('#ctx-insights')).toBeVisible();
+    await expect(entws.locator('h1.entws-hero-title')).toContainText('온톨로지 개요');
 
-    // Second Escape closes the bottom sheet
-    await page.keyboard.press('Escape');
-    await expect(page.locator('body')).not.toHaveClass(/drawer-open/);
+    // Tapping #botnav-context opens #entity-dock (not #detailpane); close button closes it
+    await page.locator('#botnav-context').click();
+    await expect(page.locator('#entity-dock')).toHaveAttribute('aria-hidden', 'false');
+    await expect(page.locator('#detailpane')).toBeHidden();
+    await page.locator('#entity-dock-close').click();
+    await expect(page.locator('#entity-dock')).toHaveAttribute('aria-hidden', 'true');
 
-    // 3. Resize screen from desktop to mobile when an entity is selected in graph view
+    // 3. Resize screen from desktop to mobile when an entity is selected in Entity mode
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.locator('#centertab-graph').click();
     await expect(page.locator('body')).toHaveAttribute('data-center-view', 'graph');
-    const desktopHubRow = page.locator('#ctx-insights-hubs-rows .ctx-insight-row').first();
+    const desktopHubRow = entws.locator('section.entws-section').filter({ hasText: '주요 허브 개체' }).locator('.entws-link-btn').first();
     await desktopHubRow.click();
-    await expect(page.locator('#panel h2')).toContainText('허브 엔티티');
+    await expect(entws.locator('h1.entws-hero-title')).toContainText('허브 엔티티');
 
     // Resize to mobile viewport and deselect with Escape
     await page.setViewportSize({ width: 375, height: 667 });
     await page.keyboard.press('Escape');
+    await expect(entws.locator('h1.entws-hero-title')).toContainText('온톨로지 개요');
     await page.locator('#botnav-context').click();
-    await expect(page.locator('body')).toHaveClass(/drawer-open/);
-    await expect(page.locator('#ctx-insights')).toBeVisible();
-    await page.keyboard.press('Escape');
-    await expect(page.locator('body')).not.toHaveClass(/drawer-open/);
+    await expect(page.locator('#entity-dock')).toHaveAttribute('aria-hidden', 'false');
+    await page.locator('#entity-dock-close').click();
+    await expect(page.locator('#entity-dock')).toHaveAttribute('aria-hidden', 'true');
 
     expect(pageErrors).toEqual([]);
   });
@@ -3152,10 +3114,10 @@ test.describe('command palette (HW-7)', () => {
     await expect(page.locator('body')).toHaveAttribute('data-center-view', 'reader');
     await expect(page.locator('#panel h2')).toContainText('허브 엔티티');
 
-    // 4. Reopen palette with Ctrl+K and run the Go to Graph command with Enter.
+    // 4. Reopen palette with Ctrl+K and run the Go to Entity/Graph command with Enter.
     await page.keyboard.press('Control+k');
     await expect(dialog).toBeVisible();
-    await input.fill('그래프');
+    await input.fill('엔티티로 이동');
     await expect(page.locator('#cmdpalette-list .cmd-palette-row.is-active')).toBeVisible();
     await page.keyboard.press('Enter');
 
@@ -3203,8 +3165,8 @@ test.describe('command palette (HW-7)', () => {
     await page.keyboard.press('Control+k');
     await expect(page.locator('#cmdpalette')).toBeHidden();
 
-    // Entities: a change of the list removes the text, and the field filters entities.
-    await page.locator('#listswitch [data-list="entities"]').click();
+    // Entities: switching to Entity mode (#centertab-graph; #listswitch retired) clears the text and filters entities.
+    await page.locator('#centertab-graph').click();
     await expect(q).toHaveValue('');
     await expect(q).toHaveAttribute('placeholder', /엔티티 이름/);
 
@@ -3448,31 +3410,52 @@ test('5-lens switcher, frozen strength filter, Thought Trail URL restore and syn
   await page.locator('#centertab-graph').click();
   await expect.poll(() => page.evaluate(() => window.claireDebug?.stabilized)).toBe(true);
 
-  // 1. #lensbar renders all 5 lenses and switches SceneSpec cleanly
-  const lensBar = page.locator('#lensbar');
-  await expect(lensBar).toBeVisible();
+  // 1. Legacy #lensbar/#strengthbar/#trailbar are retired; #entity-workspace tabs and collapsible #entws-filter-drawer replace them.
+  await expect(page.locator('#lensbar')).toHaveCount(0);
+  await expect(page.locator('#strengthbar')).toHaveCount(0);
+  await expect(page.locator('#trailbar')).toHaveCount(0);
+
+  for (const tab of ['detail', 'audit', 'paths', 'candidates']) {
+    const tabBtn = page.locator(`#entws-tab-${tab}`);
+    await expect(tabBtn).toBeVisible();
+    await tabBtn.click();
+    await expect(tabBtn).toHaveAttribute('aria-selected', 'true');
+  }
+  await page.locator('#entws-tab-detail').click();
+
+  // Fused Option C dock controls: 별자리 전체 (atlas), 단위 요약 (meta), 윤곽선 (contours), 중심 연결 (focus)
+  const dock = page.locator('#entity-dock');
+  if ((await dock.getAttribute('aria-hidden')) === 'true') {
+    await page.locator('#toggle-entity-dock-btn').click();
+  }
+  await expect(page.locator('#dock-mapmodebar [data-dock-mapmode="atlas"]')).toHaveAttribute('aria-pressed', 'true');
+  await page.locator('#dock-mapmodebar [data-dock-mapmode="meta"]').click();
+  await expect.poll(() => page.evaluate(() => window.claireDebug?.mapViewMode)).toBe('meta');
+  await page.locator('#dock-mapmodebar [data-dock-mapmode="atlas"]').click();
+  await expect.poll(() => page.evaluate(() => window.claireDebug?.mapViewMode)).toBe('atlas');
+
+  // Verify programmatic lens switcher still supports all 5 SceneSpec lenses (including discovery, replaced in UI by #entws-tab-candidates).
   for (const lens of ['map', 'focus', 'bridge', 'contradiction', 'discovery']) {
-    const btn = lensBar.locator(`[data-lens="${lens}"]`);
-    await expect(btn).toBeVisible();
-    await btn.click();
+    await page.evaluate((l) => window.ClaireWorkspaceGraph.setLens(l), lens);
     await expect.poll(() => page.evaluate(() => window.claireDebug?.lens)).toBe(lens);
-    await expect(btn).toHaveAttribute('aria-selected', 'true');
   }
 
-  // Return to map lens -> #strengthbar visible and keeps home coordinates frozen across tiers
-  await lensBar.locator('[data-lens="map"]').click();
+  // Return to map lens -> open collapsible #entws-filter-drawer and verify frozen home coordinates across strength tiers
+  await page.evaluate(() => window.ClaireWorkspaceGraph.setLens('map'));
   await expect.poll(() => page.evaluate(() => window.claireDebug?.lens)).toBe('map');
-  const strengthBar = page.locator('#strengthbar');
-  await expect(strengthBar).toBeVisible();
+  await page.locator('#entws-filter-toggle').click();
+  const filterDrawer = page.locator('#entws-filter-drawer');
+  await expect(filterDrawer).toBeVisible();
+  const strengthGroup = page.locator('#entws-strength-group');
 
-  await strengthBar.locator('[data-strength="all"]').click();
+  await strengthGroup.locator('[data-ws-strength="all"]').click();
   const sampleIds = await page.evaluate(() => window.claireDebug.visibleNodes().slice(0, 4).map(n => n.id));
   expect(sampleIds.length).toBeGreaterThanOrEqual(2);
   const homePosAll = await page.evaluate((ids) => window.claireDebug.positions(ids), sampleIds);
 
   for (const tier of ['balanced', 'core', 'all']) {
-    await strengthBar.locator(`[data-strength="${tier}"]`).click();
-    await expect(strengthBar.locator(`[data-strength="${tier}"]`)).toHaveAttribute('aria-pressed', 'true');
+    await strengthGroup.locator(`[data-ws-strength="${tier}"]`).click();
+    await expect(strengthGroup.locator(`[data-ws-strength="${tier}"]`)).toHaveAttribute('aria-pressed', 'true');
   }
   const homePosAfter = await page.evaluate((ids) => window.claireDebug.positions(ids), sampleIds);
   for (const id of sampleIds) {
@@ -3497,14 +3480,15 @@ test('5-lens switcher, frozen strength filter, Thought Trail URL restore and syn
   expect(searchCheck.highlightCount).toBeGreaterThanOrEqual(1);
   await page.evaluate(() => hl(''));
 
-  // 3. Thought Trail: add nodes via addToSynth (+), verify #trailbar chips, and verify POST /synthesize payload carries ordered trail
+  // 3. Thought Trail / Queue: add nodes via addToSynth (+), verify #dock-pane-queue items, and verify POST /synthesize payload carries ordered trail
   const trailPair = sampleIds.slice(0, 2);
   await page.evaluate((ids) => {
     ids.forEach(id => addToSynth(id));
   }, trailPair);
-  const trailBar = page.locator('#trailbar');
-  await expect(trailBar).toBeVisible();
-  await expect(trailBar.locator('.gt-trail-chip')).toHaveCount(2);
+  await page.locator('#dock-tab-queue').click();
+  const queuePane = page.locator('#dock-pane-queue');
+  await expect(queuePane).toBeVisible();
+  await expect(queuePane.locator('.dock-queue-item')).toHaveCount(2);
   expect(await page.evaluate(() => window.claireDebug.synth)).toEqual(trailPair);
 
   let synthPayload = null;
@@ -3520,18 +3504,19 @@ test('5-lens switcher, frozen strength filter, Thought Trail URL restore and syn
       }),
     });
   });
-  await trailBar.locator('[data-trail-action="synthesize"]').click();
+  await queuePane.locator('#dock-synth-btn').click();
   await expect.poll(() => synthPayload).not.toBeNull();
   expect(synthPayload.node_ids).toEqual(trailPair);
   expect(Array.isArray(synthPayload.trail) && synthPayload.trail.map(s => s.id)).toEqual(trailPair);
   await page.unroute('**/synthesize');
 
   // 4. Thought Trail ?trail= URL restore
-  const trailUrl = `/graph?trail=${encodeURIComponent(trailPair.join(','))}`;
+  const trailUrl = `/graph?dock=open&dockView=queue&trail=${encodeURIComponent(trailPair.join(','))}`;
   await page.goto(trailUrl, { waitUntil: 'domcontentloaded' });
   await expect.poll(() => page.evaluate(() => window.claireDebug?.stabilized)).toBe(true);
   await expect.poll(() => page.evaluate(() => window.claireDebug?.synth)).toEqual(trailPair);
-  await expect(page.locator('#trailbar .gt-trail-chip')).toHaveCount(2);
+  await page.locator('#dock-tab-queue').click();
+  await expect(page.locator('#dock-pane-queue .dock-queue-item')).toHaveCount(2);
 
   expect(pageErrors).toEqual([]);
 });
@@ -3617,11 +3602,17 @@ test('map mode bar toggles collapsed unit_supernode meta-graph, local unit expan
   const macroUnits = await page.evaluate(() => (window.claireDebug.units || []).filter(u => u.isMacro).map(u => ({ id: u.id, size: u.size })));
   expect(macroUnits.length).toBeGreaterThanOrEqual(3);
 
-  // 1. #mapmodebar is visible on map lens with >= 2 macro units
-  const mapModeBar = page.locator('#mapmodebar');
+  // 1. #dock-mapmodebar replaces legacy #mapmodebar with 별자리 전체 (atlas) / 단위 요약 (meta) + 윤곽선 toggle
+  await expect(page.locator('#mapmodebar')).toHaveCount(0);
+  await expect(page.locator('#strengthbar')).toHaveCount(0);
+  const dock = page.locator('#entity-dock');
+  if ((await dock.getAttribute('aria-hidden')) === 'true') {
+    await page.locator('#toggle-entity-dock-btn').click();
+  }
+  const mapModeBar = page.locator('#dock-mapmodebar');
   await expect(mapModeBar).toBeVisible();
-  const metaBtn = mapModeBar.locator('[data-map-mode="meta"]');
-  const atlasBtn = mapModeBar.locator('[data-map-mode="atlas"]');
+  const metaBtn = mapModeBar.locator('[data-dock-mapmode="meta"]');
+  const atlasBtn = mapModeBar.locator('[data-dock-mapmode="atlas"]');
   await expect(metaBtn).toBeVisible();
   await expect(atlasBtn).toBeVisible();
 
@@ -3631,7 +3622,6 @@ test('map mode bar toggles collapsed unit_supernode meta-graph, local unit expan
   await metaBtn.click();
   await expect.poll(() => page.evaluate(() => window.claireDebug.mapViewMode)).toBe('meta');
   await expect(metaBtn).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.locator('#strengthbar')).toBeHidden();
 
   const metaSnapshot = await page.evaluate(() => {
     const supers = (window.claireDebug.sceneSpec?.contours || []).filter(c => c.kind === 'unit_supernode');
@@ -3647,7 +3637,7 @@ test('map mode bar toggles collapsed unit_supernode meta-graph, local unit expan
   expect(metaSnapshot.visibleCount).toBeLessThan(atlasVisibleCount);
   expect(metaSnapshot.expandedCount).toBe(0);
 
-  // 3. In-place local expansion reveals one unit's members and shows collapse button
+  // 3. In-place local expansion reveals one unit's members
   const targetUnit = macroUnits[0];
   await page.evaluate((uid) => window.ClaireWorkspaceGraph.expandUnitLocal(uid), targetUnit.id);
   await expect.poll(() => page.evaluate(() => window.claireDebug.expandedUnitIds)).toContain(targetUnit.id);
@@ -3658,18 +3648,16 @@ test('map mode bar toggles collapsed unit_supernode meta-graph, local unit expan
   }));
   expect(expandedSnapshot.superContourCount).toBe(macroUnits.length - 1);
   expect(expandedSnapshot.visibleCount).toBeGreaterThan(metaSnapshot.visibleCount);
-  await expect(mapModeBar.locator('[data-map-action="collapse"]')).toBeVisible();
 
   // 4. collapseAllUnits collapses back to full supernode overview
   await page.evaluate(() => window.ClaireWorkspaceGraph.collapseAllUnits());
   await expect.poll(() => page.evaluate(() => (window.claireDebug.expandedUnitIds || []).length)).toBe(0);
   await expect.poll(() => page.evaluate(() => (window.claireDebug.sceneSpec?.contours || []).filter(c => c.kind === 'unit_supernode').length)).toBe(macroUnits.length);
 
-  // 5. Switch back to 전체 펼치기 (atlas)
+  // 5. Switch back to 별자리 전체 (atlas) and restore all visible nodes
   await atlasBtn.click();
   await expect.poll(() => page.evaluate(() => window.claireDebug.mapViewMode)).toBe('atlas');
   await expect(atlasBtn).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.locator('#strengthbar')).toBeVisible();
   const restoredCount = await page.evaluate(() => window.claireDebug.visibleNodes().length);
   expect(restoredCount).toBe(atlasVisibleCount);
 

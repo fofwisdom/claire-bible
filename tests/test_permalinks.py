@@ -153,7 +153,7 @@ def test_e2e_one_permalink_for_an_anonymous_caller_and_a_member(tmp_path: Path) 
     assert member.status_code == 200 and 'class="shared-page"' in member.text
     assert f'"workspace_url": "{address}/workspace"' in member.text
     ws = alice.get(f"{address}/workspace")
-    assert ws.status_code == 200 and "Knowledge graph" in ws.text
+    assert ws.status_code == 200 and "Entities" in ws.text
     assert '<meta name="claire-open-item" content="document:doc1"/>' in ws.text
 
     # The share action sets link access: the anonymous caller gets the item view, and a search engine must not index it.
@@ -192,7 +192,7 @@ def test_e2e_the_entity_address_opens_the_graph_with_the_entity(tmp_path: Path) 
 
     # A reader of the public knowledge base gets the workspace, and the page tells the client which entity to select in the graph.
     opened = client.get(address)
-    assert opened.status_code == 200 and "Knowledge graph" in opened.text
+    assert opened.status_code == 200 and "Entities" in opened.text
     assert '<meta name="claire-open-item" content="entity:ent-vsan"/>' in opened.text
     assert f'<link rel="canonical" href="{address}"/>' in opened.text
     # Retired ?node= query no longer 308 redirects; Silvercord is only for documents and notes.

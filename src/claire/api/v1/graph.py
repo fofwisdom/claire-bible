@@ -17,7 +17,7 @@ from ...ontology.label_language import display_label
 from ...retrieval.query import search as _retrieval_search
 from ...store import db as dbm, graph_cache, layer_bridges, permalinks
 from ...store.knowledge_base import KnowledgeBaseInfo
-from ...store.queries import entities_picker_list, graph_json, kb_cross_layer_bridges_detail, mixed_ids_for_view, node_detail, unit_worldview_reader
+from ...store.queries import entities_picker_list, graph_json, kb_cross_layer_bridges_detail, list_contradiction_groups, mixed_ids_for_view, node_detail, unit_worldview_reader
 from ...store.temporal import TemporalValidationError, normalize_utc_instant
 from ...store.vectors import entity_neighbor_similarity, make_vector_store
 from ..mcp_tools import graph_neighbors_impl, graph_path_impl
@@ -41,6 +41,11 @@ from ._context import (
 from .errors import V1Error, not_found_error, v1_endpoint
 from .pagination import parse_limit
 from .schemas import (
+    ConsolidatedObservationItem,
+    ConsolidatedRelationItem,
+    ContradictionGroupItem,
+    ContradictionListResponse,
+    ContradictionSummary,
     EntityBridgeItem,
     EntityDetailResponse,
     EntityNeighborsResponse,
@@ -722,6 +727,9 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
                     inferred=bool(n.get("inferred", False)),
                     valid_from=n.get("valid_from"),
                     valid_to=n.get("valid_to"),
+                    contradiction_group_id=n.get("contradiction_group_id"),
+                    contradiction_kind=n.get("contradiction_kind"),
+                    contradiction_category=n.get("contradiction_category"),
                     relation_worldview=n["relation_worldview"],
                     worldview_source=n.get("worldview_source"),
                     worldview_disputed=bool(n.get("worldview_disputed", False)),
@@ -791,6 +799,10 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
                 permalink=permalink,
                 link_access=link_access_val,
                 relations=relations,
+                consolidated_observations=[ConsolidatedObservationItem.model_validate(item) for item in (rep.get("consolidated_observations") or [])],
+                consolidated_relations=[ConsolidatedRelationItem.model_validate(item) for item in (rep.get("consolidated_relations") or [])],
+                contradiction_summary=ContradictionSummary.model_validate(rep.get("contradiction_summary") or {}),
+                contradictions=[ContradictionGroupItem.model_validate(item) for item in (rep.get("contradictions") or [])],
                 propositions=propositions,
                 documents=documents,
                 bridges=bridges_list,
@@ -1101,10 +1113,59 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
         payload = await asyncio.to_thread(_export)
         return JSONResponse(payload.model_dump())
 
+    @v1_endpoint
+    async def get_contradictions(request: Request) -> JSONResponse:
+        enforce_v1_auth_policy(request)
+        kb = resolve_kb(ctx, request, capability="read")
+        _, kb_settings, _ = kb_runtime_context(ctx, request, kb)
+        raw_category = (request.query_params.get("category") or "").strip() or None
+        if raw_category is not None and raw_category not in ("conflict", "schema_mismatch"):
+            raise V1Error(400, "invalid_category", "category must be 'conflict' or 'schema_mismatch'")
+        include_hidden = sees_hidden(ctx, request, kb)
+        include_inferred = _parse_bool_query(request, "include_inferred", default=True)
+        as_of = _parse_as_of_query(request)
+        limit = parse_limit(request.query_params.get("limit"), default=100, maximum=500)
+        raw_offset = request.query_params.get("offset")
+        try:
+            offset = max(0, int(raw_offset)) if raw_offset not in (None, "") else 0
+        except ValueError as exc:
+            raise V1Error(400, "invalid_offset", "offset must be a non-negative integer") from exc
+
+        def _load() -> ContradictionListResponse:
+            conn = dbm.connect_existing(kb_settings.db_file, readonly=True)
+            try:
+                res = list_contradiction_groups(
+                    conn,
+                    kb_id=kb.id,
+                    category=raw_category,
+                    include_hidden=include_hidden,
+                    as_of=as_of,
+                    include_inferred=include_inferred,
+                    limit=limit,
+                    offset=offset,
+                )
+                return ContradictionListResponse(
+                    kb_number=kb_number_str(kb),
+                    category=raw_category,
+                    conflicts_count=res["conflicts_count"],
+                    schema_mismatches_count=res["schema_mismatches_count"],
+                    schema_mismatch_rows_count=res["schema_mismatch_rows_count"],
+                    total=res["total"],
+                    limit=res["limit"],
+                    offset=res["offset"],
+                    groups=[ContradictionGroupItem.model_validate(g) for g in res["groups"]],
+                )
+            finally:
+                conn.close()
+
+        payload = await asyncio.to_thread(_load)
+        return JSONResponse(payload.model_dump())
+
     return {
         "search_kb": search_kb,
         "get_graph": get_graph,
         "get_graph_intelligence": get_graph_intelligence,
+        "get_contradictions": get_contradictions,
         "list_entities": list_entities,
         "get_entity": get_entity,
         "get_entity_neighbors": get_entity_neighbors,

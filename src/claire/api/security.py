@@ -1238,6 +1238,8 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("HEAD", "/api/v1/kbs/{kb}/graph"): _system("read", "read"),
     ("GET", "/api/v1/kbs/{kb}/graph/intelligence"): _system("read", "read"),
     ("HEAD", "/api/v1/kbs/{kb}/graph/intelligence"): _system("read", "read"),
+    ("GET", "/api/v1/kbs/{kb}/contradictions"): _system("read", "read"),
+    ("HEAD", "/api/v1/kbs/{kb}/contradictions"): _system("read", "read"),
     ("GET", "/api/v1/kbs/{kb}/entities"): _system("read", "read"),
     ("HEAD", "/api/v1/kbs/{kb}/entities"): _system("read", "read"),
     ("GET", "/api/v1/kbs/{kb}/entities/{entity_id}"): _system("read", "read"),

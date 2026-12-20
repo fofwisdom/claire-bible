@@ -160,7 +160,7 @@ def test_e2e_network_mode_transition_lifecycle(app_env):
 
     admin_ws_res = app_env.client.get(f"/@{SECRET_ADMIN_USERNAME}/", headers=headers)
     assert admin_ws_res.status_code == 200
-    assert "Knowledge graph" in admin_ws_res.text
+    assert "Entities" in admin_ws_res.text
     assert "Public directory" not in admin_ws_res.text
 
     # Fixed workspace paths replace retired ?doc= links cleanly.

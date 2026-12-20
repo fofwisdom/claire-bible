@@ -464,8 +464,10 @@ def test_portable_bundle_media_binary_bundling_and_validation(tmp_path: Any, _is
     pm_map = profile_media_store.list_account_profile_media(d_conn, bob_id)
     assert pm_map["avatar"].digest_multibase == avatar_digest and pm_map["header"].digest_multibase == header_digest
     dest_store = LocalMediaStore(dest_dir / "media", secret_service=d_svc)
-    assert asyncio.run(dest_store.get(pm_map["avatar"].store_key)).body == avatar_bytes
-    assert asyncio.run(dest_store.get(pm_map["header"].store_key)).body == header_bytes
+    avatar_obj = asyncio.run(dest_store.get(pm_map["avatar"].store_key))
+    header_obj = asyncio.run(dest_store.get(pm_map["header"].store_key))
+    assert avatar_obj is not None and avatar_obj.body == avatar_bytes
+    assert header_obj is not None and header_obj.body == header_bytes
 
     restored_notes = notes_store.list_notes(d_client, bob_id, limit=10)
     video_note = next(n for n in restored_notes if n.content_text == "Video note")
@@ -476,8 +478,12 @@ def test_portable_bundle_media_binary_bundling_and_validation(tmp_path: Any, _is
     assert relinked_att["digest_multibase"] == att_digest
     upload_row = uploads_store.get_upload_by_public_id(d_client, relinked_att["id"])
     assert upload_row is not None and upload_row.note_public_id == video_note.public_id and upload_row.digest_multibase == att_digest
-    assert asyncio.run(dest_store.get(upload_row.store_key)).body == att_bytes
-    assert upload_row.poster_key is not None and asyncio.run(dest_store.get(upload_row.poster_key)).body == poster_bytes
+    assert upload_row.store_key is not None
+    att_obj = asyncio.run(dest_store.get(upload_row.store_key))
+    assert att_obj is not None and att_obj.body == att_bytes
+    assert upload_row.poster_key is not None
+    poster_obj = asyncio.run(dest_store.get(upload_row.poster_key))
+    assert poster_obj is not None and poster_obj.body == poster_bytes
     d_conn.close()
     d_auth.close()
     d_client.close()

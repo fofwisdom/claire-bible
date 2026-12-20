@@ -67,9 +67,11 @@
       flowSpeed: 0.18,
       hoverFocus: true,
       contextAlpha: 0.42,
-      hoverLabelScale: 1.45,
+      hoverLabelScale: 1.7,
       labelFont: "D2Coding, 'Noto Sans KR', ui-monospace, SFMono-Regular, Menlo, monospace",
       maxLabels: 180,
+      labelZoom: 0.8,
+      labelMaxChars: 28,
       edgeWidthScale: 1.0,
       minZoom: 0.05,
       maxZoom: 5,
@@ -194,6 +196,10 @@
       this._pinch = null;
       this._panning = false;
       this._pointerScreen = null;
+      this.pointerWorld = null;
+      this.pointerVel = [0, 0];
+      this._lastPointerT = 0;
+      this._lastDragMoveT = 0;
 
       this._raf = 0;
       this._lastTick = 0;
@@ -202,6 +208,9 @@
       this._cameraSet = false;
       this._autoFitPending = false;
       this._pendingFit = null;
+      this._userCameraOverride = false;
+      this._lastAutoFit = null;
+      this._pendingSettleRefit = false;
       this._destroyed = false;
       this._stabilizedEmitted = false;
 
@@ -359,10 +368,18 @@
       this.H = h;
       this.dpr = dpr;
       if (changed) this._sizeRenderer();
-      if (w > 0 && h > 0 && this._pendingFit) {
-        const opts = this._pendingFit;
-        this._pendingFit = null;
-        this.fit(opts);
+      if (w > 0 && h > 0) {
+        if (this._pendingFit) {
+          const opts = this._pendingFit;
+          this._pendingFit = null;
+          this.fit(Object.assign({}, opts, { _isAutoFit: true }));
+        } else if (
+          !this._userCameraOverride &&
+          this._lastAutoFit &&
+          (Math.abs(w - this._lastAutoFit.w) > 24 || Math.abs(h - this._lastAutoFit.h) > 24)
+        ) {
+          this.fit(Object.assign({}, this._lastAutoFit.opts, { animation: false, _isAutoFit: true }));
+        }
       }
       this._wake();
     }
@@ -501,6 +518,11 @@
         index.set(id, i);
         if (sn.idx != null) modelIdxToLocal.set(sn.idx, i);
 
+        const isMapAtlas = this.sceneSpec.lens === 'map' && !(this.sceneSpec.panelData && this.sceneSpec.panelData.metaSummary && this.sceneSpec.panelData.metaSummary.mapViewMode === 'meta');
+        const useStarHub = isMapAtlas && this._layout && typeof this._layout.isStarHub === 'function' && !sn.isRemote && !sn.isSupernodeAnchor;
+        const resolvedIsHub = useStarHub ? this._layout.isStarHub(sn.idx != null ? sn.idx : i) : Boolean(sn.isHub || sn.shape === SHAPE_SQUARE);
+        const resolvedShape = useStarHub ? (resolvedIsHub ? SHAPE_SQUARE : SHAPE_CIRCLE) : (sn.shape != null ? sn.shape : SHAPE_CIRCLE);
+
         const merged = {
           localIdx: i,
           idx: sn.idx != null ? sn.idx : i,
@@ -508,7 +530,7 @@
           visible: sn.visible !== false,
           alpha: sn.alpha != null ? +sn.alpha : 1,
           radius: Math.max(0.5, sn.radius != null ? +sn.radius : (mNode && mNode.size != null ? +mNode.size : this.options.nodes.size)),
-          shape: sn.shape != null ? sn.shape : SHAPE_CIRCLE,
+          shape: resolvedShape,
           colorRgba: normalizeRgba(sn.colorRgba || sn.color || (mNode && mNode.color), parseColor(this.options.nodes.color.background)),
           ring: sn.ring || null,
           trailIndex: sn.trailIndex || 0,
@@ -516,10 +538,10 @@
           labelPriority: sn.labelPriority != null ? +sn.labelPriority : null,
           labelFontSize: sn.labelFontSize != null ? +sn.labelFontSize : 12,
           labelBold: Boolean(sn.labelBold),
-          labelMaxLines: sn.labelMaxLines || 2,
+          labelMaxLines: sn.labelMaxLines || 1,
           fontColor: sn.fontColor || null,
           degree: sn.degree != null ? +sn.degree : (mNode && mNode.degree != null ? +mNode.degree : 0),
-          isHub: Boolean(sn.isHub || sn.shape === SHAPE_SQUARE),
+          isHub: resolvedIsHub,
           isAnchor: Boolean(sn.isAnchor),
           isLit: Boolean(sn.isLit),
           isRemote: Boolean(sn.isRemote || (mNode && mNode.isRemote)),
@@ -685,11 +707,18 @@
 
       // Apply camera hint or initial auto-fit
       if (opts.fit) {
-        this.fit(opts.fit === true ? {} : opts.fit);
+        this._userCameraOverride = false;
+        this._pendingSettleRefit = true;
+        const fitOpts = opts.fit === true ? {} : Object.assign({}, opts.fit);
+        fitOpts._isAutoFit = true;
+        this.fit(fitOpts);
       } else if (this.sceneSpec.cameraHint && !opts.preserveCamera) {
+        this._userCameraOverride = false;
+        this._pendingSettleRefit = false;
         this._applyCameraHint(this.sceneSpec.cameraHint);
       } else if (!this._cameraSet && n > 0) {
         this._autoFitPending = true;
+        this._pendingSettleRefit = true;
       }
 
       if (!this._stabilizedEmitted && n > 0) {
@@ -721,6 +750,7 @@
           padding: hint.padding,
           animation: hint.animation != null ? hint.animation : { duration: 360 },
           coveredWidth: hint.coveredWidth,
+          _isAutoFit: true,
         });
         if (hint.keepCameraUnset) this._cameraSet = false;
       } else if (mode === 'focus' && (hint.entityId != null || (targets && targets.length))) {
@@ -774,7 +804,7 @@
       const visible = this.W > 0 && this.H > 0;
       if (visible && this._autoFitPending && this._nodeIds.length > 0) {
         this._autoFitPending = false;
-        this._fitNow(this._fitTarget(null), false, {});
+        this._fitNow(this._fitTarget(null), false, { _isAutoFit: true });
         this._cameraSet = false;
       }
 
@@ -791,6 +821,47 @@
       this._lastTick = t;
 
       const morphMoving = this._updateMorph();
+      let physicsMoving = false;
+      if (!morphMoving && this._layout && typeof this._layout.step === 'function') {
+        const starActive = Boolean(this._layout.starPhysicsActive && !this._layout.morphActive);
+        if (starActive || this._layout.morphActive) {
+          const hoveredModelIdx = this.hovered >= 0 && this._nodes[this.hovered] ? this._nodes[this.hovered].idx : -1;
+          const draggingModelIdx = this.dragging >= 0 && this._nodes[this.dragging] ? this._nodes[this.dragging].idx : -1;
+          const stepRes = this._layout.step(dt, {
+            pointer: this.pointerWorld,
+            pointerVel: this.pointerVel,
+            hovered: hoveredModelIdx,
+            dragging: draggingModelIdx,
+            dragIdle: this.dragging >= 0 ? Math.max(0, (now() - this._lastDragMoveT) / 1000) : 0,
+            selected: this.selectedNodes.size > 0,
+            ambient,
+            scale: this.cam.scale || 1,
+            reducedMotion: this._isReducedMotion(),
+          });
+          // Decay cursor velocity between pointermove events.
+          const pvDecay = Math.exp(-12 * dt);
+          this.pointerVel[0] *= pvDecay;
+          this.pointerVel[1] *= pvDecay;
+          const ln = this._nodes.length;
+          const lx = this._layout.x;
+          const ly = this._layout.y;
+          for (let i = 0; i < ln; i++) {
+            const mi = this._nodes[i].idx;
+            if (mi >= 0 && mi < lx.length) {
+              this._posX[i] = lx[mi];
+              this._posY[i] = ly[mi];
+            }
+          }
+          if (this.sceneSpec && Array.isArray(this.sceneSpec.contours) && this.sceneSpec.contours.length > 0) {
+            this._layoutVersion += 1;
+          }
+          physicsMoving = Boolean(stepRes && stepRes.active);
+          if (visible && this._pendingSettleRefit && !this._userCameraOverride && !physicsMoving) {
+            this._pendingSettleRefit = false;
+            this._fitNow(this._fitTarget(null), false, { _isAutoFit: true });
+          }
+        }
+      }
       const camMoving = this._updateCamera();
       const tiltMoving = this._updateTilt(dt);
       const diveMoving = this._updateDive();
@@ -801,7 +872,7 @@
         this._lastDraw = t;
       }
 
-      const busy = morphMoving || camMoving || tiltMoving || diveMoving || focusMoving ||
+      const busy = morphMoving || physicsMoving || camMoving || tiltMoving || diveMoving || focusMoving ||
         this.dragging >= 0 || this._panning || Boolean(this._pinch);
       const hasFlow = visible && ambient && this._edges.length > 0 && (this.options.renderer.flowSpeed > 0);
       if (visible && (busy || hasFlow)) {
@@ -1693,6 +1764,8 @@
         focusAmount: this.focusAmount,
         hoverLabelScale: this.options.renderer.hoverLabelScale,
         maxLabels: this.options.renderer.maxLabels,
+        labelZoom: this.options.renderer.labelZoom,
+        labelMaxChars: this.options.renderer.labelMaxChars,
         labelFont: this.options.renderer.labelFont,
         haloColor: this._haloColor,
         defaultFontColor: this._defaultFontColor,
@@ -1950,6 +2023,7 @@
         this.cam.x = this._pinch.world.x - (mid.x - this.W / 2) / scale;
         this.cam.y = this._pinch.world.y - (mid.y - this.H / 2) / scale;
         this._cameraSet = true;
+        this._userCameraOverride = true;
         this._enterMotionLod();
         this.emit('zoom', { direction: scale >= prevScale ? '+' : '-', scale, pointer: mid });
         this.emit('cameraChange', { x: this.cam.x, y: this.cam.y, scale });
@@ -1974,6 +2048,7 @@
             if (this._layout && typeof this._layout.dragTo === 'function') {
               this._layout.dragTo(this._nodes[this.dragging].idx, nx, ny, t - press.lastT);
             }
+            this._lastDragMoveT = t;
             if (t - this._lastDragHullBump >= 50) {
               this._lastDragHullBump = t;
               this._layoutVersion += 1;
@@ -1985,6 +2060,7 @@
             press.px = p.x;
             press.py = p.y;
             this._enterMotionLod();
+            this._userCameraOverride = true;
             this.emit('cameraChange', { x: this.cam.x, y: this.cam.y, scale: this.cam.scale });
           }
           press.lastT = t;
@@ -1995,7 +2071,21 @@
 
       if (e.pointerType !== 'mouse' || this._pointers.size) return;
       this._pointerScreen = p;
-      this._lastInteract = now();
+      const tMove = now();
+      const wMove = this.DOMtoCanvas(p);
+      if (this.pointerWorld && this._lastPointerT > 0) {
+        const dtS = Math.max(0.004, (tMove - this._lastPointerT) / 1000);
+        const ivx = (wMove.x - this.pointerWorld[0]) / dtS;
+        const ivy = (wMove.y - this.pointerWorld[1]) / dtS;
+        this.pointerVel[0] = this.pointerVel[0] * 0.5 + ivx * 0.5;
+        this.pointerVel[1] = this.pointerVel[1] * 0.5 + ivy * 0.5;
+      } else {
+        this.pointerVel[0] = 0;
+        this.pointerVel[1] = 0;
+      }
+      this.pointerWorld = [wMove.x, wMove.y];
+      this._lastPointerT = tMove;
+      this._lastInteract = tMove;
       if (this.options.interaction.hover !== false) {
         const hitN = this._hitNode(p.x, p.y, 4);
         const hitE = hitN >= 0 ? null : this._hitEdge(p.x, p.y);
@@ -2048,7 +2138,11 @@
       if (this.dragging >= 0) {
         const i = this.dragging;
         const id = this._nodeIds[i];
+        const modelIdx = this._nodes[i] ? this._nodes[i].idx : i;
         this.dragging = -1;
+        if (this._layout && typeof this._layout.release === 'function') {
+          this._layout.release(modelIdx, Math.max(0, now() - (this._lastDragMoveT || 0)), Boolean(cancelled));
+        }
         this._syncPosMap();
         this._layoutVersion += 1;
         this.emit('dragEnd', {
@@ -2096,6 +2190,9 @@
     _onLeave(e) {
       if (this._press || e.pointerType !== 'mouse') return;
       this._hoverContour = null;
+      this.pointerWorld = null;
+      this.pointerVel[0] = 0;
+      this.pointerVel[1] = 0;
       this._setHover(-1, null, this._local(e), false);
     }
 
@@ -2170,6 +2267,7 @@
       this.cam.x += before.x - after.x;
       this.cam.y += before.y - after.y;
       this._cameraSet = true;
+      this._userCameraOverride = true;
       this.camAnim = null;
       this._lastInteract = now();
       this._enterMotionLod();
@@ -2298,16 +2396,27 @@
       const ins = this._fitInsets(opts);
       const availW = Math.max(40, this.W - ins.l - ins.r);
       const availH = Math.max(40, this.H - ins.t - ins.b);
+      const isCompactGraph = list.length > 0 && list.length <= 50;
       const pad = (opts && Number.isFinite(+opts.padding))
         ? clamp(+opts.padding, 0, Math.min(availW, availH) * 0.28)
-        : clamp(Math.min(availW, availH) * 0.08, 14, 52);
-      const maxZoom = opts && opts.maxZoomLevel != null ? +opts.maxZoomLevel : rend.fitMaxZoom;
+        : (isCompactGraph
+            ? clamp(Math.min(availW, availH) * 0.06, 12, 34)
+            : clamp(Math.min(availW, availH) * 0.08, 14, 52));
+      const maxZoom = opts && opts.maxZoomLevel != null
+        ? +opts.maxZoomLevel
+        : (isCompactGraph ? Math.max(rend.fitMaxZoom, 2.2) : rend.fitMaxZoom);
       const minZoom = opts && opts.minZoomLevel != null ? +opts.minZoomLevel : rend.minZoom;
       const sw = Math.max(1, availW - pad * 2);
       const sh = Math.max(1, availH - pad * 2);
       const scale = clamp(Math.min(sw / Math.max(1, x1 - x0), sh / Math.max(1, y1 - y0)), minZoom, maxZoom);
       const offX = (ins.l - ins.r) * 0.5;
       const offY = (ins.t - ins.b) * 0.5;
+      if (opts && opts._isAutoFit) {
+        this._lastAutoFit = { w: this.W, h: this.H, opts: Object.assign({}, opts, { _isAutoFit: true }) };
+      } else {
+        this._lastAutoFit = null;
+        this._pendingSettleRefit = false;
+      }
       this._cameraTo({ x: (x0 + x1) * 0.5 - offX / scale, y: (y0 + y1) * 0.5 - offY / scale, scale }, animation);
     }
 
@@ -2338,6 +2447,8 @@
 
     focus(entityId, opts) {
       opts = opts || {};
+      this._userCameraOverride = true;
+      this._pendingSettleRefit = false;
       const i = this._nodeIndex.get(entityId);
       if (i === undefined) return;
       const scale = opts.scale != null ? +opts.scale : this.cam.scale;
@@ -2357,6 +2468,10 @@
 
     moveTo(opts) {
       opts = opts || {};
+      if (!opts.preserveAutoFit) {
+        this._userCameraOverride = true;
+        this._pendingSettleRefit = false;
+      }
       const pos = opts.position || { x: this.cam.x, y: this.cam.y };
       const scale = opts.scale != null ? +opts.scale : this.cam.scale;
       this._cameraTo({ x: +pos.x, y: +pos.y, scale }, opts.animation);
@@ -2456,6 +2571,19 @@
           this.H = nh;
           this.dpr = dpr;
           this._sizeRenderer();
+        }
+        if (this.W > 0 && this.H > 0) {
+          if (this._pendingFit) {
+            const pending = this._pendingFit;
+            this._pendingFit = null;
+            this.fit(Object.assign({}, pending, { _isAutoFit: true }));
+          } else if (
+            !this._userCameraOverride &&
+            this._lastAutoFit &&
+            (Math.abs(this.W - this._lastAutoFit.w) > 24 || Math.abs(this.H - this._lastAutoFit.h) > 24)
+          ) {
+            this.fit(Object.assign({}, this._lastAutoFit.opts, { animation: false, _isAutoFit: true }));
+          }
         }
         this._wake();
         return;

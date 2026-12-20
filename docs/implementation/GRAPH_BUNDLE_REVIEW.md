@@ -1,6 +1,6 @@
 # Graph Bundles, Resolution Decision Data, Review Evidence, and Jev Evaluation
 
-Basis: commit d15ae8e0 (2026-11-16); §5 and §6.2: the commit that makes Jev shadow only (2026-11-20); §2.4, §5.5, §6.2: alias correction AC1–AC8 (2026-12-01); §6.1: worldview firewall, `based_on`, and `Invariant T1` (`2026-12-02`, `337c0b39` working tree); §3 and §6.2: removal of Heatmap Matrix in schema v95 · Readers: agents that change entity resolution records, the graph bundle, the decision stream, or the TypeSafe AI Jev integration · Design principles: [GRAPH_BUNDLE_REVIEW_EVIDENCE_DESIGN.md](../design/GRAPH_BUNDLE_REVIEW_EVIDENCE_DESIGN.md), [JEV_SHADOW_EVALUATION_DESIGN.md](../design/JEV_SHADOW_EVALUATION_DESIGN.md), [DECISION_STREAM_AND_HEATMAP_MATRIX_DESIGN.md](../design/DECISION_STREAM_AND_HEATMAP_MATRIX_DESIGN.md), [ALIAS_CORRECTION_DESIGN.md](../design/ALIAS_CORRECTION_DESIGN.md)
+Basis: commit e4aa3d10 (2026-12-19; claire.db v95, client.db v26, auth.db v12, `REVIEW_SCHEMA_VERSION = 6`); §5 and §6.2: Jev shadow only; §2.4, §5.5, §6.2: alias correction AC1–AC8; §6.1: worldview firewall, `based_on`, and `Invariant T1`; §3 and §6.2: removal of Heatmap Matrix in schema v95 · Readers: agents that change entity resolution records, the graph bundle, the decision stream, or the TypeSafe AI Jev integration · Design principles: [GRAPH_BUNDLE_REVIEW_EVIDENCE_DESIGN.md](../design/GRAPH_BUNDLE_REVIEW_EVIDENCE_DESIGN.md), [JEV_SHADOW_EVALUATION_DESIGN.md](../design/JEV_SHADOW_EVALUATION_DESIGN.md), [DECISION_STREAM_AND_HEATMAP_MATRIX_DESIGN.md](../design/DECISION_STREAM_AND_HEATMAP_MATRIX_DESIGN.md), [ALIAS_CORRECTION_DESIGN.md](../design/ALIAS_CORRECTION_DESIGN.md)
 
 This document tells what the code does now. Anchors are file paths and symbol names, not line numbers. Evidence tags follow [`PRINCIPLES.md`](../PRINCIPLES.md) F1: [code], [measured], [decision], [unverified].
 
@@ -65,7 +65,7 @@ When the candidate loop starts, `_finish` writes:
 - `rollback_resolution` removes the added aliases, observations, and source from the target entity and restores `prev_type`.
 - `POST /resolution/rollback` (role `owner`, `src/claire/api/security.py`) takes `document_id` and `entity`, rolls back the first matching `MERGE` decision, and marks it `ROLLED_BACK`.
 - The web UI does not call it. The rollback button in the decision stream is disabled, and `triggerRollback` shows the message `ws.stream.rollback_off_hint` ("The atomic rollback is not tested, thus it is off for safety.").
-- Document merge (`merge_documents` in `src/claire/store/db.py`) deletes the loser documents. It writes no tombstone.
+- Legacy near-duplicate `merge_documents` in `src/claire/store/db.py` was retired in `DM7` and replaced by non-destructive `DM1`–`DM8` `document_merges` (`claire.db` v70, `src/claire/store/document_merge.py`), which preserves all member documents, raw artifacts, and graph provenance without deleting loser documents ([DATA_LIFECYCLE.md](DATA_LIFECYCLE.md) §5).
 
 ### 2.5 Relation judgement record [code]
 

@@ -13,12 +13,18 @@
     hash32,
     hashSigned,
     mixColor,
+    parseColor,
     colorForType,
     resolveThemeTokens,
     LENSES,
     SHAPE_CIRCLE,
     SHAPE_SQUARE,
   } = CG;
+
+  // --proto violet hue for inferred edges (HD12 semantic dashed inference).
+  const PROTO_LIGHT = parseColor('#7c3aed');
+  const PROTO_DARK = parseColor('#a78bfa');
+  const inferredEdgeColor = (theme) => (theme && theme.isDark ? PROTO_DARK : PROTO_LIGHT);
 
   let sceneVersionCounter = 0;
 
@@ -252,6 +258,8 @@
         bridgeTargetId: null,
         activePathIdx: 0,
         activeContradictionGroupId: null,
+        witnessNodeIds: null,
+        witnessEdgeIds: null,
         discoveryScopeUnitId: null,
         trail: [],
         elevationMode: false,
@@ -262,7 +270,7 @@
         viewportWidth: 1200,
         viewportHeight: 760,
         reducedMotion: false,
-        showUnitContours: true,
+        showUnitContours: false,
         similarityData: null,
         similarityMap: null,
         transitionKind: 'morph',
@@ -298,6 +306,8 @@
     s.activePathIdx = Math.max(0, s.activePathIdx | 0);
     s.trail = Array.isArray(s.trail) ? s.trail : [];
     s.focusHistory = Array.isArray(s.focusHistory) ? s.focusHistory : [];
+    s.witnessNodeIds = Array.isArray(s.witnessNodeIds) ? s.witnessNodeIds.map(String) : null;
+    s.witnessEdgeIds = Array.isArray(s.witnessEdgeIds) ? s.witnessEdgeIds.map(String) : null;
     return s;
   }
 
@@ -324,13 +334,14 @@
     return best;
   }
 
+  // 00d13be9 crisp node radius scale (3.0 - 9.0 px).
   function nodeRadiusFor(model, intel, idx) {
     const node = model.nodes[idx];
     if (node.isRemote) return node.isRemoteAnchor ? 6.5 : 4.5;
-    const imp = intel && intel.importance ? intel.importance[idx] : 0;
-    const degTerm = Math.log1p(Math.max(0, node.degree)) * 2.1;
-    const isHub = intel && intel.isUnitHub && intel.isUnitHub[idx];
-    return clamp(4.8 + degTerm + imp * 4.5 + (isHub ? 2.2 : 0), 4.5, 16.5);
+    const d = Math.max(0, node.degree || 0);
+    if (d <= 1) return 3;
+    if (d === 2) return 3.5;
+    return Math.min(9, 3.5 + Math.sqrt(d) * 0.55);
   }
 
   function edgeMatchesInferredAndRelFilter(edge, state) {
@@ -464,17 +475,19 @@
   }
 
   function makeBaseEdgeSpec(edge, theme) {
-    const isDashed = edge.isBridge ? [6, 6] : (edge.inferred || edge.provisional ? [6, 4] : [0, 0]);
+    const isInferred = Boolean(edge.inferred || edge.provisional);
+    const isDashed = edge.isBridge ? [6, 6] : (isInferred ? [4, 4] : [0, 0]);
+    const infCol = inferredEdgeColor(theme);
     return {
       idx: edge.idx,
       id: edge.id,
       fromIdx: edge.fromIdx,
       toIdx: edge.toIdx,
       visible: false,
-      width: 1,
+      width: 0.75,
       alpha: 0,
-      c0Rgba: edge.inferred ? theme.edgeInferred : theme.edgeBase,
-      c1Rgba: edge.inferred ? theme.edgeInferred : theme.edgeBase,
+      c0Rgba: isInferred ? infCol : theme.edgeBase,
+      c1Rgba: isInferred ? infCol : theme.edgeBase,
       dashOn: isDashed[0],
       dashGap: isDashed[1],
       curveOffsetPx: 0,
@@ -630,6 +643,7 @@
 
       const memberInMacro = new Uint8Array(n);
       const expandedMemberSet = new Set();
+      const collapsedSupernodes = [];
       for (let u = 0; u < macroUnitsList.length; u++) {
         const unit = macroUnitsList[u];
         const visMembers = unit.members.filter((idx) => visiblePrimary[idx]);
@@ -660,70 +674,8 @@
         activeAnchorByUnit.set(unit.id, activeAnchorIdx);
 
         if (!isExpanded) {
-          const aIdx = activeAnchorIdx;
-          collapsedAnchorPos[aIdx] = [ux, uy];
-          metaAnchorIds.push(model.nodes[aIdx].id);
-          const spec = nodeSpecs[aIdx];
-          spec.visible = true;
-          spec.alpha = 1;
-          spec.radius = clamp(9 + Math.sqrt(visMembers.length) * 1.15, 10, 18);
-          spec.shape = SHAPE_SQUARE;
-          spec.ring = {
-            radiusOffset: 4,
-            width: 1.5,
-            colorRgba: theme.hullStrokeActive,
-            alpha: 0.72,
-            dashPeriod: 0,
-            isTensionDouble: false,
-            gapPx: 0,
-          };
-          spec.pass = 1;
-          spec.isSupernodeAnchor = true;
-          spec.supernodeUnitId = unit.id;
-          spec.labelPriority = 0;
-          spec.trailIndex = trailInfo.nodeStep.get(aIdx) || 0;
-
-          // Build deterministic MST constellation preview inside the orb (strict HD12: entity type colors only).
-          const { previewDots, previewEdges } = buildSupernodeConstellation(model, intel, visMembers, aIdx);
-
           const orbR = clamp(56 + Math.sqrt(visMembers.length) * 20, 68, 165);
-          const cid = 'unit_super_' + unit.id;
-          const subtext = typeof state.unitSubtextFn === 'function'
-            ? state.unitSubtextFn(visMembers.length)
-            : lbl(state, 'unitsMembers', '{count} entities', { count: visMembers.length });
-          const badge = {
-            id: 'badge_' + cid,
-            contourId: cid,
-            kind: 'unit_supernode',
-            text: unit.label,
-            subtext,
-            unitId: unit.id,
-            previewDots,
-            previewEdges,
-            priority: 92 - u,
-          };
-          contours.push({
-            id: cid,
-            kind: 'unit_supernode',
-            unitId: unit.id,
-            space: 'world',
-            memberIdxs: null,
-            padPx: 0,
-            wx: ux,
-            wy: uy,
-            halfW: orbR,
-            halfH: orbR,
-            wz: 0,
-            cornerR: orbR,
-            strokeWidth: 1.4,
-            dashPeriod: 0,
-            angleRad: 0,
-            fillRgba: theme.hullFill,
-            strokeRgba: theme.hullStroke,
-            pass: 0,
-            badge,
-          });
-          badges.push(badge);
+          collapsedSupernodes.push({ u, unit, visMembers, aIdx: activeAnchorIdx, ux, uy, orbR });
         } else {
           metaAnchorIds.push(model.nodes[visiblePrimary[unit.anchorIdx] ? unit.anchorIdx : visMembers[0]].id);
           const isFitTarget = state.fitExpandedUnitId != null && Number(state.fitExpandedUnitId) === unit.id;
@@ -804,6 +756,76 @@
         }
       }
 
+      if (collapsedSupernodes.length >= 2 && collapsedSupernodes.length <= 6 && CG.Layout && typeof CG.Layout.separateCompactMetaNodes === 'function') {
+        CG.Layout.separateCompactMetaNodes(collapsedSupernodes, { gap: 96, passes: 24 });
+      }
+      for (let si = 0; si < collapsedSupernodes.length; si++) {
+        const sn = collapsedSupernodes[si];
+        const { u, unit, visMembers, aIdx, ux, uy, orbR } = sn;
+        collapsedAnchorPos[aIdx] = [ux, uy];
+        metaAnchorIds.push(model.nodes[aIdx].id);
+        const spec = nodeSpecs[aIdx];
+        spec.visible = true;
+        spec.alpha = 1;
+        spec.radius = clamp(9 + Math.sqrt(visMembers.length) * 1.15, 10, 18);
+        spec.shape = SHAPE_SQUARE;
+        spec.ring = {
+          radiusOffset: 4,
+          width: 1.5,
+          colorRgba: theme.hullStrokeActive,
+          alpha: 0.72,
+          dashPeriod: 0,
+          isTensionDouble: false,
+          gapPx: 0,
+        };
+        spec.pass = 1;
+        spec.isSupernodeAnchor = true;
+        spec.supernodeUnitId = unit.id;
+        spec.labelPriority = 0;
+        spec.trailIndex = trailInfo.nodeStep.get(aIdx) || 0;
+
+        // Build deterministic MST constellation preview inside the orb (strict HD12: entity type colors only).
+        const { previewDots, previewEdges } = buildSupernodeConstellation(model, intel, visMembers, aIdx);
+
+        const cid = 'unit_super_' + unit.id;
+        const subtext = typeof state.unitSubtextFn === 'function'
+          ? state.unitSubtextFn(visMembers.length)
+          : lbl(state, 'unitsMembers', '{count} entities', { count: visMembers.length });
+        const badge = {
+          id: 'badge_' + cid,
+          contourId: cid,
+          kind: 'unit_supernode',
+          text: unit.label,
+          subtext,
+          unitId: unit.id,
+          previewDots,
+          previewEdges,
+          priority: 92 - u,
+        };
+        contours.push({
+          id: cid,
+          kind: 'unit_supernode',
+          unitId: unit.id,
+          space: 'world',
+          memberIdxs: null,
+          padPx: 0,
+          wx: ux,
+          wy: uy,
+          halfW: orbR,
+          halfH: orbR,
+          wz: 0,
+          cornerR: orbR,
+          strokeWidth: 1.4,
+          dashPeriod: 0,
+          angleRad: 0,
+          fillRgba: theme.hullFill,
+          strokeRgba: theme.hullStroke,
+          pass: 0,
+          badge,
+        });
+        badges.push(badge);
+      }
+
       for (let i = 0; i < n; i++) {
         if (visiblePrimary[i] && !memberInMacro[i]) collapsedRemainderCount++;
       }
@@ -839,27 +861,34 @@
           const w = stat ? stat.weight : 1;
           const normW = clamp(Math.log1p(w) / Math.log1p(12), 0, 1);
           const cFromTint = mixColor(colorForType(model.nodes[e.fromIdx].group), theme.edgeBase, 0.55);
-          const cToTint = mixColor(colorForType(model.nodes[e.toIdx].group), theme.edgeBase, 0.55);
+          const cFrom = colorForType(model.nodes[e.fromIdx].group);
+          const cTo = colorForType(model.nodes[e.toIdx].group);
+          const infCol = inferredEdgeColor(theme);
+          spec.curveOffsetPx = 0;
+          spec.flowPacket = !state.reducedMotion && e.fromIdx !== e.toIdx;
+          if (e.inferred) {
+            spec.dashOn = 4;
+            spec.dashGap = 4;
+          }
           if (isTrailEdge) {
-            spec.width = clamp(2.2 + normW * 1.0, 2.2, 3.2);
+            spec.width = 1.6;
             spec.c0Rgba = theme.accent;
             spec.c1Rgba = theme.accent;
-            spec.alpha = 0.96;
+            spec.alpha = 0.94;
             spec.pass = 1;
-            spec.flowPacket = !state.reducedMotion;
             spec.predicateLabel = e.label || '';
           } else if (touchesFocus) {
-            spec.width = clamp(1.9 + normW * 0.9, 1.9, 2.8);
-            spec.c0Rgba = colorForType(model.nodes[e.fromIdx].group);
-            spec.c1Rgba = colorForType(model.nodes[e.toIdx].group);
-            spec.alpha = 0.9;
+            spec.width = clamp(0.85 + normW * 0.45, 0.85, 1.3);
+            spec.c0Rgba = e.inferred ? infCol : cFrom;
+            spec.c1Rgba = e.inferred ? infCol : cTo;
+            spec.alpha = 0.88;
             spec.pass = 1;
             spec.predicateLabel = e.label || '';
           } else {
-            spec.width = clamp(0.95 + normW * 0.75, 0.95, 1.7);
-            spec.alpha = e.inferred ? 0.24 : clamp(0.20 + normW * 0.16, 0.20, 0.36);
-            spec.c0Rgba = e.inferred ? theme.edgeInferred : cFromTint;
-            spec.c1Rgba = e.inferred ? theme.edgeInferred : cToTint;
+            spec.width = clamp(0.65 + normW * 0.25, 0.65, 0.9);
+            spec.alpha = e.inferred ? 0.34 : clamp(0.28 + normW * 0.14, 0.28, 0.42);
+            spec.c0Rgba = e.inferred ? infCol : cFrom;
+            spec.c1Rgba = e.inferred ? infCol : cTo;
           }
         }
       }
@@ -874,8 +903,8 @@
         if (!nodeSpecs[aIdx].visible || !nodeSpecs[bIdx].visible) continue;
         const touchesExpanded = effectiveExpanded.has(mb.unitA) || effectiveExpanded.has(mb.unitB);
         const sign = hashSigned(mb.id, 61) >= 0 ? 1 : -1;
-        const c0 = mixColor(colorForType(model.nodes[aIdx].group), theme.edgeBase, 0.35);
-        const c1 = mixColor(colorForType(model.nodes[bIdx].group), theme.edgeBase, 0.35);
+        const c0 = colorForType(model.nodes[aIdx].group);
+        const c1 = colorForType(model.nodes[bIdx].group);
         const countText = lbl(state, 'bridgeCount', '{count} links', { count: mb.edgeCount });
         virtualEdges.push({
           idx: -100 - k,
@@ -883,15 +912,15 @@
           fromIdx: aIdx,
           toIdx: bIdx,
           visible: true,
-          width: clamp(2.0 + Math.log1p(mb.edgeCount) * 1.45, 2.2, 6.2),
-          alpha: touchesExpanded ? 0.84 : 0.46,
+          width: clamp(1.6 + Math.log1p(mb.edgeCount) * 1.05, 1.6, 4.4),
+          alpha: touchesExpanded ? 0.84 : 0.48,
           c0Rgba: c0,
           c1Rgba: c1,
           dashOn: 0,
           dashGap: 0,
           curveOffsetPx: sign * clamp(28 + Math.log1p(mb.edgeCount) * 8, 26, 48),
           arrow: false,
-          flowPacket: !state.reducedMotion && k < 6,
+          flowPacket: !state.reducedMotion,
           predicateLabel: mb.topPredicate ? (mb.topPredicate + ' \u00B7 ' + countText) : countText,
           isVirtualGap: false,
           isContradiction: false,
@@ -947,21 +976,19 @@
       if (isTrail) {
         spec.alpha = 1;
         spec.pass = 1;
-        spec.ring = { radiusOffset: 4.5, width: 2.4, colorRgba: theme.accent, alpha: 0.98, dashPeriod: 0, isTensionDouble: false, gapPx: 0 };
+        spec.ring = { radiusOffset: 4.5, width: 2.0, colorRgba: theme.accent, alpha: 0.96, dashPeriod: 0, isTensionDouble: false, gapPx: 0 };
       } else if (node.hasContradiction && (isSelected || isHovered)) {
-        // Map lens keeps idle nodes calm; tension double-rings appear on hover/selection or inside the Contradiction lens.
+        // Tension double-rings appear on hover/selection or inside the Contradiction lens (never muddy idle star map).
         spec.alpha = 1;
         spec.pass = 1;
-        spec.ring = { radiusOffset: 3.5, width: 1.7, colorRgba: theme.tensionRing, alpha: 0.88, dashPeriod: 5, isTensionDouble: true, gapPx: 2.5 };
+        spec.ring = { radiusOffset: 3.5, width: 1.5, colorRgba: theme.tensionRing, alpha: 0.88, dashPeriod: 5, isTensionDouble: true, gapPx: 2.5 };
       } else if (isSelected || isHovered) {
         spec.alpha = 1;
         spec.pass = 1;
-        spec.ring = { radiusOffset: 3.5, width: 2.2, colorRgba: theme.fg, alpha: 0.92, dashPeriod: 0, isTensionDouble: false, gapPx: 0 };
-      } else if (isBridge && lodTier !== 'allsky' && !isActiveDoc && !isLargeCore) {
-        spec.ring = { radiusOffset: 2.5, width: 1.2, colorRgba: theme.hullStrokeActive, alpha: 0.52, dashPeriod: 0, isTensionDouble: false, gapPx: 0 };
+        spec.ring = { radiusOffset: 2.8, width: 1.6, colorRgba: theme.fg, alpha: 0.92, dashPeriod: 0, isTensionDouble: false, gapPx: 0 };
       }
 
-      // Label priority & astronomy LOD sizing (always >= 12px).
+      // Label priority & 00d13be9 sizing (10 - 13.5 px single-line collision-gated).
       let prio = imp * 50 + (isHub ? 35 : 0) + (isBridge ? 18 : 0);
       if (isSelected || isHovered) prio = 100;
       else if (isTrail) prio = 95;
@@ -971,9 +998,9 @@
       if (lodTier === 'allsky' && !isHub && !isSelected && !isHovered && !isTrail && !isSearch && !isActiveDoc) prio *= 0.25;
 
       spec.labelPriority = prio;
-      spec.labelFontSize = Math.max(12, Math.round(12 + (isHub ? 2 : 0) + (isSelected || isHovered ? 1 : 0)));
-      spec.labelBold = Boolean(isHub || isSelected || isHovered || isTrail || isSearch || isActiveDoc);
-      spec.labelMaxLines = isSelected || isHovered ? 2 : 1;
+      spec.labelFontSize = clamp(10.5 + (isHub ? 1.5 : 0) + (isSelected || isHovered ? 1.0 : 0), 10, 13.5);
+      spec.labelBold = Boolean(isSelected || isHovered || isTrail);
+      spec.labelMaxLines = 1;
     }
 
     // Edge styles on primary z=0.
@@ -1024,60 +1051,45 @@
       const w = stat ? stat.weight : 1;
       const normW = clamp(Math.log1p(w) / Math.log1p(12), 0, 1);
 
-      if (isCrossUnit) {
-        const sign = hashSigned(e.pairKey, 97) >= 0 ? 1 : -1;
-        spec.curveOffsetPx = sign * clamp(14 + normW * 12, 12, 26);
+      // 00d13be9 crisp straight gradient edges (zero gray wash, dashed --proto violet for inferred edges).
+      spec.curveOffsetPx = 0;
+      const cFrom = colorForType(model.nodes[e.fromIdx].group);
+      const cTo = colorForType(model.nodes[e.toIdx].group);
+      const infCol = inferredEdgeColor(theme);
+      spec.c0Rgba = e.inferred ? infCol : cFrom;
+      spec.c1Rgba = e.inferred ? infCol : cTo;
+      if (e.inferred) {
+        spec.dashOn = 4;
+        spec.dashGap = 4;
       }
-
-      const cFromTint = mixColor(colorForType(model.nodes[e.fromIdx].group), theme.edgeBase, 0.55);
-      const cToTint = mixColor(colorForType(model.nodes[e.toIdx].group), theme.edgeBase, 0.55);
+      spec.flowPacket = !state.reducedMotion && e.fromIdx !== e.toIdx;
 
       if (isTrailEdge) {
-        spec.width = clamp(2.2 + normW * 1.0, 2.2, 3.2);
+        spec.width = 1.6;
         spec.c0Rgba = theme.accent;
         spec.c1Rgba = theme.accent;
-        spec.alpha = 0.96;
+        spec.alpha = 0.94;
         spec.pass = 1;
-        spec.flowPacket = !state.reducedMotion;
         spec.predicateLabel = e.label || '';
       } else if (touchesFocus && topHighlightEdges.has(eIdx)) {
-        spec.width = clamp(1.9 + normW * 0.9, 1.9, 2.8);
-        spec.c0Rgba = colorForType(model.nodes[e.fromIdx].group);
-        spec.c1Rgba = colorForType(model.nodes[e.toIdx].group);
-        spec.alpha = 0.9;
+        spec.width = clamp(0.85 + normW * 0.45, 0.85, 1.3);
+        spec.alpha = 0.88;
         spec.pass = 1;
-        spec.flowPacket = !state.reducedMotion && hoveredIdx >= 0;
         spec.predicateLabel = e.label || '';
       } else if (touchesFocus) {
-        spec.width = 0.9;
-        spec.c0Rgba = cFromTint;
-        spec.c1Rgba = cToTint;
-        spec.alpha = 0.26;
+        spec.width = 0.65;
+        spec.alpha = 0.24;
         spec.pass = 0;
-        spec.flowPacket = false;
         spec.predicateLabel = '';
       } else if (isCrossUnit) {
-        if (isTopCross) {
-          spec.width = clamp(1.1 + normW * 0.7, 1.1, 1.8);
-          spec.alpha = clamp(0.22 + normW * 0.12, 0.22, 0.34);
-          spec.c0Rgba = cFromTint;
-          spec.c1Rgba = cToTint;
-        } else {
-          spec.width = 0.75;
-          spec.alpha = e.inferred ? 0.12 : 0.08;
-          spec.c0Rgba = e.inferred ? theme.edgeInferred : cFromTint;
-          spec.c1Rgba = e.inferred ? theme.edgeInferred : cToTint;
-        }
+        spec.width = isTopCross ? 0.8 : 0.6;
+        spec.alpha = e.inferred ? 0.26 : (isTopCross ? 0.22 : 0.12);
       } else if (stat && stat.inCore) {
-        spec.width = clamp(0.95 + normW * 0.85, 0.95, 1.85);
-        spec.alpha = clamp(0.22 + normW * 0.16, 0.22, 0.38);
-        spec.c0Rgba = cFromTint;
-        spec.c1Rgba = cToTint;
+        spec.width = clamp(0.75 + normW * 0.15, 0.75, 0.9);
+        spec.alpha = e.inferred ? 0.36 : clamp(0.32 + normW * 0.1, 0.32, 0.42);
       } else {
-        spec.width = clamp(0.75 + normW * 0.3, 0.75, 1.05);
-        spec.alpha = e.inferred ? 0.22 : clamp(0.10 + normW * 0.10, 0.10, 0.20);
-        spec.c0Rgba = e.inferred ? theme.edgeInferred : cFromTint;
-        spec.c1Rgba = e.inferred ? theme.edgeInferred : cToTint;
+        spec.width = clamp(0.6 + normW * 0.25, 0.6, 0.85);
+        spec.alpha = e.inferred ? 0.30 : clamp(0.22 + normW * 0.12, 0.22, 0.34);
       }
 
       if (hasSearch && !touchesSearch && !isTrailEdge) {
@@ -1354,7 +1366,7 @@
           ? {
               action: 'fit',
               targetIds: metaAnchorIds,
-              padding: 200,
+              padding: clamp(Math.round(Math.min(state.viewportWidth || 1200, state.viewportHeight || 760) * 0.16), 72, 160),
               maxZoom: 0.92,
             }
           : (useMacroFit
@@ -1532,13 +1544,13 @@
     const anchorSpec = nodeSpecs[anchorIdx];
     anchorSpec.visible = true;
     anchorSpec.alpha = 1;
-    anchorSpec.radius = Math.max(anchorSpec.radius + 4, 15);
+    anchorSpec.radius = Math.max(anchorSpec.radius + 1.5, 9.5);
     anchorSpec.shape = SHAPE_SQUARE;
-    anchorSpec.ring = { radiusOffset: 4.5, width: 2.4, colorRgba: theme.fg, alpha: 0.92, dashPeriod: 0, isTensionDouble: false, gapPx: 0 };
+    anchorSpec.ring = { radiusOffset: 3.2, width: 1.6, colorRgba: theme.fg, alpha: 0.9, dashPeriod: 0, isTensionDouble: false, gapPx: 0 };
     anchorSpec.labelPriority = 100;
-    anchorSpec.labelFontSize = 14;
+    anchorSpec.labelFontSize = 13.5;
     anchorSpec.labelBold = true;
-    anchorSpec.labelMaxLines = 2;
+    anchorSpec.labelMaxLines = 1;
     anchorSpec.pass = 1;
     anchorSpec.trailIndex = trailInfo.nodeStep.get(anchorIdx) || 0;
 
@@ -1548,15 +1560,15 @@
       const spec = nodeSpecs[idx];
       spec.visible = true;
       spec.alpha = 0.98;
-      spec.radius = clamp(spec.radius + 1.5, 7, 14);
+      spec.radius = clamp(spec.radius + 0.8, 4.5, 8.8);
       spec.labelPriority = 90 - i;
-      spec.labelFontSize = 13;
-      spec.labelBold = true;
-      spec.labelMaxLines = 2;
+      spec.labelFontSize = 12;
+      spec.labelBold = false;
+      spec.labelMaxLines = 1;
       spec.pass = 1;
       spec.trailIndex = trailInfo.nodeStep.get(idx) || 0;
       if (model.nodes[idx].hasContradiction) {
-        spec.ring = { radiusOffset: 3.5, width: 1.8, colorRgba: theme.tensionRing, alpha: 0.9, dashPeriod: 5, isTensionDouble: true, gapPx: 2.5 };
+        spec.ring = { radiusOffset: 3.2, width: 1.5, colorRgba: theme.tensionRing, alpha: 0.9, dashPeriod: 5, isTensionDouble: true, gapPx: 2.5 };
       }
     }
 
@@ -1565,10 +1577,10 @@
       const idx = ring2Idxs[i];
       const spec = nodeSpecs[idx];
       spec.visible = true;
-      spec.alpha = 0.82;
-      spec.radius = clamp(spec.radius, 5, 10.5);
+      spec.alpha = 0.88;
+      spec.radius = clamp(spec.radius, 3.2, 7.2);
       spec.labelPriority = 60 - i;
-      spec.labelFontSize = 12;
+      spec.labelFontSize = 11;
       spec.labelBold = false;
       spec.labelMaxLines = 1;
       spec.pass = 1;
@@ -1576,15 +1588,16 @@
     }
 
     // Style Ring 3 (2-hop candidates with dashed halo ring).
+    const focusInfCol = inferredEdgeColor(theme);
     for (let i = 0; i < ring3Entries.length; i++) {
       const c = ring3Entries[i];
       const spec = nodeSpecs[c.targetIdx];
       spec.visible = true;
-      spec.alpha = 0.86;
-      spec.radius = clamp(spec.radius, 5.5, 10);
-      spec.ring = { radiusOffset: 4, width: 1.5, colorRgba: theme.ringGuide, alpha: 0.9, dashPeriod: 5, isTensionDouble: false, gapPx: 0 };
+      spec.alpha = 0.9;
+      spec.radius = clamp(spec.radius, 3.4, 7.2);
+      spec.ring = { radiusOffset: 3.2, width: 1.2, colorRgba: focusInfCol, alpha: 0.75, dashPeriod: 4, isTensionDouble: false, gapPx: 0 };
       spec.labelPriority = 48 - i;
-      spec.labelFontSize = 12;
+      spec.labelFontSize = 10.5;
       spec.labelBold = false;
       spec.labelMaxLines = 1;
       spec.pass = 1;
@@ -1595,15 +1608,15 @@
         fromIdx: anchorIdx,
         toIdx: c.targetIdx,
         visible: true,
-        width: 1.35,
-        alpha: 0.56,
-        c0Rgba: theme.edgeInferred,
-        c1Rgba: theme.edgeInferred,
-        dashOn: 6,
+        width: 0.85,
+        alpha: 0.48,
+        c0Rgba: focusInfCol,
+        c1Rgba: focusInfCol,
+        dashOn: 4,
         dashGap: 4,
-        curveOffsetPx: (i % 2 === 0 ? 1 : -1) * 24,
+        curveOffsetPx: 0,
         arrow: false,
-        flowPacket: false,
+        flowPacket: !state.reducedMotion,
         predicateLabel: c.sharedDocCount >= 2
           ? lbl(state, 'sharedDocs', '{count} shared docs', { count: c.sharedDocCount })
           : lbl(state, 'sharedTies', '{count} shared ties', { count: c.mediators.length }),
@@ -1634,18 +1647,21 @@
       const spec = edgeSpecs[eIdx];
       spec.visible = true;
       spec.pass = 1;
+      spec.curveOffsetPx = 0;
+      spec.c0Rgba = e.inferred ? focusInfCol : colorForType(model.nodes[u].group);
+      spec.c1Rgba = e.inferred ? focusInfCol : colorForType(model.nodes[v].group);
+      if (e.inferred) {
+        spec.dashOn = 4;
+        spec.dashGap = 4;
+      }
+      spec.flowPacket = !state.reducedMotion && u !== v;
       if (isCoreTie) {
-        spec.width = clamp(1.6 + Math.log1p(w) * 1.1, 1.5, 4.2);
-        spec.alpha = 0.9;
-        spec.c0Rgba = colorForType(model.nodes[u].group);
-        spec.c1Rgba = colorForType(model.nodes[v].group);
+        spec.width = clamp(0.85 + Math.log1p(w) * 0.22, 0.85, 1.4);
+        spec.alpha = 0.82;
         spec.predicateLabel = e.label || '';
-        spec.flowPacket = !state.reducedMotion && state.hoveredNodeId && (model.nodes[u].id === state.hoveredNodeId || model.nodes[v].id === state.hoveredNodeId);
       } else {
-        spec.width = 1.15;
-        spec.alpha = 0.48;
-        spec.c0Rgba = e.inferred ? theme.edgeInferred : theme.edgeBase;
-        spec.c1Rgba = spec.c0Rgba;
+        spec.width = 0.7;
+        spec.alpha = 0.44;
       }
     }
 
@@ -1868,17 +1884,17 @@
       const isOnAnyPath = pathNodeSet.has(idx);
       spec.visible = true;
       spec.alpha = isAnchor || isOnActivePath ? 1 : (isOnAnyPath ? 0.85 : 0.72);
-      spec.radius = isAnchor ? Math.max(spec.radius + 4, 15) : (isOnAnyPath ? clamp(spec.radius + 1.5, 7, 13) : clamp(spec.radius, 5, 9.5));
+      spec.radius = isAnchor ? Math.max(spec.radius + 1.5, 9.5) : (isOnAnyPath ? clamp(spec.radius + 0.6, 4.5, 8.2) : clamp(spec.radius, 3.2, 6.8));
       spec.shape = isAnchor ? SHAPE_SQUARE : SHAPE_CIRCLE;
       if (isAnchor) {
-        spec.ring = { radiusOffset: 4.5, width: 2.4, colorRgba: theme.fg, alpha: 0.94, dashPeriod: 0, isTensionDouble: false, gapPx: 0 };
+        spec.ring = { radiusOffset: 3.2, width: 1.6, colorRgba: theme.fg, alpha: 0.92, dashPeriod: 0, isTensionDouble: false, gapPx: 0 };
       } else if (isOnActivePath) {
-        spec.ring = { radiusOffset: 3.5, width: 1.8, colorRgba: theme.accent, alpha: 0.9, dashPeriod: 0, isTensionDouble: false, gapPx: 0 };
+        spec.ring = { radiusOffset: 2.8, width: 1.4, colorRgba: theme.accent, alpha: 0.88, dashPeriod: 0, isTensionDouble: false, gapPx: 0 };
       }
       spec.labelPriority = isAnchor ? 100 : (isOnActivePath ? 90 : (isOnAnyPath ? 75 : 45));
-      spec.labelFontSize = isAnchor ? 14 : (isOnActivePath ? 13 : 12);
+      spec.labelFontSize = isAnchor ? 13 : (isOnActivePath ? 12 : 10.5);
       spec.labelBold = Boolean(isAnchor || isOnActivePath);
-      spec.labelMaxLines = isAnchor || isOnActivePath ? 2 : 1;
+      spec.labelMaxLines = 1;
       spec.pass = isAnchor || isOnAnyPath ? 1 : 0;
       spec.trailIndex = trailInfo.nodeStep.get(idx) || 0;
     }
@@ -1904,13 +1920,18 @@
       if (pathEdgeLane.has(eIdx)) {
         const lane = pathEdgeLane.get(eIdx);
         const isActiveLane = lane === activePathIdx;
+        const infCol = inferredEdgeColor(theme);
         spec.visible = true;
         spec.pass = 1;
-        spec.width = isActiveLane ? 3.2 : 1.7;
-        spec.alpha = isActiveLane ? 0.96 : 0.56;
-        spec.c0Rgba = isActiveLane ? colorForType(model.nodes[e.fromIdx].group) : theme.edgeStrong;
-        spec.c1Rgba = isActiveLane ? colorForType(model.nodes[e.toIdx].group) : theme.edgeStrong;
-        spec.curveOffsetPx = lane === 0 ? 0 : (lane === 1 ? -26 : 26);
+        spec.width = isActiveLane ? 1.5 : 0.9;
+        spec.alpha = isActiveLane ? 0.92 : 0.52;
+        spec.c0Rgba = e.inferred ? infCol : colorForType(model.nodes[e.fromIdx].group);
+        spec.c1Rgba = e.inferred ? infCol : colorForType(model.nodes[e.toIdx].group);
+        if (e.inferred) {
+          spec.dashOn = 4;
+          spec.dashGap = 4;
+        }
+        spec.curveOffsetPx = lane === 0 ? 0 : (lane === 1 ? -22 : 22);
         spec.flowPacket = !state.reducedMotion && isActiveLane;
         spec.predicateLabel = isActiveLane ? (e.label || '') : '';
       } else if (
@@ -1919,12 +1940,18 @@
         (e.fromIdx === bIdx && rightSet.has(e.toIdx)) ||
         (e.toIdx === bIdx && rightSet.has(e.fromIdx))
       ) {
+        const infCol = inferredEdgeColor(theme);
         spec.visible = true;
         spec.pass = 0;
-        spec.width = 1.1;
-        spec.alpha = 0.42;
-        spec.c0Rgba = e.inferred ? theme.edgeInferred : theme.edgeBase;
-        spec.c1Rgba = spec.c0Rgba;
+        spec.width = 0.75;
+        spec.alpha = 0.36;
+        spec.c0Rgba = e.inferred ? infCol : colorForType(model.nodes[e.fromIdx].group);
+        spec.c1Rgba = e.inferred ? infCol : colorForType(model.nodes[e.toIdx].group);
+        if (e.inferred) {
+          spec.dashOn = 4;
+          spec.dashGap = 4;
+        }
+        spec.flowPacket = !state.reducedMotion;
       }
     }
 
@@ -2038,9 +2065,46 @@
     const contours = [];
     const badges = [];
     const cData = (intel && intel.contradictions) || CG.Intelligence.computeContradictionLensData(model, intel);
-    const activeGroups = state.activeContradictionGroupId
+    const hasWitnessIds = Array.isArray(state.witnessNodeIds) && state.witnessNodeIds.length > 0;
+    let activeGroups = state.activeContradictionGroupId
       ? cData.groups.filter((g) => g.id === String(state.activeContradictionGroupId))
       : cData.groups;
+
+    // Explicit witness subgraph mode (minimal cycle / pair passed from Contradiction Audit tab).
+    if (hasWitnessIds && !activeGroups.length) {
+      const wNodeIdxs = [];
+      const wNodeSet = new Set();
+      for (let i = 0; i < state.witnessNodeIds.length; i++) {
+        const idx = resolveNodeIdx(model, state.witnessNodeIds[i]);
+        if (idx >= 0 && !wNodeSet.has(idx)) {
+          wNodeSet.add(idx);
+          wNodeIdxs.push(idx);
+        }
+      }
+      const wEdgeIdSet = Array.isArray(state.witnessEdgeIds) && state.witnessEdgeIds.length
+        ? new Set(state.witnessEdgeIds.map(String))
+        : null;
+      const wEdgeIdxs = [];
+      for (let eIdx = 0; eIdx < model.edges.length; eIdx++) {
+        const e = model.edges[eIdx];
+        if (e.isBridge || e.isRemoteEdge) continue;
+        if (wEdgeIdSet ? wEdgeIdSet.has(String(e.id)) : (wNodeSet.has(e.fromIdx) && wNodeSet.has(e.toIdx))) {
+          wEdgeIdxs.push(eIdx);
+        }
+      }
+      if (wNodeIdxs.length) {
+        activeGroups = [{
+          id: state.activeContradictionGroupId || 'witness_focus',
+          nodeIdxs: wNodeIdxs,
+          edgeIdxs: wEdgeIdxs,
+          assertions: wEdgeIdxs.map((ei) => ({
+            fromLabel: model.nodes[model.edges[ei].fromIdx].label,
+            toLabel: model.nodes[model.edges[ei].toIdx].label,
+            predicate: model.edges[ei].label || '',
+          })),
+        }];
+      }
+    }
 
     if (!activeGroups.length) {
       return {
@@ -2074,30 +2138,37 @@
         const spec = nodeSpecs[idx];
         spec.visible = true;
         spec.alpha = 1;
-        spec.radius = clamp(spec.radius + 2, 7.5, 14.5);
-        // HD12: neutral high-contrast concentric double tension ring (SHAPE_TENSION_RING = 3), zero extra hue.
+        spec.radius = clamp(spec.radius + 1.0, 5.0, 9.2);
+        // HD12: neutral high-contrast concentric double tension ring (SHAPE_TENSION_RING = 3) on conflict witness nodes.
         spec.ring = {
-          radiusOffset: 4,
-          width: 2.0,
+          radiusOffset: 3.4,
+          width: 1.5,
           colorRgba: theme.tensionRing,
-          alpha: 0.94,
+          alpha: 0.9,
           dashPeriod: 5,
           isTensionDouble: true,
-          gapPx: 3,
+          gapPx: 2.5,
         };
         spec.labelPriority = 92 - gi;
-        spec.labelFontSize = 13;
+        spec.labelFontSize = 12;
         spec.labelBold = true;
-        spec.labelMaxLines = 2;
+        spec.labelMaxLines = 1;
         spec.pass = 1;
         spec.trailIndex = trailInfo.nodeStep.get(idx) || 0;
       }
 
-      // Opposing curveOffsetPx for edges sharing the same node pair so conflicting predicates never overlap.
+      // Opposing subtle curve only when multiple edges share the exact same node pair; full c0 -> c1 endpoint gradient (NO opaque black lines).
+      const pairCounts = new Map();
+      for (let k = 0; k < grp.edgeIdxs.length; k++) {
+        const e = model.edges[grp.edgeIdxs[k]];
+        pairCounts.set(e.pairKey, (pairCounts.get(e.pairKey) || 0) + 1);
+      }
       const pairSeenCount = new Map();
+      const conflictInfCol = inferredEdgeColor(theme);
       for (let k = 0; k < grp.edgeIdxs.length; k++) {
         const eIdx = grp.edgeIdxs[k];
         const e = model.edges[eIdx];
+        const totalForPair = pairCounts.get(e.pairKey) || 1;
         const ordinal = pairSeenCount.get(e.pairKey) || 0;
         pairSeenCount.set(e.pairKey, ordinal + 1);
         const band = Math.floor(ordinal / 2) + 1;
@@ -2106,11 +2177,16 @@
         const spec = edgeSpecs[eIdx];
         spec.visible = true;
         spec.pass = 1;
-        spec.width = 2.4;
-        spec.alpha = 0.92;
-        spec.c0Rgba = theme.tensionRing;
-        spec.c1Rgba = theme.tensionRing;
-        spec.curveOffsetPx = sign * (26 * band);
+        spec.width = 1.2;
+        spec.alpha = 0.88;
+        spec.c0Rgba = e.inferred ? conflictInfCol : colorForType(model.nodes[e.fromIdx].group);
+        spec.c1Rgba = e.inferred ? conflictInfCol : colorForType(model.nodes[e.toIdx].group);
+        if (e.inferred) {
+          spec.dashOn = 4;
+          spec.dashGap = 4;
+        }
+        spec.curveOffsetPx = totalForPair > 1 ? sign * (18 * band) : 0;
+        spec.flowPacket = !state.reducedMotion && e.fromIdx !== e.toIdx;
         spec.predicateLabel = e.label || '';
         spec.isContradiction = true;
       }
@@ -2143,7 +2219,7 @@
         dashPeriod: 6,
         angleRad: 0,
         fillRgba: theme.hullFillActive,
-        strokeRgba: theme.tensionRing,
+        strokeRgba: theme.hullStrokeActive,
         pass: 0,
         badge,
       });
@@ -2233,12 +2309,12 @@
         const spec = nodeSpecs[idx];
         spec.visible = true;
         spec.alpha = 0.98;
-        spec.radius = clamp(spec.radius + 1.8, 7, 13.5);
-        spec.ring = { radiusOffset: 4, width: 1.7, colorRgba: theme.accent, alpha: 0.88, dashPeriod: 5, isTensionDouble: false, gapPx: 0 };
+        spec.radius = clamp(spec.radius + 0.8, 4.5, 8.8);
+        spec.ring = { radiusOffset: 3.0, width: 1.3, colorRgba: inferredEdgeColor(theme), alpha: 0.78, dashPeriod: 4, isTensionDouble: false, gapPx: 0 };
         spec.labelPriority = 90 - k;
-        spec.labelFontSize = 13;
+        spec.labelFontSize = 12;
         spec.labelBold = true;
-        spec.labelMaxLines = 2;
+        spec.labelMaxLines = 1;
         spec.pass = 1;
         spec.trailIndex = trailInfo.nodeStep.get(idx) || 0;
       }
@@ -2250,9 +2326,9 @@
         if (!spec.visible) {
           spec.visible = true;
           spec.alpha = 0.84;
-          spec.radius = clamp(spec.radius, 5.5, 10.5);
+          spec.radius = clamp(spec.radius, 3.2, 6.8);
           spec.labelPriority = 65 - k;
-          spec.labelFontSize = 12;
+          spec.labelFontSize = 11;
           spec.labelBold = false;
           spec.labelMaxLines = 1;
           spec.pass = 0;
@@ -2265,21 +2341,22 @@
       if (meds.length) gapParts.push(lbl(state, 'discVia', '{count} via', { count: meds.length }));
       if (c.hasCosineBonus) gapParts.push('cos ' + c.cosine.toFixed(2));
 
+      const discInfCol = inferredEdgeColor(theme);
       virtualEdges.push({
         idx: -1 - k,
         id: 'vdisc:' + c.fromId + '->' + c.toId,
         fromIdx: c.fromIdx,
         toIdx: c.toIdx,
         visible: true,
-        width: 2.1,
-        alpha: 0.86,
-        c0Rgba: mixColor(colorForType(model.nodes[c.fromIdx].group), theme.edgeInferred, 0.35),
-        c1Rgba: mixColor(colorForType(model.nodes[c.toIdx].group), theme.edgeInferred, 0.35),
-        dashOn: 6,
+        width: 1.1,
+        alpha: 0.76,
+        c0Rgba: discInfCol,
+        c1Rgba: discInfCol,
+        dashOn: 4,
         dashGap: 4,
-        curveOffsetPx: -26,
+        curveOffsetPx: -18,
         arrow: false,
-        flowPacket: !state.reducedMotion && k < 3,
+        flowPacket: !state.reducedMotion,
         predicateLabel: gapParts.join(' · ') || lbl(state, 'discGap', '2-hop gap'),
         isVirtualGap: true,
         isContradiction: false,
@@ -2323,12 +2400,18 @@
       if (e.isBridge || e.isRemoteEdge) continue;
       if (!visibleSet.has(e.fromIdx) || !visibleSet.has(e.toIdx)) continue;
       const spec = edgeSpecs[eIdx];
+      const discEdgeInf = inferredEdgeColor(theme);
       spec.visible = true;
       spec.pass = 0;
-      spec.width = 1.3;
-      spec.alpha = 0.52;
-      spec.c0Rgba = e.inferred ? theme.edgeInferred : theme.edgeBase;
-      spec.c1Rgba = spec.c0Rgba;
+      spec.width = 0.75;
+      spec.alpha = 0.48;
+      spec.c0Rgba = e.inferred ? discEdgeInf : colorForType(model.nodes[e.fromIdx].group);
+      spec.c1Rgba = e.inferred ? discEdgeInf : colorForType(model.nodes[e.toIdx].group);
+      if (e.inferred) {
+        spec.dashOn = 4;
+        spec.dashGap = 4;
+      }
+      spec.flowPacket = !state.reducedMotion;
     }
 
     const visibleIds = Array.from(visibleSet).map((idx) => model.nodes[idx].id);

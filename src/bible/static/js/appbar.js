@@ -1661,7 +1661,33 @@
       sel.addEventListener("change", function () {
         var next = String(sel.value || "");
         if (next.charAt(0) === "/" && next.charAt(1) !== "/") {
-          window.location.assign(next);
+          var target = next;
+          try {
+            var curPath = String(window.location.pathname || "/");
+            var viewMatch = curPath.match(/\/(read|graph|entities)(?:\/[^?#]*)?\/?$/);
+            var qIdx = next.indexOf("?");
+            var basePath = qIdx >= 0 ? next.slice(0, qIdx) : next;
+            var baseQuery = qIdx >= 0 ? next.slice(qIdx + 1) : "";
+            var params = new URLSearchParams(baseQuery);
+            if (viewMatch) {
+              var suffix = viewMatch[1] === "entities" ? "graph" : viewMatch[1];
+              if (basePath.charAt(basePath.length - 1) !== "/") basePath += "/";
+              basePath += suffix;
+              var curParams = new URLSearchParams(window.location.search || "");
+              if (suffix === "graph") {
+                var dock = curParams.get("dock");
+                var dockView = curParams.get("dockView");
+                if (dock === "open" || dock === "closed") params.set("dock", dock);
+                if (dockView) params.set("dockView", dockView);
+              } else if (suffix === "read") {
+                var rDock = curParams.get("dock");
+                if (rDock === "open" || rDock === "closed") params.set("dock", rDock);
+              }
+              var qs = params.toString();
+              target = basePath + (qs ? "?" + qs : "");
+            }
+          } catch (_) {}
+          window.location.assign(target);
         }
       });
     });

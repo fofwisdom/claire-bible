@@ -88,7 +88,7 @@ This document tells how the web workspace works now. The design principles are i
 
 | Width | Columns | Context panel |
 | :--- | :--- | :--- |
-| 1101px and more | `var(--list-col,280px) minmax(420px,1fr) var(--ctx-col,var(--detail-width,360px))`. `body.list-closed` sets the list column to 0; `body.ctx-closed` sets the context column to 0. | A grid column of 360px (`--detail-width` in `theme.css`), only when it is open. |
+| 1101px and more | `var(--list-col,280px) minmax(420px,1fr) var(--ctx-col,var(--detail-width,360px))` in `문서` mode; `엔티티` mode expands `#entity-dock` to `clamp(440px, 38vw, 680px)` (`680px` wide, `0px` closed). `body.list-closed` sets the list column to 0; `body.ctx-closed` sets the context column to 0. | `#detailpane` (360px, exclusive to `문서`) or `#entity-dock` (`440–680px`, exclusive to `엔티티`). |
 | 721px to 1100px | `280px minmax(0,1fr)` (list column 0 when closed) | A drawer above the center pane. |
 | 720px and less | One column | A sheet from the bottom. The list pane is a drawer from the left side. |
 
@@ -98,16 +98,28 @@ The grid columns have a 0.2s transition. It stops with `prefers-reduced-motion`.
 
 **[code]** `aside#docs` has one list at a time: documents (`#doclist`) or entities (`#entlist`).
 
-- `listMode()` returns the list. The default is entities in the graph view and documents in all other views. The switch `#listswitch` sets `listOverride`. `setCenterView()` clears `listOverride`, thus a selection of the user stays until the next change of the view.
+- `listMode()` strictly follows `centerView`: entities in the `graph` (`엔티티`) view and documents in all other views. The legacy `#listswitch` toggle and `setListOverride()` are retired.
 - The filter field `#q` (in `#listfilter`) filters the list that shows. Documents: `onDocqInput()` calls `renderDocs()`, which requests the first page of `GET /documents` with the text when the typing stops for 300ms (`DOC_FILTER_DELAY`). Entities: `onSearchInput()` highlights the matching entities in the graph after 550ms. A change of the list clears the field (`resetListFilter()`). Escape clears it.
-- Enter in the document filter calls `doDocServerSearch()`: `POST /search` with `limit: 20`, `mode: 'hybrid'` for a signed-in scope and `'fts'` for an anonymous visitor, and `summarize` only for the owner. The result replaces the document list. An `AbortController` and the counter `currentSearchSeq` drop a late response. The server makes the last decision about the mode and the limits (`server.py`, `POST /search`).
+- In `엔티티` mode, `#enttools` provides a 3-way sort (`연결 많은 순` / `문서 많은 순` / `이름순`) with dynamic `#entsort-hint`. Entity rows display an explicit unit pill (`연결 N · 문서 M`) with a breakdown tooltip for direct/inferred/neighbor counts, and the inline `#entbody` accordion is retired; clicking an entity opens its detail canvas in `#entity-workspace`.
+- Enter in the document filter calls `doDocServerSearch()`: `POST /search` with `limit: 20`, `mode: 'hybrid'` for a signed-in scope and `'fts'` for an anonymous visitor, and `summarize` only for the owner. AI-backed actions (`doResearch()`, `synthesizeTrail()`, `judgeDocWorldview()`, and AI search summary) are gated via `hasApiProvider()` + `claire:api-provider-change` (`disabled`, `aria-disabled="true"`, `data-api-disabled="1"`).
 - A document row (`docItemHtml()`) has the star, the watch and unread marks, the title, the source type, and the summary. It has no contribution function: no row menu "contribute" or "never contribute" and no contribution badge (contribution is a function of `/syndication` and `/settings/kb`, not of the profile page). `GET /documents` does not send `theme_match` or `never_contribute`. The E2E test `e2e/kb_workspace.spec.js` ("no contribution functions") checks it in multi-theme mode.
 - `toggleListPane()` opens and closes the pane. The state is in the account-scoped `localStorage` key `claireListOpen` (`getAccountStorage()` prefixes each key with the account key).
 - Worldview marks and curation ([`KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md`](../design/KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md) Section 16, [`WORLDVIEW_INTEGRITY_AND_CURATION_UX_DESIGN.md`](../design/WORLDVIEW_INTEGRITY_AND_CURATION_UX_DESIGN.md)): General workspace surfaces (`entItemHtml()`, `entBodyHtml()`, `renderPanel()`, `renderDocEntitiesTab()`, knowledge map cards, command palette entity rows), Silvercord (`/silvercord/{token}`), and standalone entity permalinks (`/entity/{token}`, `_entity_link_page()` in `src/claire/api/server.py`) do not display worldview pills, statement marks, or inline toggles. `normalizeGraphPayload()` keeps `worldview` and `mixed` of `GET /graph` as `unitWorldview` and `mixed` for client routing/export checks, and `real` entities with `wikidata_qid` expose the QuickStatements v1 export dialog (`GET /api/v1/kbs/{kb}/entities/{entity_id}/wikidata-export`) in `renderPanel()`, `entBodyHtml()`, and `silvercord.js` when `scope === "full"` and `can_edit_worldview` is true. Reality/fiction (`현실/허구 구분`) inspection and 1-click curation live in the Syndication Stage 3 Contribution/Mediation hub (`#panel-mediate`, Section 11.6). The document list rows have no statement counts.
 
-### 3.3 Context Panel
+### 3.3 Strict Mode Separation: `#detailpane` (Document) vs `#entity-workspace` + `#entity-dock` (Entity)
 
-**[code]** `aside#detailpane` holds `#panel`. `hasContext()` is true when:
+**[code]** Document mode (`문서`) and Entity mode (`엔티티`, also aliased at `/entities` and `/graph`) use separate right-hand panes:
+
+- **`문서` mode (`aside#detailpane`, 360px)**: Exclusive to document reading context (Links, Entities, Source tabs). Graph-only overview cards are not shown in `#detailpane`.
+- **`엔티티` mode (`#entity-workspace` + `aside#entity-dock`)**:
+  - Center `#entity-workspace` (`minmax(460px, 1fr)`) hosts the ontology inspection and control workspace with a compact top bar (`개요 · 개체 상세`, `모순 · 오류 점검`, `연결 경로 비교`, `추천 연결 후보`), a collapsible filter drawer (relation chips, density, `추론 관계 포함` switch), and a flat hairline layout.
+  - Entity Detail renders `consolidated_observations[]` and `consolidated_relations[]` with `×N회 언급 · 문서 M편` pills and inline disclosure.
+  - Contradiction Audit consumes `GET /api/v1/kbs/{kb}/contradictions` and separates `논리 모순` (`conflict`) from pattern-grouped `타입 규칙 불일치` (`schema_mismatch`, with `resolution_hint` and minimal witness subgraph action).
+  - Right `#entity-dock` (`clamp(440px, 38vw, 680px)`, width toggle `기본 폭`/`넓게`, close button, slide-over on `<=1100px`, sheet on mobile) holds `#netwrap` and tabs (`그래프` · `경로 비교` · `모순 근거` · `선택 목록`). Inside `그래프`, compact header controls switch `별자리 전체`/`단위 요약`, toggle `윤곽선` (`showUnitContours`, default off), and enter `중심 연결` (`focus` concentric view).
+  - Floating `#trailbar`, `렌즈 바로가기`, duplicate `+ 작업 목록에 담기` buttons, and legacy terminology (`바구니`, `종합`) are retired.
+  - Knowledge-base switching (`switchKnowledgeTheme()` and `select[data-appbar-kb-nav]`) preserves the active view suffix (`/read`, `/graph`, `/entities` alias to `/graph`) and `?dock=` / `?dockView=` parameters.
+
+`hasContext()` is true when:
 
 - a form or a result is pinned in the panel (`contextPinned`: ingest, regenerate, research, synthesis), or an entity is selected, in each view; or
 - the view is not `home` and a document is open, or the view is `graph`.

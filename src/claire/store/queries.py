@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import sqlite3
 from collections import Counter, deque
 from collections.abc import Callable
@@ -1022,7 +1023,7 @@ def node_detail(
             return None
     unit_wv = unit_worldview_reader(conn, kb_id)
 
-    neighbors = []
+    raw_neighbors_meta: list[dict[str, Any]] = []
     for r in active_relations(conn, kb_id=kb_id, entity_id=entity_id, include_inferred=include_inferred, as_of=norm_as_of, include_hidden=include_hidden, hidden_doc_ids=hidden_doc_ids):
         out = r["source_id"] == entity_id
         other = dbm.get_entity(conn, r["target_id"] if out else r["source_id"], kb_id=dbm.kb_or_any(kb_id))
@@ -1030,7 +1031,7 @@ def node_detail(
             if not include_hidden and hidden_doc_ids and other.sources:
                 if not any(s not in hidden_doc_ids for s in other.sources):
                     continue
-            neighbors.append({
+            raw_neighbors_meta.append({
                 "id": other.id,
                 "proposition_id": r.get("proposition_id"),
                 "name": display_label(other.name, other.aliases, entity_language),
@@ -1047,6 +1048,7 @@ def node_detail(
                 "relation_worldview": unit_wv(r["worldview"]),
                 "worldview_source": r.get("worldview_source"),
                 "worldview_disputed": bool(r.get("worldview_disputed", False)),
+                "_sources": list(r.get("sources") or []),
             })
 
     excluded_cache: dict[str, bool] = {entity_id: False}
@@ -1149,6 +1151,32 @@ def node_detail(
     ent_worldview = unit_wv(ent.worldview)
     ent_wv_source = _entity_worldview_sources(conn, kb_id, [ent.id]).get(ent.id)
     wikidata_qid = _entity_same_as_qid({"props": ent.props}) if ent_worldview == "real" else None
+    all_cg_ids = [n["contradiction_group_id"] for n in raw_neighbors_meta if n.get("contradiction_group_id")] + [p["contradiction_group_id"] for p in propositions if p.get("contradiction_group_id")]
+    cg_meta = _contradiction_meta_map(conn, kb_id=kb_id, group_ids=all_cg_ids)
+    neighbors = []
+    for n in raw_neighbors_meta:
+        n_cg = n.get("contradiction_group_id")
+        c_kind, c_cat = cg_meta.get(str(n_cg), (None, None)) if n_cg else (None, None)
+        neighbors.append({k: v for k, v in n.items() if k != "_sources"} | {"contradiction_kind": c_kind, "contradiction_category": c_cat})
+    doc_titles = {str(d["id"]): str(d.get("title") or "(제목 없음)") for d in documents}
+    obs_ev_docs: dict[str, list[str]] = {}
+    for p in propositions:
+        if p.get("predicate") == "observation":
+            ev_list = p.get("evidence")
+            ev_dids = [str(ev["document_id"]) for ev in ev_list if isinstance(ev, dict) and ev.get("document_id")] if isinstance(ev_list, list) else []
+            if ev_dids:
+                obs_ev_docs.setdefault(str(p["id"]), []).extend(ev_dids)
+    consolidated_observations = _consolidate_observations(ent.observations, obs_details, obs_ev_docs, unit_wv=unit_wv)
+    consolidated_relations = _consolidate_relations(raw_neighbors_meta, propositions, cg_meta, doc_titles)
+    ent_contradictions_res = list_contradiction_groups(
+        conn,
+        kb_id=int(kb_id) if kb_id is not None else 0,
+        include_hidden=include_hidden,
+        as_of=norm_as_of,
+        include_inferred=include_inferred,
+        entity_id=ent.id,
+        limit=50,
+    ) if kb_id is not None else {"conflicts_count": 0, "schema_mismatches_count": 0, "schema_mismatch_rows_count": 0, "total": 0, "groups": []}
     return {
         "id": ent.id,
         "name": shown_name,
@@ -1159,6 +1187,15 @@ def node_detail(
         "observation_proposition_ids": [(obs_details.get(obs) or {}).get("id") for obs in ent.observations],
         "observation_worldview_sources": [(obs_details.get(obs) or {}).get("worldview_source") for obs in ent.observations],
         "observation_worldview_disputed": [bool((obs_details.get(obs) or {}).get("worldview_disputed", False)) for obs in ent.observations],
+        "consolidated_observations": consolidated_observations,
+        "consolidated_relations": consolidated_relations,
+        "contradiction_summary": {
+            "conflicts_count": ent_contradictions_res["conflicts_count"],
+            "schema_mismatches_count": ent_contradictions_res["schema_mismatches_count"],
+            "schema_mismatch_rows_count": ent_contradictions_res["schema_mismatch_rows_count"],
+            "total": ent_contradictions_res["total"],
+        },
+        "contradictions": ent_contradictions_res["groups"],
         "provisional": ent.provisional,
         "worldview": ent_worldview,
         "worldview_source": ent_wv_source,
@@ -2787,3 +2824,541 @@ def theme_graph_payload(
         result["layers"] = portal.get("layers") or []
         result["bridges"] = portal.get("bridges") or []
     return result
+
+
+_OBS_PUNCT_RE = re.compile(r"[^\w\s]", re.UNICODE)
+_OBS_WS_RE = re.compile(r"\s+")
+
+
+def _normalize_obs_text(text: str) -> str:
+    cleaned = _OBS_PUNCT_RE.sub(" ", str(text).lower())
+    return _OBS_WS_RE.sub(" ", cleaned).strip()
+
+
+def _obs_ngrams(norm_text: str, n: int = 3) -> set[str]:
+    compact = norm_text.replace(" ", "")
+    if len(compact) < n:
+        return {compact} if compact else set()
+    return {compact[i : i + n] for i in range(len(compact) - n + 1)}
+
+
+def _jaccard_sim(a: set[str], b: set[str]) -> float:
+    if not a or not b:
+        return 0.0
+    inter = len(a & b)
+    if inter == 0:
+        return 0.0
+    return inter / float(len(a | b))
+
+
+def _consolidate_observations(
+    obs_list: list[str],
+    obs_details: dict[str, dict[str, Any]],
+    obs_ev_docs: dict[str, list[str]],
+    *,
+    unit_wv: Callable[[str | None], Any],
+    similarity_threshold: float = 0.60,
+) -> list[dict[str, Any]]:
+    """Fold exact normalized observations and cluster near-duplicates (token Jaccard or char 3-gram >= 0.60)."""
+    folded: dict[str, dict[str, Any]] = {}
+    for raw in obs_list:
+        txt = str(raw).strip()
+        if not txt:
+            continue
+        norm = _normalize_obs_text(txt)
+        if not norm:
+            continue
+        meta = obs_details.get(raw) or obs_details.get(txt) or {}
+        pid = meta.get("id")
+        doc_ids = list(dict.fromkeys(obs_ev_docs.get(str(pid), ()))) if pid else []
+        wv = unit_wv(meta.get("worldview"))
+        disp = bool(meta.get("worldview_disputed", False))
+        bucket = folded.get(norm)
+        if bucket is None:
+            folded[norm] = {
+                "norm": norm,
+                "tokens": set(norm.split()),
+                "ngrams": _obs_ngrams(norm, 3),
+                "mention_count": 1,
+                "doc_ids": list(doc_ids),
+                "worldviews": [wv] if wv is not None else [],
+                "worldview_disputed": disp,
+                "proposition_ids": [str(pid)] if pid else [],
+                "variants": [{"text": txt, "proposition_id": str(pid) if pid else None, "doc_ids": doc_ids, "worldview": wv}],
+            }
+        else:
+            bucket["mention_count"] += 1
+            for d in doc_ids:
+                if d not in bucket["doc_ids"]:
+                    bucket["doc_ids"].append(d)
+            if wv is not None:
+                bucket["worldviews"].append(wv)
+            if disp:
+                bucket["worldview_disputed"] = True
+            if pid and str(pid) not in bucket["proposition_ids"]:
+                bucket["proposition_ids"].append(str(pid))
+            bucket["variants"].append({"text": txt, "proposition_id": str(pid) if pid else None, "doc_ids": doc_ids, "worldview": wv})
+
+    items = sorted(folded.values(), key=lambda b: (-b["mention_count"], -len(b["variants"][0]["text"]), b["norm"]))
+    clusters: list[dict[str, Any]] = []
+    ngram_index: dict[str, list[int]] = {}
+    token_index: dict[str, list[int]] = {}
+
+    for item in items:
+        cand_indices: set[int] = set()
+        for tok in item["tokens"]:
+            for ci in token_index.get(tok, ()):
+                cand_indices.add(ci)
+        for ng in item["ngrams"]:
+            for ci in ngram_index.get(ng, ()):
+                cand_indices.add(ci)
+        best_ci = -1
+        best_sim = similarity_threshold
+        for ci in sorted(cand_indices):
+            rep = clusters[ci]["_rep"]
+            sim = max(_jaccard_sim(item["tokens"], rep["tokens"]), _jaccard_sim(item["ngrams"], rep["ngrams"]))
+            if sim >= best_sim:
+                best_sim = sim
+                best_ci = ci
+        if best_ci >= 0:
+            cl = clusters[best_ci]
+            cl["mention_count"] += item["mention_count"]
+            for d in item["doc_ids"]:
+                if d not in cl["doc_ids"]:
+                    cl["doc_ids"].append(d)
+            cl["worldviews"].extend(item["worldviews"])
+            cl["worldview_disputed"] = cl["worldview_disputed"] or item["worldview_disputed"]
+            for pid in item["proposition_ids"]:
+                if pid not in cl["proposition_ids"]:
+                    cl["proposition_ids"].append(pid)
+            cl["variants"].extend(item["variants"])
+        else:
+            ci = len(clusters)
+            clusters.append({
+                "_rep": item,
+                "mention_count": item["mention_count"],
+                "doc_ids": list(item["doc_ids"]),
+                "worldviews": list(item["worldviews"]),
+                "worldview_disputed": item["worldview_disputed"],
+                "proposition_ids": list(item["proposition_ids"]),
+                "variants": list(item["variants"]),
+            })
+            for tok in item["tokens"]:
+                token_index.setdefault(tok, []).append(ci)
+            for ng in item["ngrams"]:
+                ngram_index.setdefault(ng, []).append(ci)
+
+    out: list[dict[str, Any]] = []
+    for cl in clusters:
+        variants_sorted = sorted(cl["variants"], key=lambda v: (-len(v["doc_ids"]), -len(v["text"]), v["text"]))
+        canon_text = variants_sorted[0]["text"]
+        wvs = cl["worldviews"]
+        eff_wv = "real" if "real" in wvs else ("fictional" if "fictional" in wvs else None)
+        out.append({
+            "canonical_text": canon_text,
+            "mention_count": int(cl["mention_count"]),
+            "doc_count": len(cl["doc_ids"]),
+            "doc_ids": cl["doc_ids"],
+            "worldview": eff_wv,
+            "worldview_disputed": bool(cl["worldview_disputed"]),
+            "proposition_ids": cl["proposition_ids"],
+            "variants": variants_sorted,
+        })
+    out.sort(key=lambda c: (-c["mention_count"], -c["doc_count"], c["canonical_text"]))
+    return out
+
+
+def _consolidate_relations(
+    raw_neighbors: list[dict[str, Any]],
+    propositions: list[dict[str, Any]],
+    cg_meta: dict[str, tuple[str, str]],
+    doc_titles: dict[str, str],
+) -> list[dict[str, Any]]:
+    """Group adjacent relation rows by (direction, relation, other_id) with aggregated evidence and contradiction metadata."""
+    props_by_id = {str(p["id"]): p for p in propositions}
+    groups: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for n in raw_neighbors:
+        key = (str(n["dir"]), str(n["rel"]), str(n["id"]))
+        g = groups.get(key)
+        if g is None:
+            g_new: dict[str, Any] = {
+                "id": str(n["id"]),
+                "name": str(n["name"]),
+                "type": str(n["type"]),
+                "relation": str(n["rel"]),
+                "direction": str(n["dir"]),
+                "doc_ids": [],
+                "origins": [],
+                "inferred": bool(n.get("inferred", False)),
+                "provisional": bool(n.get("provisional", False)),
+                "valid_from": n.get("valid_from"),
+                "valid_to": n.get("valid_to"),
+                "proposition_ids": [],
+                "quotes": [],
+                "seen_quotes": set(),
+                "contradiction_group_id": None,
+                "contradiction_kind": None,
+                "contradiction_category": None,
+                "relation_worldview": n.get("relation_worldview"),
+                "worldview_disputed": bool(n.get("worldview_disputed", False)),
+                "row_count": 0,
+            }
+            groups[key] = g_new
+            g = g_new
+        g["row_count"] += 1
+        origin = str(n.get("origin") or ("rule_inferred" if n.get("inferred") else "asserted"))
+        if origin not in g["origins"]:
+            g["origins"].append(origin)
+        if origin != "rule_inferred":
+            g["inferred"] = False
+        g["provisional"] = bool(g["provisional"] and n.get("provisional", False))
+        if n.get("worldview_disputed"):
+            g["worldview_disputed"] = True
+        if n.get("relation_worldview") == "real":
+            g["relation_worldview"] = "real"
+        elif g["relation_worldview"] is None and n.get("relation_worldview") is not None:
+            g["relation_worldview"] = n.get("relation_worldview")
+        if n.get("valid_from") and (g["valid_from"] is None or str(n["valid_from"]) < str(g["valid_from"])):
+            g["valid_from"] = n["valid_from"]
+        if n.get("valid_to") and (g["valid_to"] is None or str(n["valid_to"]) > str(g["valid_to"])):
+            g["valid_to"] = n["valid_to"]
+        for d in n.get("_sources") or ():
+            ds = str(d)
+            if ds and ds not in g["doc_ids"]:
+                g["doc_ids"].append(ds)
+        pid = n.get("proposition_id")
+        if pid is not None:
+            pid_s = str(pid)
+            if pid_s not in g["proposition_ids"]:
+                g["proposition_ids"].append(pid_s)
+            p_obj = props_by_id.get(pid_s)
+            if p_obj is not None:
+                for ev in p_obj.get("evidence") or ():
+                    ev_did = str(ev["document_id"]) if ev.get("document_id") else None
+                    if ev_did and ev_did not in g["doc_ids"]:
+                        g["doc_ids"].append(ev_did)
+                    q_txt = str(ev.get("quote") or "").strip()
+                    q_key = (ev_did or "", q_txt)
+                    if (ev_did or q_txt) and q_key not in g["seen_quotes"]:
+                        g["seen_quotes"].add(q_key)
+                        g["quotes"].append({
+                            "document_id": ev_did,
+                            "doc_title": doc_titles.get(ev_did, "") if ev_did else "",
+                            "quote": q_txt,
+                        })
+        cg = n.get("contradiction_group_id")
+        if cg:
+            cg_s = str(cg)
+            kind, cat = cg_meta.get(cg_s, (None, None))
+            if g["contradiction_group_id"] is None or (g["contradiction_category"] != "conflict" and cat == "conflict"):
+                g["contradiction_group_id"] = cg_s
+                g["contradiction_kind"] = kind
+                g["contradiction_category"] = cat
+
+    out: list[dict[str, Any]] = []
+    for g in groups.values():
+        evidence_count = max(len(g["quotes"]), len(g["proposition_ids"]), len(g["doc_ids"]), g["row_count"])
+        out.append({
+            "id": g["id"],
+            "name": g["name"],
+            "type": g["type"],
+            "relation": g["relation"],
+            "direction": g["direction"],
+            "evidence_count": int(evidence_count),
+            "doc_count": len(g["doc_ids"]),
+            "doc_ids": g["doc_ids"],
+            "origins": g["origins"],
+            "inferred": bool(g["inferred"]),
+            "provisional": bool(g["provisional"]),
+            "valid_from": g["valid_from"],
+            "valid_to": g["valid_to"],
+            "proposition_ids": g["proposition_ids"],
+            "quotes": g["quotes"],
+            "contradiction_group_id": g["contradiction_group_id"],
+            "contradiction_kind": g["contradiction_kind"],
+            "contradiction_category": g["contradiction_category"],
+            "relation_worldview": g["relation_worldview"],
+            "worldview_disputed": bool(g["worldview_disputed"]),
+        })
+    out.sort(key=lambda r: (0 if r["contradiction_category"] == "conflict" else (1 if r["contradiction_category"] == "schema_mismatch" else 2), -r["doc_count"], -r["evidence_count"], r["relation"], r["name"]))
+    return out
+
+
+def _contradiction_meta_map(conn: sqlite3.Connection, *, kb_id: int | None, group_ids: list[str]) -> dict[str, tuple[str, str]]:
+    """Map contradiction group_id -> (kind, category) from Schema v96 contradiction_groups."""
+    uniq = list(dict.fromkeys(str(g) for g in group_ids if g))
+    if not uniq or not _table_exists(conn, "contradiction_groups"):
+        return {}
+    out: dict[str, tuple[str, str]] = {}
+    for start in range(0, len(uniq), 400):
+        chunk = uniq[start : start + 400]
+        ph = ",".join("?" for _ in chunk)
+        sql = f"SELECT group_id, kind, category FROM contradiction_groups WHERE group_id IN ({ph})"
+        params: list[Any] = [*chunk]
+        if kb_id is not None:
+            sql += " AND kb_id = ?"
+            params.append(int(kb_id))
+        for row in conn.execute(sql, tuple(params)).fetchall():
+            out[str(row["group_id"])] = (str(row["kind"]), str(row["category"]))
+    return out
+
+
+def list_contradiction_groups(
+    conn: sqlite3.Connection,
+    *,
+    kb_id: int,
+    category: str | None = None,
+    include_hidden: bool = True,
+    as_of: str | None = None,
+    include_inferred: bool = True,
+    entity_id: str | None = None,
+    limit: int = 100,
+    offset: int = 0,
+    max_schema_samples: int = 25,
+) -> dict[str, Any]:
+    """Return hydrated Schema v96 contradiction groups (conflicts and pattern-grouped schema mismatches) for kb_id."""
+    norm_as_of = normalize_utc_instant(as_of, field="as_of") if as_of is not None else None
+    safe_limit = max(1, min(500, int(limit)))
+    safe_offset = max(0, int(offset))
+    empty = {
+        "conflicts_count": 0,
+        "schema_mismatches_count": 0,
+        "schema_mismatch_rows_count": 0,
+        "total": 0,
+        "limit": safe_limit,
+        "offset": safe_offset,
+        "groups": [],
+    }
+    if not _table_exists(conn, "contradiction_groups") or not _table_exists(conn, "contradiction_group_members"):
+        return empty
+
+    excluded_docs = _excluded_document_ids(conn, include_hidden=include_hidden, kb_id=int(kb_id))
+    doc_map = _logical_doc_map(conn, kb_id=int(kb_id), include_hidden=include_hidden, hidden_doc_ids=excluded_docs)
+    raw_groups = conn.execute(
+        """
+        SELECT group_id, kb_id, category, kind, severity, title, reason, witness_json, resolution_hint, proposition_count, updated_at
+        FROM contradiction_groups
+        WHERE kb_id = ?
+        ORDER BY CASE WHEN category = 'conflict' THEN 0 ELSE 1 END, proposition_count DESC, group_id ASC
+        """,
+        (int(kb_id),),
+    ).fetchall()
+    if not raw_groups:
+        return empty
+
+    group_ids = [str(r["group_id"]) for r in raw_groups]
+    members_by_group: dict[str, list[tuple[str, str, int]]] = {}
+    all_prop_ids: list[str] = []
+    for start in range(0, len(group_ids), 400):
+        chunk = group_ids[start : start + 400]
+        ph = ",".join("?" for _ in chunk)
+        mrows = conn.execute(
+            f"""
+            SELECT group_id, proposition_id, role, step_order
+            FROM contradiction_group_members
+            WHERE kb_id = ? AND group_id IN ({ph})
+            ORDER BY step_order ASC, proposition_id ASC
+            """,
+            (int(kb_id), *chunk),
+        ).fetchall()
+        for mr in mrows:
+            pid = str(mr["proposition_id"])
+            members_by_group.setdefault(str(mr["group_id"]), []).append((pid, str(mr["role"] or ""), int(mr["step_order"] or 0)))
+            all_prop_ids.append(pid)
+
+    props_by_id: dict[str, dict[str, Any]] = {}
+    entity_ids: set[str] = set()
+    uniq_pids = list(dict.fromkeys(all_prop_ids))
+    if uniq_pids and _table_exists(conn, "propositions"):
+        for start in range(0, len(uniq_pids), 400):
+            chunk = uniq_pids[start : start + 400]
+            ph = ",".join("?" for _ in chunk)
+            prows = conn.execute(
+                f"""
+                SELECT id, subject_entity_id, predicate, object_entity_id, origin, rule_id, valid_from, valid_to, superseded_at
+                FROM propositions
+                WHERE kb_id = ? AND id IN ({ph})
+                """,
+                (int(kb_id), *chunk),
+            ).fetchall()
+            for pr in prows:
+                if pr["superseded_at"] is not None:
+                    continue
+                if not include_inferred and str(pr["origin"] or "") == "rule_inferred":
+                    continue
+                vf = try_normalize_utc_instant(pr["valid_from"])
+                vt = try_normalize_utc_instant(pr["valid_to"])
+                if norm_as_of is not None and not _instant_in_bounds(norm_as_of, vf, vt):
+                    continue
+                subj = str(pr["subject_entity_id"])
+                obj = str(pr["object_entity_id"]) if pr["object_entity_id"] is not None else ""
+                props_by_id[str(pr["id"])] = {
+                    "id": str(pr["id"]),
+                    "from_id": subj,
+                    "predicate": str(pr["predicate"]),
+                    "to_id": obj,
+                    "origin": str(pr["origin"] or "asserted"),
+                    "rule_id": pr["rule_id"],
+                    "valid_from": vf,
+                    "valid_to": vt,
+                }
+                entity_ids.add(subj)
+                if obj:
+                    entity_ids.add(obj)
+
+    ent_map: dict[str, tuple[str, str]] = {}
+    ent_list = sorted(entity_ids)
+    for start in range(0, len(ent_list), 400):
+        chunk = ent_list[start : start + 400]
+        ph = ",".join("?" for _ in chunk)
+        for er in conn.execute(f"SELECT id, name, type FROM entities WHERE kb_id = ? AND id IN ({ph})", (int(kb_id), *chunk)).fetchall():
+            ent_map[str(er["id"])] = (str(er["name"] or er["id"]), str(er["type"] or ""))
+
+    ev_by_prop: dict[str, list[tuple[str | None, str]]] = {}
+    all_doc_ids: set[str] = set()
+    visible_pids = list(props_by_id.keys())
+    if visible_pids and _table_exists(conn, "proposition_evidence"):
+        for start in range(0, len(visible_pids), 400):
+            chunk = visible_pids[start : start + 400]
+            ph = ",".join("?" for _ in chunk)
+            for evr in conn.execute(
+                f"SELECT proposition_id, document_id, quote FROM proposition_evidence WHERE kb_id = ? AND proposition_id IN ({ph}) ORDER BY id ASC",
+                (int(kb_id), *chunk),
+            ).fetchall():
+                raw_did = str(evr["document_id"]) if evr["document_id"] is not None else None
+                log_did = doc_map.get(raw_did, raw_did) if raw_did else None
+                if not include_hidden and log_did and log_did in excluded_docs:
+                    continue
+                if log_did:
+                    all_doc_ids.add(log_did)
+                ev_by_prop.setdefault(str(evr["proposition_id"]), []).append((log_did, str(evr["quote"] or "").strip()))
+
+    doc_title_map: dict[str, str] = {}
+    doc_list = sorted(all_doc_ids)
+    if doc_list and _table_exists(conn, "documents"):
+        for start in range(0, len(doc_list), 400):
+            chunk = doc_list[start : start + 400]
+            ph = ",".join("?" for _ in chunk)
+            for dr in conn.execute(f"SELECT id, title FROM documents WHERE kb_id = ? AND id IN ({ph})", (int(kb_id), *chunk)).fetchall():
+                doc_title_map[str(dr["id"])] = str(dr["title"] or "(제목 없음)")
+
+    conflicts_count = 0
+    schema_mismatches_count = 0
+    schema_mismatch_rows_count = 0
+    hydrated: list[dict[str, Any]] = []
+
+    for gr in raw_groups:
+        gid = str(gr["group_id"])
+        cat = str(gr["category"])
+        members = members_by_group.get(gid, ())
+        matched_assertions: list[dict[str, Any]] = []
+        seen_triples: set[tuple[str, str, str, str | None, str | None]] = set()
+        involves_entity = entity_id is None
+        visible_member_count = 0
+        for pid, role, step_order in members:
+            p = props_by_id.get(pid)
+            if p is None:
+                continue
+            ev_list = ev_by_prop.get(pid, ())
+            if not include_hidden and excluded_docs:
+                # Hide proposition if it had evidence rows and none survived hidden filtering.
+                if not ev_list and conn.execute("SELECT 1 FROM proposition_evidence WHERE kb_id = ? AND proposition_id = ? LIMIT 1", (int(kb_id), pid)).fetchone() is not None:
+                    continue
+            visible_member_count += 1
+            if entity_id is not None and (p["from_id"] == entity_id or p["to_id"] == entity_id):
+                involves_entity = True
+            tkey = (p["from_id"], p["predicate"], p["to_id"], p["valid_from"], p["valid_to"])
+            if tkey in seen_triples:
+                continue
+            if cat == "schema_mismatch" and len(matched_assertions) >= max_schema_samples:
+                continue
+            seen_triples.add(tkey)
+            doc_ids = list(dict.fromkeys(d for d, _ in ev_list if d))
+            first_doc_id = doc_ids[0] if doc_ids else None
+            first_quote = next((q for _, q in ev_list if q), "")
+            f_label, f_type = ent_map.get(p["from_id"], (p["from_id"], ""))
+            t_label, t_type = ent_map.get(p["to_id"], (p["to_id"], ""))
+            matched_assertions.append({
+                "prop_id": pid,
+                "from_id": p["from_id"],
+                "from_label": f_label,
+                "from_type": f_type,
+                "predicate": p["predicate"],
+                "to_id": p["to_id"],
+                "to_label": t_label,
+                "to_type": t_type,
+                "origin": p["origin"],
+                "rule_id": p["rule_id"],
+                "valid_from": p["valid_from"],
+                "valid_to": p["valid_to"],
+                "role": role,
+                "step_order": step_order,
+                "doc_ids": doc_ids,
+                "doc_id": first_doc_id,
+                "doc_title": doc_title_map.get(first_doc_id, "") if first_doc_id else "",
+                "quote": first_quote,
+            })
+
+        if not involves_entity or visible_member_count == 0:
+            continue
+        if cat == "conflict" and len(members) >= 2 and visible_member_count < 2:
+            continue
+
+        try:
+            witness = json.loads(gr["witness_json"] or "{}")
+        except (TypeError, ValueError):
+            witness = {}
+        if not isinstance(witness, dict):
+            witness = {}
+        raw_nodes_val = witness.get("nodes")
+        w_nodes_raw: list[Any] = raw_nodes_val if isinstance(raw_nodes_val, list) else []
+        w_nodes: list[dict[str, str]] = []
+        for wn in w_nodes_raw:
+            if isinstance(wn, dict) and wn.get("id"):
+                wid = str(wn["id"])
+                en, et = ent_map.get(wid, (str(wn.get("name") or wid), str(wn.get("type") or "")))
+                w_nodes.append({"id": wid, "name": en, "type": et})
+            elif isinstance(wn, str) and wn:
+                en, et = ent_map.get(wn, (wn, ""))
+                w_nodes.append({"id": wn, "name": en, "type": et})
+        w_edges = [str(e) for e in (witness.get("edges") or []) if e]
+        w_pattern = witness.get("pattern") if isinstance(witness.get("pattern"), dict) else None
+        witness_norm = {"nodes": w_nodes, "edges": w_edges, "pattern": w_pattern}
+
+        prop_count = int(gr["proposition_count"]) if (include_hidden and norm_as_of is None and include_inferred) else visible_member_count
+        if cat == "conflict":
+            conflicts_count += 1
+        else:
+            schema_mismatches_count += 1
+            schema_mismatch_rows_count += prop_count
+
+        if category is not None and cat != category:
+            continue
+        hydrated.append({
+            "group_id": gid,
+            "kb_id": int(gr["kb_id"]),
+            "category": cat,
+            "kind": str(gr["kind"]),
+            "severity": str(gr["severity"]),
+            "title": str(gr["title"]),
+            "reason": str(gr["reason"]),
+            "resolution_hint": str(gr["resolution_hint"]),
+            "proposition_count": prop_count,
+            "updated_at": float(gr["updated_at"]),
+            "witness": witness_norm,
+            "witness_nodes": [wn["id"] for wn in w_nodes],
+            "witness_edges": w_edges,
+            "assertions": matched_assertions,
+        })
+
+    total = len(hydrated)
+    page = hydrated[safe_offset : safe_offset + safe_limit]
+    return {
+        "conflicts_count": conflicts_count,
+        "schema_mismatches_count": schema_mismatches_count,
+        "schema_mismatch_rows_count": schema_mismatch_rows_count,
+        "total": total,
+        "limit": safe_limit,
+        "offset": safe_offset,
+        "groups": page,
+    }

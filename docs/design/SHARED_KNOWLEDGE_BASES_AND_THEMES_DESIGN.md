@@ -1,7 +1,8 @@
 # Shared Knowledge Bases and Themes: One Personal Knowledge Base for Each Account, Collaborative Knowledge Bases, and Themes as Collections
 
 - **Document Identifier**: `DESIGN-SHARED-KB-AND-THEMES-20261116`
-- **Status**: Planned, not implemented (draft, Rev. 9). Owner decisions CT1 to CT37 are locked (2026-11-16). No question of this design is open (Section 15). Work starts from the visual prototype [`prototypes/console_modern_prototype.html`](prototypes/console_modern_prototype.html) (mock data; owner, 2026-11-16): it shows this design, the federation design, and the settings and admin console of [`CONSOLE_LAYOUT_DESIGN.md`](CONSOLE_LAYOUT_DESIGN.md). *(The early prototype `shared_knowledge_federation_prototype.html` was removed in 2026-12-08 cleanup.)*
+- **Status**: Implemented (owner decisions `CT1`–`CT37` locked 2026-11-16; verified against `HEAD e4aa3d10`, `SCHEMA_VERSION = 95`): personal and shared KBs (`claire.db` `v27`–`v28`, `src/claire/store/knowledge_base.py`, `src/claire/store/kb_collab.py`, `src/claire/accounts/kb_access.py`, `src/claire/collaboration/`), extended by Phase 1 (`v65`), Phase 2 (`v66`), Phase 3 (`v71`–`v74`), and unit worldview (`v85`–`v88`). No question of this design is open (Section 15). Visual prototype origin: [`prototypes/console_modern_prototype.html`](prototypes/console_modern_prototype.html) (mock data; owner, 2026-11-16); early prototype `shared_knowledge_federation_prototype.html` was removed in 2026-12-08 cleanup.
+- **Implementation**: [`THEMES.md`](../implementation/THEMES.md), [`ACCOUNTS.md`](../implementation/ACCOUNTS.md) (§5.9–§5.10), [`API_HTTP_CONTRACT.md`](../implementation/API_HTTP_CONTRACT.md), [`API_AND_MCP_GUIDE.md`](../implementation/API_AND_MCP_GUIDE.md), [`WEBUI.md`](../implementation/WEBUI.md), [`SCHEMA_VERSIONING.md`](../implementation/SCHEMA_VERSIONING.md) (`v27`, `v28`).
 - **Date**: 2026-11-16
 - **Base commit**: `e679bf90`
 - **Revisions**:

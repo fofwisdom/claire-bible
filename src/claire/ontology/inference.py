@@ -59,9 +59,26 @@ class ContradictionRecord:
     kind: str
     proposition_ids: tuple[str, ...]
     reason: str
+    category: str = "conflict"
+    severity: str = "high"
+    title: str = ""
+    resolution_hint: str = ""
+    witness: dict[str, Any] = field(default_factory=dict)
+    members: tuple[tuple[str, str, int], ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
-        return {"group_id": self.group_id, "kind": self.kind, "proposition_ids": list(self.proposition_ids), "reason": self.reason}
+        return {
+            "group_id": self.group_id,
+            "category": self.category,
+            "kind": self.kind,
+            "severity": self.severity,
+            "title": self.title or self.kind,
+            "reason": self.reason,
+            "resolution_hint": self.resolution_hint,
+            "witness": dict(self.witness),
+            "proposition_ids": list(self.proposition_ids),
+            "proposition_count": len(self.proposition_ids),
+        }
 
 
 @dataclass
@@ -254,6 +271,109 @@ def transitive_worldview(premises: Iterable[object]) -> str | None:
 def deterministic_contradiction_group_id(proposition_ids: Sequence[str]) -> str:
     sorted_ids = tuple(sorted(str(pid) for pid in proposition_ids))
     return "contra_" + hashlib.sha256("\x1f".join(sorted_ids).encode("utf-8")).hexdigest()[:16]
+
+
+def deterministic_schema_mismatch_group_id(predicate: str, source_type: str, target_type: str, reason_code: str) -> str:
+    key = (str(predicate), str(source_type), str(target_type), str(reason_code))
+    return "schema_" + hashlib.sha256("\x1f".join(key).encode("utf-8")).hexdigest()[:16]
+
+
+def canonical_cycle_nodes(cycle_nodes: Sequence[str]) -> tuple[str, ...]:
+    """Rotate a closed cycle [a, b, c, a] so the smallest node ID comes first."""
+    ring = list(cycle_nodes[:-1]) if (len(cycle_nodes) >= 2 and cycle_nodes[0] == cycle_nodes[-1]) else list(cycle_nodes)
+    if not ring:
+        return ()
+    min_pos = min(range(len(ring)), key=lambda i: ring[i])
+    rotated = ring[min_pos:] + ring[:min_pos]
+    return (*rotated, rotated[0])
+
+
+def extract_minimal_witness_cycles(
+    edges_by_pair: dict[tuple[str, str], str],
+    *,
+    max_cycle_edges: int = 8,
+    max_cycles: int = 12,
+) -> list[tuple[list[str], list[str]]]:
+    """Extract deduplicated minimal directed witness cycles (nodes, prop_ids) via BFS shortest return path per edge."""
+    if not edges_by_pair or max_cycle_edges < 2 or max_cycles <= 0:
+        return []
+    adj: dict[str, list[str]] = {}
+    for u, v in sorted(edges_by_pair):
+        adj.setdefault(u, []).append(v)
+
+    seen_cycles: set[tuple[str, ...]] = set()
+    witnesses: list[tuple[list[str], list[str]]] = []
+    for u, v in sorted(edges_by_pair):
+        if u == v:
+            continue
+        parent: dict[str, str | None] = {v: None}
+        depth: dict[str, int] = {v: 1}
+        queue: deque[str] = deque([v])
+        found_path: list[str] | None = None
+        while queue:
+            cur = queue.popleft()
+            cur_depth = depth[cur]
+            if cur_depth >= max_cycle_edges:
+                continue
+            for nxt in adj.get(cur, ()):
+                if nxt == u:
+                    rev = [u]
+                    trace: str | None = cur
+                    while trace is not None:
+                        rev.append(trace)
+                        trace = parent[trace]
+                    rev.reverse()
+                    found_path = [u, *rev]
+                    break
+                if nxt not in parent:
+                    parent[nxt] = cur
+                    depth[nxt] = cur_depth + 1
+                    queue.append(nxt)
+            if found_path is not None:
+                break
+        if found_path is None:
+            continue
+        canon = canonical_cycle_nodes(found_path)
+        if not canon or canon in seen_cycles:
+            continue
+        seen_cycles.add(canon)
+        edge_ids = [edges_by_pair[(canon[i], canon[i + 1])] for i in range(len(canon) - 1)]
+        witnesses.append((list(canon), edge_ids))
+        if len(witnesses) >= max_cycles:
+            break
+
+    witnesses.sort(key=lambda item: (len(item[1]), tuple(item[0])))
+    return witnesses
+
+
+def schema_mismatch_guidance(predicate: str, source_type: str, target_type: str, reason_code: str) -> tuple[str | None, str]:
+    """Return (suggested_relation, resolution_hint) for a disjoint_domain_range pattern."""
+    pred = str(predicate)
+    src = str(source_type)
+    tgt = str(target_type)
+    if pred == "part_of" and src == "Person" and tgt == "Org":
+        return "member_of", "Use member_of instead of part_of for Person -> Org relations."
+    if pred == "part_of" and src == "Person" and tgt in ("Tool", "Framework", "Model", "Repo", "SoftwareArtifact"):
+        return "authored_by", "Review whether Person -> software should be authored_by or uses instead of part_of."
+    if pred == "part_of" and src == "Person":
+        return "member_of", "part_of excludes Person; verify the entity type or use member_of, authored_by, or uses."
+    if pred == "located_in" and tgt == "Org":
+        return "member_of", "located_in expects a Place target; use member_of for Org affiliation or link to a Place entity."
+    if pred == "located_in" and tgt != "Place":
+        return None, f"located_in expects a Place target, not {tgt}; verify the target entity type or relation."
+    if pred == "member_of" and src not in ("Person", "Org"):
+        return "part_of", f"member_of expects Person or Org as source, not {src}; consider part_of or related_to."
+    if pred == "member_of" and tgt != "Org":
+        return "part_of", f"member_of expects Org as target, not {tgt}; consider part_of or related_to."
+    if pred == "authored_by" and tgt not in ("Person", "Org"):
+        return "derived_from", f"authored_by expects Person or Org as target, not {tgt}; consider derived_from or implements."
+    if pred == "derived_from" and src == "Person":
+        return "related_to", "If this Person entity was refined from Concept, verify whether the subject should be a Work or Concept."
+    if pred == "implements" and src == "Person":
+        return "authored_by", "implements expects a SoftwareArtifact, Org, Concept, or PhysicalObject source; consider authored_by."
+    if reason_code == "domain_violation":
+        return None, f"Source type {src} is outside the domain of {pred}; verify the entity type or choose a fitting relation."
+    return None, f"Target type {tgt} is outside the range of {pred}; verify the entity type or choose a fitting relation."
 
 
 def compute_transitive_decay(confidences: Sequence[float], hops: int, decay_factor: float = 0.85) -> float:

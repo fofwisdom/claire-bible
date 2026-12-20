@@ -246,7 +246,10 @@
               viewportWidth: 1200,
               viewportHeight: 760,
               reducedMotion: isReducedMotion(),
-              showUnitContours: true,
+              showUnitContours: false,
+              mapViewMode: 'atlas',
+              witnessNodeIds: null,
+              witnessEdgeIds: null,
               similarityData: null,
               similarityMap: null,
               transitionKind: 'morph',
@@ -468,7 +471,8 @@
           intel = CG().Intelligence.analyze(model, serverIntel);
           if (layout) layout.setModel(model, intel);
           miniCacheKey = '';
-          projectAndCommit({ preserveCamera: true, animate: true });
+          const shouldRefit = Boolean(engine && !engine._userCameraOverride);
+          projectAndCommit({ preserveCamera: !shouldRefit, initialFit: shouldRefit, animate: !shouldRefit });
           syncOverviewIfVisible();
           if (typeof hooks.onHomeMapChanged === 'function') hooks.onHomeMapChanged();
         } else if (fresh && fresh.status === 'building') {
@@ -749,21 +753,120 @@
       if (legacyChips) legacyChips.replaceChildren();
     }
 
+    function hasApiProvider() {
+      if (typeof global.hasApiProvider === 'function') return Boolean(global.hasApiProvider());
+      if (global.ClaireIngestDialogs && typeof global.ClaireIngestDialogs.isApiProviderAvailable === 'function') {
+        return Boolean(global.ClaireIngestDialogs.isApiProviderAvailable());
+      }
+      return true;
+    }
+
+    let workspaceTab = 'detail';
+    let dockView = 'graph';
+    let auditSubTab = 'conflict';
+    let contradictionsCache = { kbKey: null, loading: false, data: null, error: null, fetchedAt: 0 };
+    let contradictionsReqSeq = 0;
+    let activeWitnessGroup = null;
+    let lastEntityDetail = null;
+    const expandedObsIds = new Set();
+    const expandedRelIds = new Set();
+    const expandedPatternIds = new Set();
+
+    function currentKbApiRef() {
+      if (typeof global.currentKbNumber === 'function') {
+        const n = global.currentKbNumber();
+        if (n) return n;
+      }
+      const cfg = global.__CLAIRE_CONFIG || {};
+      const m = String((global.location && global.location.pathname) || '').match(/\/kb\/([1-9]\d*)\//);
+      if (m) return m[1];
+      if (cfg.themeMode === 'multi' || !isThemeWorkspace()) return 'personal';
+      return '';
+    }
+
+    function rootUrl(rel) {
+      if (typeof global.rootUrl === 'function') return global.rootUrl(rel);
+      const clean = String(rel || '').replace(/^\/+/, '');
+      return '/' + clean;
+    }
+
+    function syncApiProviderState() {
+      const apiOk = hasApiProvider();
+      const synthBtn = global.document.getElementById('dock-synth-btn');
+      if (synthBtn) {
+        const st = ensureState();
+        const disabled = !apiOk || !st.trail.length || !canWrite() || isThemeWorkspace();
+        synthBtn.disabled = disabled;
+        if (!apiOk) {
+          synthBtn.setAttribute('aria-disabled', 'true');
+          synthBtn.dataset.apiDisabled = '1';
+          synthBtn.title = tr('ws.api.synth_no_api');
+        } else {
+          synthBtn.removeAttribute('aria-disabled');
+          delete synthBtn.dataset.apiDisabled;
+          synthBtn.title = tr('ws.trail.synthesize', { count: st.trail.length });
+        }
+      }
+      const rqInput = global.document.getElementById('entws-rq');
+      const rqBtn = global.document.getElementById('entws-rq-btn');
+      [rqInput, rqBtn].forEach(node => {
+        if (!node) return;
+        const disabled = !apiOk || !canWrite();
+        node.disabled = disabled;
+        if (!apiOk) {
+          node.setAttribute('aria-disabled', 'true');
+          node.dataset.apiDisabled = '1';
+          node.title = tr('ws.research.no_api_hint');
+        } else if (!canWrite()) {
+          node.setAttribute('aria-disabled', 'true');
+          node.title = tr('ws.research.admin_only_hint');
+        } else {
+          node.removeAttribute('aria-disabled');
+          delete node.dataset.apiDisabled;
+          node.removeAttribute('title');
+        }
+      });
+      const rqHint = global.document.getElementById('entws-rq-hint');
+      if (rqHint) {
+        rqHint.textContent = !apiOk ? tr('ws.research.no_api_hint') : (!canWrite() ? tr('ws.research.admin_only_hint') : tr('ws.research.hint'));
+      }
+      const qHint = global.document.getElementById('dock-queue-api-hint');
+      if (qHint) qHint.hidden = apiOk;
+      if (typeof global.document.getElementById === 'function') {
+        const sb = global.document.getElementById('synthbtn');
+        if (sb) {
+          sb.disabled = !apiOk;
+          if (!apiOk) { sb.setAttribute('aria-disabled', 'true'); sb.dataset.apiDisabled = '1'; sb.title = tr('ws.api.synth_no_api'); }
+          else { sb.removeAttribute('aria-disabled'); delete sb.dataset.apiDisabled; }
+        }
+      }
+    }
+
     async function synthesizeTrail() {
       if (!canWrite() || isThemeWorkspace()) return;
+      if (!hasApiProvider()) {
+        if (typeof hooks.onToast === 'function') hooks.onToast(tr('ws.api.synth_no_api'), 'warn');
+        else if (typeof global.alert === 'function') global.alert(tr('ws.api.synth_no_api'));
+        return;
+      }
       const st = ensureState();
       if (!st.trail.length) {
         if (typeof hooks.onToast === 'function') hooks.onToast(tr('ws.synth.need_nodes'), 'warn');
         else if (typeof global.alert === 'function') global.alert(tr('ws.synth.need_nodes'));
         return;
       }
-      const panelEl = global.document.getElementById('panel');
-      if (panelEl) {
-        panelEl.replaceChildren(
+      const resultHost = global.document.getElementById('dock-synth-result') || global.document.getElementById('panel');
+      if (resultHost) {
+        resultHost.replaceChildren(
           el('p', { className: 'hint' }, [makeIcon('puzzle'), ' ', tr('ws.synth.running', { count: st.trail.length })])
         );
       }
-      if (typeof hooks.onOpenDetailPane === 'function') hooks.onOpenDetailPane();
+      if (typeof global.openEntityDock === 'function' && hooks.getCenterView && hooks.getCenterView() === 'graph') {
+        setDockView('queue');
+        global.openEntityDock({ dockView: 'queue' });
+      } else if (typeof hooks.onOpenDetailPane === 'function') {
+        hooks.onOpenDetailPane();
+      }
 
       const trailPayload = st.trail.map(step => ({
         id: step.id,
@@ -781,17 +884,17 @@
         });
         if (r.status === 401 || r.status === 404) {
           if (typeof hooks.onExpireWriteAccess === 'function') hooks.onExpireWriteAccess();
-          if (panelEl) panelEl.replaceChildren(el('p', { className: 'hint', text: tr('ws.common.session_expired') }));
+          if (resultHost) resultHost.replaceChildren(el('p', { className: 'hint', text: tr('ws.common.session_expired') }));
           return;
         }
         const d = await r.json().catch(() => ({ error: 'HTTP ' + r.status }));
-        if (!panelEl) return;
+        if (!resultHost) return;
         if (d.error || d.detail) {
-          panelEl.replaceChildren(el('p', { className: 'hint', text: tr('ws.common.error_prefix') + ' ' + String(d.error || d.detail) }));
+          resultHost.replaceChildren(el('p', { className: 'hint', text: tr('ws.common.error_prefix') + ' ' + String(d.error || d.detail) }));
           return;
         }
         const entities = Array.isArray(d.entities) ? d.entities : [];
-        const heading = el('h2', null, [
+        const heading = el('h3', { className: 'entws-sec-title' }, [
           makeIcon('trail'),
           ' ',
           tr('ws.synth.title'),
@@ -800,16 +903,22 @@
         ]);
         const answerEl = el('div', { className: 'synth', text: String(d.answer || '') });
         const targetsEl = el('p', { className: 'al', text: tr('ws.synth.targets') + ' ' + entities.join(' → ') });
-        panelEl.replaceChildren(heading, answerEl, targetsEl);
+        resultHost.replaceChildren(heading, answerEl, targetsEl);
       } catch (err) {
-        if (panelEl) {
-          panelEl.replaceChildren(el('p', { className: 'hint', text: tr('ws.common.request_failed') + ' ' + String(err) }));
+        if (resultHost) {
+          resultHost.replaceChildren(el('p', { className: 'hint', text: tr('ws.common.request_failed') + ' ' + String(err) }));
         }
       }
     }
 
     // --- Canvas Overlays Mounted in #netwrap / #gctxrow ---
     function ensureWorkspaceControls() {
+      // Modern strict-mode-separation UI hosts controls in #entity-workspace & #entity-dock; skip legacy stacked #gt-toolbar/#trailbar.
+      if (global.document.getElementById('entity-dock')) {
+        syncDockHeaderControls();
+        renderDockQueuePane();
+        return;
+      }
       const netwrap = global.document.getElementById('netwrap');
       if (!netwrap) return;
       const gctxrow = global.document.getElementById('gctxrow');
@@ -971,93 +1080,21 @@
     }
 
     function renderTrailBar() {
-      const bar = global.document.getElementById('trailbar');
-      if (!bar) return;
+      // Floating #trailbar is retired in favor of the structured #dock-pane-queue view inside #entity-dock.
+      const badge = global.document.getElementById('dock-queue-badge');
       const st = ensureState();
-      const steps = st.trail || [];
-      bar.classList.toggle('is-empty', steps.length === 0);
-
-      const frag = global.document.createDocumentFragment();
-      frag.appendChild(el('div', { className: 'gt-trail-head' }, [
-        makeIcon('trail'),
-        el('span', { text: tr('ws.trail.title') }),
-      ]));
-
-      const stepsWrap = el('div', { className: 'gt-trail-steps', role: 'list' });
-      if (!steps.length) {
-        stepsWrap.appendChild(el('span', { className: 'gt-trail-empty', text: tr('ws.trail.empty_hint') }));
-      } else {
-        for (let i = 0; i < steps.length; i++) {
-          const step = steps[i];
-          const node = model && model.byId.get(step.id);
-          const label = node ? node.label : step.id;
-          const color = node ? colorForGroup(node.group) : '#8b949e';
-
-          if (i > 0) {
-            const prevStep = steps[i - 1];
-            const sharedDocs = countSharedDocs(prevStep.id, step.id);
-            const connChildren = [
-              el('span', { className: 'gt-trail-conn-pred', text: step.viaPredicate ? ('→ ' + step.viaPredicate + ' →') : '→' }),
-            ];
-            if (sharedDocs > 0) {
-              connChildren.push(el('span', { className: 'gt-trail-conn-docs', text: tr('ws.trail.shared_docs', { count: sharedDocs }) }));
-            }
-            stepsWrap.appendChild(el('span', { className: 'gt-trail-conn', 'aria-hidden': 'true' }, connChildren));
-          }
-
-          const chip = el('span', { className: 'gt-trail-chip', role: 'listitem', dataset: { trailId: step.id } }, [
-            el('button', {
-              type: 'button',
-              className: 'gt-trail-chip-btn',
-              onClick: () => selectAndFocusNode(step.id),
-            }, [
-              el('span', { className: 'gt-trail-step-num', text: String(i + 1) }),
-              el('span', { className: 'gt-dot', style: { background: color } }),
-              el('span', { text: label }),
-            ]),
-            el('button', {
-              type: 'button',
-              className: 'gt-trail-chip-rm',
-              'aria-label': tr('ws.trail.remove'),
-              title: tr('ws.trail.remove'),
-              text: '×',
-              onClick: () => removeFromTrail(step.id),
-            }),
-          ]);
-          stepsWrap.appendChild(chip);
-        }
+      const count = (st.trail || []).length;
+      if (badge) {
+        badge.textContent = String(count);
+        badge.hidden = count === 0;
       }
-      frag.appendChild(stepsWrap);
-
-      if (steps.length > 0) {
-        const actions = el('div', { className: 'gt-trail-actions' });
-        actions.appendChild(el('button', {
-          type: 'button',
-          className: 'gt-trail-btn',
-          dataset: { trailAction: 'copy' },
-          onClick: copyTrailLink,
-        }, [makeIcon('copy'), el('span', { text: tr('ws.trail.copy_link') })]));
-
-        if (canWrite() && !isThemeWorkspace()) {
-          actions.appendChild(el('button', {
-            type: 'button',
-            className: 'gt-trail-btn pri',
-            dataset: { trailAction: 'synthesize' },
-            onClick: synthesizeTrail,
-          }, [makeIcon('puzzle'), el('span', { text: tr('ws.trail.synthesize', { count: steps.length }) })]));
-        }
-
-        actions.appendChild(el('button', {
-          type: 'button',
-          className: 'gt-trail-btn',
-          dataset: { trailAction: 'clear' },
-          text: tr('ws.trail.clear'),
-          onClick: clearTrail,
-        }));
-        frag.appendChild(actions);
+      renderDockQueuePane();
+      syncApiProviderState();
+      const bar = global.document.getElementById('trailbar');
+      if (bar) {
+        bar.hidden = true;
+        bar.replaceChildren();
       }
-
-      bar.replaceChildren(frag);
     }
 
     // --- Declarative Scene Projection & Engine Commit ---
@@ -1156,6 +1193,8 @@
       renderMapModeBar();
       renderStrengthBar();
       renderTrailBar();
+      syncDockHeaderControls();
+      syncFilterDrawerControls();
       syncSynthMenuButton();
       updateGraphStatusStat();
       if (typeof hooks.onEntityListChanged === 'function') hooks.onEntityListChanged();
@@ -1500,21 +1539,7 @@
         stack.appendChild(el('div', { className: 'gt-intel-banner', text: tr('ws.graph.intel_building') }));
       }
 
-      // Quick Lens Shortcuts Card
-      const shortcutCard = el('section', { className: 'gt-card' }, [
-        el('div', { className: 'gt-card-head' }, [
-          el('h3', { className: 'gt-card-title' }, [makeIcon('compass'), el('span', { text: tr('ws.graph.quick_lenses') })]),
-        ]),
-        el('div', { className: 'gt-lens-shortcuts' }, [
-          el('button', { type: 'button', className: 'gt-shortcut-btn', onClick: () => setLens('focus') }, [makeIcon('target'), el('span', { text: tr('ws.lens.focus') })]),
-          el('button', { type: 'button', className: 'gt-shortcut-btn', onClick: () => setLens('bridge') }, [makeIcon('bridge'), el('span', { text: tr('ws.lens.bridge') })]),
-          el('button', { type: 'button', className: 'gt-shortcut-btn', onClick: () => setLens('contradiction') }, [makeIcon('tension'), el('span', { text: tr('ws.lens.contradiction') })]),
-          el('button', { type: 'button', className: 'gt-shortcut-btn', onClick: () => setLens('discovery') }, [makeIcon('discovery'), el('span', { text: tr('ws.lens.discovery') })]),
-        ]),
-      ]);
-      stack.appendChild(shortcutCard);
-
-      // Thought Units Card
+      // Topic Clusters Card (Quick Lens Shortcuts removed to avoid duplicating primary tabs)
       const metaSum = sceneSpec && sceneSpec.panelData ? sceneSpec.panelData.metaSummary : null;
       const isMetaActive = Boolean(metaSum && metaSum.mapViewMode === 'meta');
       if (isMetaActive && metaSum.collapsedRemainderCount > 0) {
@@ -1522,7 +1547,7 @@
           el('div', { text: tr('ws.map_mode.remainder_hint', { count: metaSum.collapsedRemainderCount }) }),
           el('button', {
             type: 'button',
-            className: 'pref-btn',
+            className: 'ws-btn ws-btn-sm',
             text: tr('ws.map_mode.open_full_atlas'),
             onClick: () => setMapViewMode('atlas'),
           }),
@@ -1677,7 +1702,7 @@
         const prevId = fi.history[fi.history.length - 1];
         headActions.appendChild(el('button', {
           type: 'button',
-          className: 'pref-btn',
+          className: 'ws-btn ws-btn-sm',
           text: '← ' + tr('ws.graph.focus_back'),
           onClick: () => {
             st.focusHistory = st.focusHistory.slice(0, -1);
@@ -1695,12 +1720,12 @@
       }
       headActions.appendChild(el('button', {
         type: 'button',
-        className: 'pref-btn pref-btn-accent',
+        className: 'ws-btn ws-btn-sm ws-btn-accent',
         onClick: () => addToTrail(fi.anchorId),
       }, [makeIcon('plus'), el('span', { text: tr('ws.trail.promote') })]));
       headActions.appendChild(el('button', {
         type: 'button',
-        className: 'pref-btn',
+        className: 'ws-btn ws-btn-sm',
         onClick: () => startBridgeFrom(fi.anchorId),
       }, [makeIcon('bridge'), el('span', { text: tr('ws.graph.open_bridge') })]));
 
@@ -1716,7 +1741,7 @@
         headerCard.appendChild(el('div', { className: 'gt-focus-pager' }, [
           el('button', {
             type: 'button',
-            className: 'pref-btn',
+            className: 'ws-btn ws-btn-sm',
             disabled: fi.page <= 0,
             text: tr('ws.graph.focus_prev'),
             onClick: () => {
@@ -1728,7 +1753,7 @@
           el('span', { text: tr('ws.graph.focus_page', { page: fi.page + 1, total: fi.totalPages }) }),
           el('button', {
             type: 'button',
-            className: 'pref-btn',
+            className: 'ws-btn ws-btn-sm',
             disabled: fi.page >= fi.totalPages - 1,
             text: tr('ws.graph.focus_next'),
             onClick: () => {
@@ -1836,13 +1861,13 @@
         el('div', { className: 'gt-card-actions' }, [
           el('button', {
             type: 'button',
-            className: 'pref-btn',
+            className: 'ws-btn ws-btn-sm',
             text: tr('ws.graph.bridge_swap'),
             onClick: () => openBridgePair(bi.toId, bi.fromId),
           }),
           el('button', {
             type: 'button',
-            className: 'pref-btn pref-btn-accent',
+            className: 'ws-btn ws-btn-sm ws-btn-accent',
             onClick: () => {
               const activePath = bi.paths && bi.paths[bi.activePathIdx];
               if (activePath && activePath.nodeIds) setTrailSequence(activePath.nodeIds);
@@ -1926,7 +1951,7 @@
         el('h3', { className: 'gt-card-title' }, [makeIcon('tension'), el('span', { text: tr('ws.graph.contradiction_title') })]),
         st.activeContradictionGroupId ? el('button', {
           type: 'button',
-          className: 'pref-btn',
+          className: 'ws-btn ws-btn-sm',
           text: tr('ws.graph.contradiction_all'),
           onClick: () => {
             st.activeContradictionGroupId = null;
@@ -1976,18 +2001,18 @@
         card.appendChild(el('div', { className: 'gt-card-actions' }, [
           !st.activeContradictionGroupId ? el('button', {
             type: 'button',
-            className: 'pref-btn',
+            className: 'ws-btn ws-btn-sm',
             text: tr('ws.graph.open_contradictions'),
             onClick: isolateGroup,
           }) : null,
           el('button', {
             type: 'button',
-            className: 'pref-btn pref-btn-accent',
+            className: 'ws-btn ws-btn-sm ws-btn-accent',
             onClick: () => setTrailSequence(grp.nodeIds),
           }, [makeIcon('trail'), el('span', { text: tr('ws.trail.send') })]),
           grp.nodeIds && grp.nodeIds[0] ? el('button', {
             type: 'button',
-            className: 'pref-btn',
+            className: 'ws-btn ws-btn-sm',
             text: tr('ws.graph.open_focus'),
             onClick: () => setLens('focus', { anchorId: grp.nodeIds[0] }),
           }) : null,
@@ -2048,13 +2073,13 @@
           el('div', { className: 'gt-card-actions' }, [
             el('button', {
               type: 'button',
-              className: 'pref-btn',
+              className: 'ws-btn ws-btn-sm',
               text: tr('ws.graph.discovery_explore_bridge'),
               onClick: () => openBridgePair(c.fromId, c.toId),
             }),
             el('button', {
               type: 'button',
-              className: 'pref-btn pref-btn-accent',
+              className: 'ws-btn ws-btn-sm ws-btn-accent',
               onClick: () => {
                 const seq = [c.fromId];
                 if (c.mediators && c.mediators.length && model.nodes[c.mediators[0]]) seq.push(model.nodes[c.mediators[0]].id);
@@ -2084,24 +2109,19 @@
       const st = ensureState();
       const inTrail = st.trail.some(step => step.id === node.id);
 
-      // Quick lens + trail action strip
+      // Contextual action strip (duplicate add-to-queue button removed; single toggle lives in entity header)
       root.appendChild(el('div', { className: 'gt-card-actions' }, [
         el('button', {
           type: 'button',
-          className: 'pref-btn' + (inTrail ? ' pref-btn-accent' : ''),
+          className: 'ws-btn ws-btn-sm',
           onClick: () => {
-            toggleTrail(node.id);
-            renderNodeGuideInto(hostEl, detail);
+            setLens('focus', { anchorId: node.id });
+            if (typeof global.openEntityDock === 'function') global.openEntityDock({ dockView: 'graph' });
           },
-        }, [makeIcon(inTrail ? 'check' : 'plus'), el('span', { text: inTrail ? tr('ws.trail.in_trail') : tr('ws.trail.add') })]),
-        el('button', {
-          type: 'button',
-          className: 'pref-btn',
-          onClick: () => setLens('focus', { anchorId: node.id }),
         }, [makeIcon('target'), el('span', { text: tr('ws.graph.open_focus') })]),
         el('button', {
           type: 'button',
-          className: 'pref-btn',
+          className: 'ws-btn ws-btn-sm',
           onClick: () => startBridgeFrom(node.id),
         }, [makeIcon('bridge'), el('span', { text: tr('ws.graph.open_bridge') })]),
       ]));
@@ -2113,7 +2133,7 @@
             el('span', { className: 'gt-pill tension', text: tr('ws.graph.contradiction_badge', { count: node.contradictionGroupIds.length }) }),
             el('button', {
               type: 'button',
-              className: 'pref-btn',
+              className: 'ws-btn ws-btn-sm',
               text: tr('ws.graph.open_contradictions'),
               onClick: () => {
                 st.activeContradictionGroupId = node.contradictionGroupIds[0];
@@ -2627,6 +2647,7 @@
           if (rawIntel && rawIntel.status === 'building') {
             scheduleIntelRetry(seq, rawIntel.retry_after_ms);
           }
+          ensureContradictionsLoaded(false);
           prefetchSimilarityForCurrentLens();
           if (typeof hooks.onGraphLoaded === 'function') hooks.onGraphLoaded(model, intel, sceneSpec);
           if (typeof cfg.onComplete === 'function') cfg.onComplete();
@@ -2651,6 +2672,12 @@
         if (seq !== loadSeq) return { model, intel, sceneSpec };
         const resetCam = cfg.resetCamera !== false;
         hydrateModelAndIntel(rawGraph, rawIntel, { applyInitialPolicy: Boolean(cfg.resetPolicy) });
+        const nextKbRef = String(currentKbApiRef() || '');
+        if (contradictionsCache.kbKey !== nextKbRef) {
+          contradictionsReqSeq++;
+          contradictionsCache = { kbKey: null, loading: false, data: null, error: null, fetchedAt: 0 };
+          updateAuditBadge();
+        }
         initialized = true;
         ensureEngineMounted();
         if (engine) engine.setModel(model);
@@ -2658,6 +2685,7 @@
         if (rawIntel && rawIntel.status === 'building') {
           scheduleIntelRetry(seq, rawIntel.retry_after_ms);
         }
+        ensureContradictionsLoaded(true);
         prefetchSimilarityForCurrentLens();
         if (typeof hooks.onGraphLoaded === 'function') hooks.onGraphLoaded(model, intel, sceneSpec);
         return { model, intel, sceneSpec };
@@ -2701,9 +2729,13 @@
         relayout(true);
         return;
       }
+      const shouldAutoRefit = Boolean(!engine._userCameraOverride && engine._lastAutoFit);
+      const hadPendingFit = Boolean(engine._pendingFit);
       const saved = lastCamera;
       relayout(true);
-      if (saved) engine.moveTo({ position: saved.position, scale: saved.scale, animation: false });
+      if (saved && !hadPendingFit && !shouldAutoRefit) {
+        engine.moveTo({ position: saved.position, scale: saved.scale, animation: false, preserveAutoFit: true });
+      }
       rememberCamera();
     }
 
@@ -2795,6 +2827,1077 @@
       return out;
     }
 
+    // --- Strict Mode Separation: Center Ontology Workspace & Right-Hand #entity-dock ---
+    function setShowUnitContours(enabled) {
+      const st = ensureState();
+      st.showUnitContours = Boolean(enabled);
+      projectAndCommit({ preserveCamera: true, animate: false });
+      syncDockHeaderControls();
+    }
+
+    function toggleDockFocus() {
+      const st = ensureState();
+      if (st.lens === 'focus') {
+        st.lens = 'map';
+        st.witnessNodeIds = null;
+        st.witnessEdgeIds = null;
+        projectAndCommit({ preserveCamera: false, animate: true });
+      } else {
+        const target = st.selectedNodeId || (lastEntityDetail && lastEntityDetail.id) || (model && model.nodes[0] && model.nodes[0].id);
+        if (!target) return;
+        setLens('focus', { anchorId: target });
+      }
+      syncDockHeaderControls();
+    }
+
+    function focusEntity(id) {
+      if (!id) return;
+      const st = ensureState();
+      st.selectedNodeId = String(id);
+      if (engine && typeof engine.focusNode === 'function') {
+        engine.focusNode(String(id), { animate: !st.reducedMotion });
+      } else if (typeof focusNodeCamera === 'function') {
+        focusNodeCamera(String(id));
+      }
+      syncDockHeaderControls();
+    }
+
+    function syncDockHeaderControls() {
+      const st = ensureState();
+      const mapmodebar = global.document.getElementById('dock-mapmodebar');
+      if (mapmodebar) {
+        const mode = st.mapViewMode === 'meta' ? 'meta' : 'atlas';
+        mapmodebar.querySelectorAll('[data-dock-mapmode]').forEach(btn => {
+          btn.setAttribute('aria-pressed', btn.dataset.dockMapmode === mode ? 'true' : 'false');
+        });
+      }
+      const contourSw = global.document.getElementById('dock-contours-switch');
+      if (contourSw) {
+        contourSw.checked = Boolean(st.showUnitContours);
+      }
+      const focusBtn = global.document.getElementById('dock-focus-btn');
+      if (focusBtn) {
+        const hasSel = Boolean(st.selectedNodeId || (lastEntityDetail && lastEntityDetail.id));
+        focusBtn.hidden = !hasSel;
+        focusBtn.setAttribute('aria-pressed', st.lens === 'focus' ? 'true' : 'false');
+      }
+    }
+
+    function syncFilterDrawerControls() {
+      const st = ensureState();
+      const strengthGroup = global.document.getElementById('entws-strength-group');
+      if (strengthGroup) {
+        strengthGroup.querySelectorAll('[data-ws-strength]').forEach(btn => {
+          btn.setAttribute('aria-pressed', btn.dataset.wsStrength === st.strengthTier ? 'true' : 'false');
+        });
+      }
+      const infSw = global.document.getElementById('entws-inferred-switch');
+      if (infSw) {
+        infSw.checked = st.showInferred !== false;
+      }
+      const originChips = global.document.getElementById('entws-origin-chips');
+      if (originChips) {
+        const curOrigin = st.inferredOrigin || 'all';
+        originChips.querySelectorAll('[data-ws-origin]').forEach(btn => {
+          btn.setAttribute('aria-pressed', btn.dataset.wsOrigin === curOrigin ? 'true' : 'false');
+        });
+      }
+      const relChips = global.document.getElementById('entws-rel-chips');
+      if (relChips && model) {
+        const relSet = new Set();
+        for (let i = 0; i < model.edges.length; i++) {
+          const e = model.edges[i];
+          if (e && e.label && !e.isBridge) relSet.add(String(e.label));
+        }
+        const rels = Array.from(relSet).sort();
+        const frag = global.document.createDocumentFragment();
+        const hasActive = Boolean(relFilterSet && relFilterSet.size > 0);
+        frag.appendChild(el('button', {
+          type: 'button',
+          className: 'ws-btn ws-btn-sm',
+          'aria-pressed': !hasActive ? 'true' : 'false',
+          text: tr('ws.entws.rel_all'),
+          onClick: () => setRelFilter(null),
+        }));
+        for (let i = 0; i < rels.length; i++) {
+          const rName = rels[i];
+          const active = Boolean(relFilterSet && relFilterSet.has(rName));
+          frag.appendChild(el('button', {
+            type: 'button',
+            className: 'ws-btn ws-btn-sm',
+            'aria-pressed': active ? 'true' : 'false',
+            text: rName,
+            onClick: () => {
+              const next = new Set(relFilterSet || []);
+              if (next.has(rName)) next.delete(rName);
+              else next.add(rName);
+              setRelFilter(next.size ? Array.from(next) : null);
+            },
+          }));
+        }
+        relChips.replaceChildren(frag);
+      }
+    }
+
+    function setWorkspaceTab(tab) {
+      const valid = ['detail', 'audit', 'paths', 'candidates'];
+      workspaceTab = valid.includes(tab) ? tab : 'detail';
+      global.document.querySelectorAll('[data-ws-tab]').forEach(btn => {
+        btn.setAttribute('aria-selected', btn.dataset.wsTab === workspaceTab ? 'true' : 'false');
+      });
+      if (workspaceTab === 'audit') {
+        ensureContradictionsLoaded();
+      }
+      renderEntityWorkspace(lastEntityDetail);
+    }
+
+    function setDockView(view) {
+      const valid = ['graph', 'bridge', 'witness', 'queue'];
+      dockView = valid.includes(view) ? view : 'graph';
+      global.document.querySelectorAll('[data-dock-view]').forEach(btn => {
+        btn.setAttribute('aria-selected', btn.dataset.dockView === dockView ? 'true' : 'false');
+      });
+      global.document.querySelectorAll('[data-dock-pane]').forEach(pane => {
+        pane.hidden = pane.dataset.dockPane !== dockView;
+      });
+      if (dockView === 'bridge') renderDockBridgePane();
+      else if (dockView === 'witness') renderDockWitnessPane();
+      else if (dockView === 'queue') renderDockQueuePane();
+      else if (dockView === 'graph' && engine) {
+        global.requestAnimationFrame(() => relayoutPreservingCamera());
+      }
+      syncApiProviderState();
+    }
+
+    function normalizeClientContradictions() {
+      const ci = intel && intel.contradictions;
+      const groups = (ci && Array.isArray(ci.groups)) ? ci.groups : [];
+      const conflicts = groups.map(grp => ({
+        group_id: String(grp.id || ''),
+        category: 'conflict',
+        kind: String(grp.kind || 'acyclic_cycle'),
+        severity: 'high',
+        title: String(grp.label || tr('ws.graph.contradiction_title')),
+        reason: String(grp.reason || ''),
+        resolution_hint: String(grp.resolution_hint || ''),
+        proposition_count: Array.isArray(grp.assertions) ? grp.assertions.length : 0,
+        witness_nodes: Array.isArray(grp.nodeIds) ? grp.nodeIds.slice() : [],
+        witness_edges: Array.isArray(grp.edgeIds) ? grp.edgeIds.slice() : [],
+        witness: { nodes: (grp.nodeIds || []).map(id => { const n = model && model.byId.get(id); return { id, name: n ? n.label : id, type: n ? n.group : '' }; }), edges: grp.edgeIds || [], pattern: null },
+        assertions: (grp.assertions || []).map(a => {
+          const fn = model && model.byId.get(a.from);
+          const tn = model && model.byId.get(a.to);
+          return {
+            prop_id: String(a.id || ''),
+            from_id: String(a.from || ''),
+            from_label: fn ? fn.label : String(a.from || ''),
+            from_type: fn ? fn.group : '',
+            predicate: String(a.predicate || a.label || ''),
+            to_id: String(a.to || ''),
+            to_label: tn ? tn.label : String(a.to || ''),
+            to_type: tn ? tn.group : '',
+            doc_id: a.docId || null,
+            doc_title: a.docTitle || '',
+            quote: a.quote || '',
+          };
+        }),
+      }));
+      return {
+        fallback: true,
+        conflicts_count: conflicts.length,
+        schema_mismatches_count: 0,
+        schema_mismatch_rows_count: 0,
+        groups: conflicts,
+      };
+    }
+
+    function currentContradictionsData() {
+      const kbRef = String(currentKbApiRef() || '');
+      if (contradictionsCache.kbKey !== kbRef) return null;
+      return contradictionsCache.data || null;
+    }
+
+    async function ensureContradictionsLoaded(force) {
+      const kbRef = String(currentKbApiRef() || '');
+      if (!kbRef) {
+        contradictionsReqSeq++;
+        contradictionsCache = { kbKey: '', loading: false, data: normalizeClientContradictions(), error: null, fetchedAt: Date.now() };
+        updateAuditBadge();
+        return;
+      }
+      if (!force && contradictionsCache.kbKey === kbRef && contradictionsCache.data && (Date.now() - contradictionsCache.fetchedAt < 30000)) {
+        updateAuditBadge();
+        return;
+      }
+      if (!force && contradictionsCache.loading && contradictionsCache.kbKey === kbRef) return;
+      const reqSeq = ++contradictionsReqSeq;
+      contradictionsCache = { kbKey: kbRef, loading: true, data: contradictionsCache.kbKey === kbRef ? contradictionsCache.data : null, error: null, fetchedAt: 0 };
+      if (workspaceTab === 'audit') renderEntityWorkspace(lastEntityDetail);
+      try {
+        const url = rootUrl('api/v1/kbs/' + encodeURIComponent(kbRef) + '/contradictions?limit=200');
+        const r = await fetch(url, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const d = await r.json();
+        if (reqSeq !== contradictionsReqSeq || String(currentKbApiRef() || '') !== kbRef) return;
+        contradictionsCache = { kbKey: kbRef, loading: false, data: d, error: null, fetchedAt: Date.now() };
+      } catch (err) {
+        if (reqSeq !== contradictionsReqSeq || String(currentKbApiRef() || '') !== kbRef) return;
+        contradictionsCache = { kbKey: kbRef, loading: false, data: normalizeClientContradictions(), error: String(err), fetchedAt: Date.now() };
+      }
+      updateAuditBadge();
+      if (workspaceTab === 'audit') renderEntityWorkspace(lastEntityDetail);
+      if (workspaceTab === 'detail' && (!lastEntityDetail || lastEntityDetail.error || !lastEntityDetail.id)) renderEntityWorkspace(lastEntityDetail);
+    }
+
+    function updateAuditBadge() {
+      const badge = global.document.getElementById('entws-audit-badge');
+      if (!badge) return;
+      const d = currentContradictionsData();
+      const allGroups = (d && Array.isArray(d.groups)) ? d.groups : [];
+      const count = d
+        ? Number(d.conflicts_count != null ? d.conflicts_count : allGroups.filter(g => g.category !== 'schema_mismatch').length)
+        : (intel && intel.contradictions ? intel.contradictions.totalGroups : 0);
+      badge.textContent = String(count);
+      badge.hidden = count <= 0;
+    }
+
+    function openWitnessSubgraph(group) {
+      if (!group) return;
+      activeWitnessGroup = group;
+      const st = ensureState();
+      st.activeContradictionGroupId = group.group_id || group.id || null;
+      st.witnessNodeIds = Array.isArray(group.witness_nodes) ? group.witness_nodes.slice() : (Array.isArray(group.nodeIds) ? group.nodeIds.slice() : null);
+      st.witnessEdgeIds = Array.isArray(group.witness_edges) ? group.witness_edges.slice() : (Array.isArray(group.edgeIds) ? group.edgeIds.slice() : null);
+      st.lens = 'contradiction';
+      projectAndCommit({ preserveCamera: false, animate: true });
+      setDockView('witness');
+      if (typeof global.openEntityDock === 'function') global.openEntityDock({ dockView: 'witness' });
+    }
+
+    function selectEntityFromWorkspace(id) {
+      if (!id) return;
+      if (typeof global.selectEntity === 'function') {
+        global.selectEntity(id);
+      } else {
+        setSelectedNode(id);
+      }
+      setWorkspaceTab('detail');
+    }
+
+    function renderDockWitnessPane() {
+      const pane = global.document.getElementById('dock-pane-witness');
+      if (!pane) return;
+      const grp = activeWitnessGroup;
+      if (!grp) {
+        pane.replaceChildren(el('p', { className: 'dock-empty', text: tr('ws.dock.witness_empty') }));
+        return;
+      }
+      const frag = global.document.createDocumentFragment();
+      const head = el('div', { className: 'entws-sec-head' }, [
+        el('h3', { className: 'entws-sec-title', text: grp.title || tr('ws.graph.contradiction_title') }),
+        el('span', { className: 'entws-pill ' + (grp.category === 'schema_mismatch' ? 'warn' : 'danger'), text: grp.kind || '' }),
+      ]);
+      frag.appendChild(head);
+      if (grp.reason) frag.appendChild(el('p', { className: 'entws-obs-text', text: grp.reason }));
+      if (grp.resolution_hint) {
+        frag.appendChild(el('div', { className: 'entws-resolution-hint', text: tr('ws.entws.audit_resolution_hint') + ': ' + grp.resolution_hint }));
+      }
+      const chain = buildWitnessChainEl(grp);
+      if (chain) frag.appendChild(chain);
+      frag.appendChild(el('div', { className: 'gt-card-actions' }, [
+        el('button', {
+          type: 'button',
+          className: 'ws-btn ws-btn-sm ws-btn-accent',
+          text: tr('ws.dock.witness_show_in_graph'),
+          onClick: () => {
+            const st = ensureState();
+            st.lens = 'contradiction';
+            st.activeContradictionGroupId = grp.group_id || grp.id || null;
+            st.witnessNodeIds = Array.isArray(grp.witness_nodes) ? grp.witness_nodes.slice() : null;
+            st.witnessEdgeIds = Array.isArray(grp.witness_edges) ? grp.witness_edges.slice() : null;
+            projectAndCommit({ preserveCamera: false, animate: true });
+            setDockView('graph');
+          },
+        }),
+      ]));
+      const assertions = Array.isArray(grp.assertions) ? grp.assertions : [];
+      if (assertions.length) {
+        const list = el('div', { className: 'entws-row-list' });
+        assertions.slice(0, 15).forEach(a => {
+          list.appendChild(el('div', { className: 'entws-flat-row' }, [
+            el('div', { className: 'entws-obs-text', text: (a.from_label || a.from_id) + ' → ' + (a.predicate || '') + ' → ' + (a.to_label || a.to_id) }),
+            a.quote ? el('div', { className: 'entws-variant-quote', text: '"' + a.quote + '"' }) : null,
+            a.doc_title ? el('div', { className: 'entws-row-meta', text: a.doc_title }) : null,
+          ]));
+        });
+        frag.appendChild(list);
+      }
+      pane.replaceChildren(frag);
+    }
+
+    function renderDockBridgePane() {
+      const pane = global.document.getElementById('dock-pane-bridge');
+      if (!pane) return;
+      const st = ensureState();
+      if (!st.bridgeSourceId || !st.bridgeTargetId) {
+        pane.replaceChildren(el('p', { className: 'dock-empty', text: tr('ws.dock.bridge_empty') }));
+        return;
+      }
+      const frag = global.document.createDocumentFragment();
+      const srcNode = model && model.byId.get(st.bridgeSourceId);
+      const dstNode = model && model.byId.get(st.bridgeTargetId);
+      frag.appendChild(el('div', { className: 'entws-sec-head' }, [
+        el('h3', { className: 'entws-sec-title', text: (srcNode ? srcNode.label : st.bridgeSourceId) + ' ↔ ' + (dstNode ? dstNode.label : st.bridgeTargetId) }),
+      ]));
+      frag.appendChild(el('button', {
+        type: 'button',
+        className: 'ws-btn ws-btn-sm ws-btn-accent',
+        text: tr('ws.dock.bridge_show_in_graph'),
+        onClick: () => {
+          setLens('bridge', { sourceId: st.bridgeSourceId, targetId: st.bridgeTargetId });
+          setDockView('graph');
+        },
+      }));
+      const bridgeInfo = sceneSpec && sceneSpec.panelData && sceneSpec.panelData.bridgeInfo;
+      const paths = (bridgeInfo && Array.isArray(bridgeInfo.paths)) ? bridgeInfo.paths : [];
+      if (!paths.length) {
+        frag.appendChild(el('p', { className: 'dock-empty', text: tr('ws.entws.paths_empty') }));
+      } else {
+        const list = el('div', { className: 'entws-row-list' });
+        paths.forEach((p, idx) => {
+          const names = (p.nodeIds || []).map(id => { const nd = model && model.byId.get(id); return nd ? nd.label : id; });
+          list.appendChild(el('div', { className: 'entws-flat-row' }, [
+            el('div', { className: 'entws-obs-text', text: (idx + 1) + '. ' + names.join(' → ') }),
+          ]));
+        });
+        frag.appendChild(list);
+      }
+      pane.replaceChildren(frag);
+    }
+
+    function renderDockQueuePane() {
+      const pane = global.document.getElementById('dock-pane-queue');
+      if (!pane) return;
+      const st = ensureState();
+      const steps = st.trail || [];
+      const apiOk = hasApiProvider();
+      const frag = global.document.createDocumentFragment();
+      frag.appendChild(el('div', { className: 'entws-sec-head' }, [
+        el('h3', { className: 'entws-sec-title', text: tr('ws.dock.queue_title') }),
+        el('span', { className: 'entws-pill', text: String(steps.length) }),
+      ]));
+      if (!steps.length) {
+        frag.appendChild(el('p', { className: 'dock-empty', text: tr('ws.trail.empty_hint') }));
+      } else {
+        const list = el('div', { className: 'entws-row-list', role: 'list' });
+        steps.forEach((step, idx) => {
+          const node = model && model.byId.get(step.id);
+          const shared = idx > 0 ? countSharedDocs(steps[idx - 1].id, step.id) : 0;
+          list.appendChild(el('div', { className: 'dock-queue-item', role: 'listitem' }, [
+            el('div', { style: { minWidth: '0', flex: '1' } }, [
+              el('button', {
+                type: 'button',
+                className: 'entws-link-btn',
+                text: (idx + 1) + '. ' + (node ? node.label : step.id),
+                onClick: () => selectEntityFromWorkspace(step.id),
+              }),
+              shared > 0 ? el('div', { className: 'entws-row-meta', text: tr('ws.trail.shared_docs', { count: shared }) }) : null,
+            ]),
+            el('div', { className: 'dock-queue-actions' }, [
+              el('button', {
+                type: 'button',
+                className: 'ws-btn ws-btn-sm',
+                'aria-label': tr('ws.trail.remove'),
+                title: tr('ws.trail.remove'),
+                text: '×',
+                onClick: () => removeFromTrail(step.id),
+              }),
+            ]),
+          ]));
+        });
+        frag.appendChild(list);
+      }
+      const actions = el('div', { className: 'gt-card-actions' });
+      const synthBtn = el('button', {
+        type: 'button',
+        id: 'dock-synth-btn',
+        className: 'ws-btn ws-btn-sm ws-btn-accent',
+        disabled: !apiOk || !steps.length || !canWrite() || isThemeWorkspace(),
+        'aria-disabled': !apiOk ? 'true' : null,
+        text: tr('ws.trail.synthesize', { count: steps.length }),
+        onClick: synthesizeTrail,
+      });
+      if (!apiOk) {
+        synthBtn.dataset.apiDisabled = '1';
+        synthBtn.title = tr('ws.api.synth_no_api');
+      }
+      actions.appendChild(synthBtn);
+      if (steps.length) {
+        actions.appendChild(el('button', {
+          type: 'button',
+          className: 'ws-btn ws-btn-sm',
+          text: tr('ws.trail.copy_link'),
+          onClick: copyTrailLink,
+        }));
+        actions.appendChild(el('button', {
+          type: 'button',
+          className: 'ws-btn ws-btn-sm',
+          text: tr('ws.trail.clear'),
+          onClick: clearTrail,
+        }));
+      }
+      frag.appendChild(actions);
+      const apiHint = el('div', {
+        id: 'dock-queue-api-hint',
+        className: 'entws-api-notice',
+        text: tr('ws.dock.queue_api_disabled'),
+        hidden: apiOk,
+      });
+      frag.appendChild(apiHint);
+      frag.appendChild(el('div', { id: 'dock-synth-result' }));
+      pane.replaceChildren(frag);
+    }
+
+    function buildWitnessChainEl(grp) {
+      const wNodes = (grp.witness && Array.isArray(grp.witness.nodes) && grp.witness.nodes.length)
+        ? grp.witness.nodes
+        : (Array.isArray(grp.witness_nodes) ? grp.witness_nodes.map(id => { const n = model && model.byId.get(id); return { id, name: n ? n.label : id, type: n ? n.group : '' }; }) : []);
+      if (!wNodes.length) return null;
+      const byId = new Map(wNodes.map(n => [String(n.id), n]));
+      const orderedIds = Array.isArray(grp.witness_nodes) && grp.witness_nodes.length ? grp.witness_nodes : wNodes.map(n => n.id);
+      const preds = Array.isArray(grp.assertions) ? grp.assertions : [];
+      const wrap = el('div', { className: 'entws-witness-chain' });
+      orderedIds.forEach((id, idx) => {
+        const info = byId.get(String(id)) || (model && model.byId.get(String(id)));
+        const lbl = (info && (info.name || info.label)) || String(id);
+        wrap.appendChild(el('button', {
+          type: 'button',
+          className: 'entws-witness-node',
+          text: lbl,
+          onClick: () => selectEntityFromWorkspace(String(id)),
+        }));
+        if (idx < orderedIds.length - 1) {
+          const edge = preds[idx];
+          const arrowTxt = edge && edge.predicate ? ('—' + edge.predicate + '→') : '→';
+          wrap.appendChild(el('span', { className: 'entws-witness-arrow', text: arrowTxt }));
+        }
+      });
+      return wrap;
+    }
+
+    function renderEntityWorkspace(detail) {
+      const host = global.document.getElementById('entws-body');
+      if (!host) return;
+      if (detail !== undefined) lastEntityDetail = detail;
+      syncDockHeaderControls();
+      syncFilterDrawerControls();
+      global.document.querySelectorAll('[data-ws-tab]').forEach(btn => {
+        btn.setAttribute('aria-selected', btn.dataset.wsTab === workspaceTab ? 'true' : 'false');
+      });
+      if (workspaceTab === 'audit') {
+        renderWorkspaceAuditTab(host);
+        return;
+      }
+      if (workspaceTab === 'paths') {
+        renderWorkspacePathsTab(host);
+        return;
+      }
+      if (workspaceTab === 'candidates') {
+        renderWorkspaceCandidatesTab(host);
+        return;
+      }
+      if (lastEntityDetail && !lastEntityDetail.error && lastEntityDetail.id) {
+        renderWorkspaceDetailTab(host, lastEntityDetail);
+      } else {
+        renderWorkspaceOverviewTab(host);
+      }
+      syncApiProviderState();
+    }
+
+    function renderWorkspaceOverviewTab(host) {
+      const frag = global.document.createDocumentFragment();
+      const units = (intel && Array.isArray(intel.units)) ? intel.units.filter(u => u.isMacro) : [];
+      const primaryCount = model ? model.primaryCount : 0;
+      const edgeCount = model ? model.edges.length : 0;
+      const kbRef = String(currentKbApiRef() || '');
+      const cData = currentContradictionsData();
+      if (kbRef && (!cData || (Date.now() - contradictionsCache.fetchedAt >= 30000)) && !(contradictionsCache.loading && contradictionsCache.kbKey === kbRef)) {
+        ensureContradictionsLoaded(false);
+      }
+      const cGroups = (cData && Array.isArray(cData.groups)) ? cData.groups : [];
+      const conflictsCount = cData
+        ? Number(cData.conflicts_count != null ? cData.conflicts_count : cGroups.filter(g => g.category !== 'schema_mismatch').length)
+        : (intel && intel.contradictions ? intel.contradictions.totalGroups : 0);
+      const mismatchGroups = cData
+        ? Number(cData.schema_mismatches_count != null ? cData.schema_mismatches_count : cGroups.filter(g => g.category === 'schema_mismatch').length)
+        : 0;
+      const mismatchRows = cData ? Number(cData.schema_mismatch_rows_count || 0) : 0;
+      const mismatchText = mismatchGroups > 0
+        ? (mismatchRows > 0 ? (mismatchGroups + ' \u00B7 ' + mismatchRows) : String(mismatchGroups))
+        : '0';
+
+      frag.appendChild(el('div', { className: 'entws-hero' }, [
+        el('div', { className: 'entws-hero-top' }, [
+          el('h1', { className: 'entws-hero-title', text: tr('ws.entws.overview_title') }),
+          el('div', { className: 'entws-hero-actions' }, [
+            el('button', {
+              type: 'button',
+              className: 'ws-btn ws-btn-sm',
+              text: tr('ws.entws.overview_audit_open'),
+              onClick: () => setWorkspaceTab('audit'),
+            }),
+            !(global.document.body && global.document.body.classList.contains('entity-dock-open')) ? el('button', {
+              type: 'button',
+              className: 'ws-btn ws-btn-sm ws-btn-accent',
+              text: tr('ws.dock.open'),
+              onClick: () => { if (typeof global.openEntityDock === 'function') global.openEntityDock({ dockView: 'graph' }); },
+            }) : null,
+          ]),
+        ]),
+        el('p', { className: 'entws-meta-strip', text: tr('ws.entws.overview_select_hint') }),
+      ]));
+
+      frag.appendChild(el('div', { className: 'entws-stat-strip' }, [
+        el('div', { className: 'entws-stat-box' }, [
+          el('div', { className: 'entws-stat-label', text: tr('list.entities') }),
+          el('div', { className: 'entws-stat-val', text: String(primaryCount) }),
+        ]),
+        el('div', { className: 'entws-stat-box' }, [
+          el('div', { className: 'entws-stat-label', text: tr('ws.entws.rel_filter_label') }),
+          el('div', { className: 'entws-stat-val', text: String(edgeCount) }),
+        ]),
+        el('div', { className: 'entws-stat-box' }, [
+          el('div', { className: 'entws-stat-label', text: tr('ws.graph.units_title') }),
+          el('div', { className: 'entws-stat-val', text: String(units.length) }),
+        ]),
+        el('div', { className: 'entws-stat-box' }, [
+          el('div', { className: 'entws-stat-label', text: tr('ws.entws.audit_conflicts') }),
+          el('div', { className: 'entws-stat-val', text: String(conflictsCount) }),
+        ]),
+        el('div', { className: 'entws-stat-box' }, [
+          el('div', { className: 'entws-stat-label', text: tr('ws.entws.audit_mismatches') }),
+          el('div', { className: 'entws-stat-val', text: mismatchText }),
+        ]),
+      ]));
+
+      const lists = getInsightLists(8) || { hubs: [], bridges: [] };
+      const grid = el('div', { className: 'entws-overview-grid' });
+      const hubSec = el('section', { className: 'entws-section' }, [
+        el('div', { className: 'entws-sec-head' }, [el('h2', { className: 'entws-sec-title', text: tr('ws.entws.overview_hubs') })]),
+      ]);
+      const hubList = el('div', { className: 'entws-row-list' });
+      (lists.hubs || []).slice(0, 8).forEach(n => {
+        hubList.appendChild(el('div', { className: 'entws-flat-row' }, [
+          el('div', { className: 'entws-flat-row-top' }, [
+            el('button', { type: 'button', className: 'entws-link-btn', text: n.label, onClick: () => selectEntityFromWorkspace(n.id) }),
+            el('span', { className: 'entws-pill', text: n.group || '' }),
+          ]),
+        ]));
+      });
+      hubSec.appendChild(hubList);
+      grid.appendChild(hubSec);
+
+      const bridgeSec = el('section', { className: 'entws-section' }, [
+        el('div', { className: 'entws-sec-head' }, [el('h2', { className: 'entws-sec-title', text: tr('ws.entws.overview_bridges') })]),
+      ]);
+      const bridgeList = el('div', { className: 'entws-row-list' });
+      (lists.bridges || []).slice(0, 8).forEach(n => {
+        bridgeList.appendChild(el('div', { className: 'entws-flat-row' }, [
+          el('div', { className: 'entws-flat-row-top' }, [
+            el('button', { type: 'button', className: 'entws-link-btn', text: n.label, onClick: () => selectEntityFromWorkspace(n.id) }),
+            el('span', { className: 'entws-pill', text: n.group || '' }),
+          ]),
+        ]));
+      });
+      bridgeSec.appendChild(bridgeList);
+      grid.appendChild(bridgeSec);
+      frag.appendChild(grid);
+
+      if (units.length) {
+        const uSec = el('section', { className: 'entws-section' }, [
+          el('div', { className: 'entws-sec-head' }, [
+            el('h2', { className: 'entws-sec-title', text: tr('ws.graph.units_title') }),
+            el('span', { className: 'entws-sec-sub', text: tr('ws.graph.units_sub', { count: units.length }) }),
+          ]),
+        ]);
+        const uList = el('div', { className: 'entws-row-list' });
+        units.slice(0, 12).forEach(u => {
+          const anchor = u.anchorIdx >= 0 && model ? model.nodes[u.anchorIdx] : null;
+          uList.appendChild(el('div', { className: 'entws-flat-row' }, [
+            el('div', { className: 'entws-flat-row-top' }, [
+              el('button', {
+                type: 'button',
+                className: 'entws-link-btn',
+                text: u.label || (anchor ? anchor.label : ('#' + u.id)),
+                onClick: () => {
+                  focusUnit(u.id);
+                  if (typeof global.openEntityDock === 'function') global.openEntityDock({ dockView: 'graph' });
+                },
+              }),
+              el('span', { className: 'entws-pill', text: tr('ws.graph.units_members', { count: u.size || (u.members ? u.members.length : 0) }) }),
+            ]),
+          ]));
+        });
+        uSec.appendChild(uList);
+        frag.appendChild(uSec);
+      }
+
+      host.replaceChildren(frag);
+    }
+
+    function renderWorkspaceDetailTab(host, d) {
+      const st = ensureState();
+      const inTrail = st.trail.some(s => s.id === d.id);
+      const frag = global.document.createDocumentFragment();
+      const color = colorForGroup(d.type);
+
+      // Header
+      const heroActions = el('div', { className: 'entws-hero-actions' });
+      if (canWrite() && !isThemeWorkspace()) {
+        heroActions.appendChild(el('button', {
+          type: 'button',
+          className: 'ws-btn ws-btn-sm' + (inTrail ? ' ws-btn-accent' : ''),
+          'aria-pressed': inTrail ? 'true' : 'false',
+          onClick: () => { toggleTrail(d.id); renderEntityWorkspace(d); },
+        }, [makeIcon(inTrail ? 'check' : 'plus'), el('span', { text: inTrail ? tr('ws.trail.in_trail') : tr('ws.trail.add') })]));
+      }
+      heroActions.appendChild(el('button', {
+        type: 'button',
+        className: 'ws-btn ws-btn-sm',
+        text: tr('ws.dock.focus_btn'),
+        onClick: () => {
+          setLens('focus', { anchorId: d.id });
+          if (typeof global.openEntityDock === 'function') global.openEntityDock({ dockView: 'graph' });
+        },
+      }));
+      heroActions.appendChild(el('button', {
+        type: 'button',
+        className: 'ws-btn ws-btn-sm',
+        text: tr('ws.entws.tab_paths'),
+        onClick: () => {
+          st.bridgeSourceId = d.id;
+          setWorkspaceTab('paths');
+        },
+      }));
+      if (d.address && d.address.path && typeof global.copyEntityLink === 'function') {
+        heroActions.appendChild(el('button', {
+          type: 'button',
+          className: 'ws-btn ws-btn-sm',
+          dataset: { entityPath: d.address.path },
+          onClick: function () { global.copyEntityLink(this); },
+        }, [makeIcon('link'), el('span', { text: tr('ws.node.copy_link') })]));
+      }
+
+      const heroMeta = el('div', { className: 'entws-meta-strip' }, [
+        el('span', { className: 'gt-dot', style: { background: color } }),
+        el('span', { className: 'entws-pill', text: d.type || '' }),
+        d.worldview ? el('span', { className: 'entws-pill accent', text: d.worldview }) : null,
+      ]);
+      if (Array.isArray(d.aliases) && d.aliases.length) {
+        d.aliases.slice(0, 8).forEach(al => heroMeta.appendChild(el('span', { className: 'entws-pill', text: String(al) })));
+      }
+
+      const hero = el('div', { className: 'entws-hero' }, [
+        el('div', { className: 'entws-hero-top' }, [
+          el('h1', { className: 'entws-hero-title', text: d.name || d.id }),
+          heroActions,
+        ]),
+        heroMeta,
+      ]);
+
+      // API-gated Web Research (AI) inline strip
+      if (canWrite()) {
+        const apiOk = hasApiProvider();
+        const rqInput = el('input', {
+          id: 'entws-rq',
+          type: 'text',
+          placeholder: tr('ws.research.placeholder'),
+          disabled: !apiOk,
+          onKeydown: e => { if (e.key === 'Enter' && typeof global.doResearch === 'function') { const legacy = global.document.getElementById('rq'); if (legacy) legacy.value = e.target.value; global.doResearch(); } },
+        });
+        const rqBtn = el('button', {
+          type: 'button',
+          id: 'entws-rq-btn',
+          className: 'ws-btn ws-btn-sm',
+          disabled: !apiOk,
+          text: tr('ws.research.more'),
+          onClick: () => {
+            if (!hasApiProvider()) return;
+            if (typeof global.doResearch === 'function') global.doResearch();
+          },
+        });
+        hero.appendChild(el('div', { className: 'entws-research-row' }, [rqInput, rqBtn]));
+        hero.appendChild(el('div', { id: 'entws-rq-hint', className: apiOk ? 'entws-meta-strip' : 'entws-api-notice', text: apiOk ? tr('ws.research.hint') : tr('ws.research.no_api_hint') }));
+      }
+      frag.appendChild(hero);
+
+      // Contradiction summary banners for this entity
+      const eContras = Array.isArray(d.contradictions) ? d.contradictions : [];
+      if (eContras.length) {
+        eContras.slice(0, 3).forEach(grp => {
+          const isMismatch = grp.category === 'schema_mismatch';
+          frag.appendChild(el('div', { className: 'entws-alert-banner' + (isMismatch ? ' warning' : '') }, [
+            el('div', null, [
+              el('strong', { text: grp.title || tr('ws.graph.contradiction_title') }),
+              grp.reason ? el('div', { className: 'entws-row-meta', text: grp.reason }) : null,
+            ]),
+            el('button', {
+              type: 'button',
+              className: 'ws-btn ws-btn-sm',
+              text: tr('ws.entws.audit_open_witness'),
+              onClick: () => openWitnessSubgraph(grp),
+            }),
+          ]));
+        });
+      }
+
+      // Consolidated Observations
+      const consObs = Array.isArray(d.consolidated_observations)
+        ? d.consolidated_observations
+        : (Array.isArray(d.observations) ? d.observations.map((text, idx) => ({ canonical_text: String(text), mention_count: 1, doc_count: 0, doc_ids: [], variants: [], proposition_ids: ['obs_' + idx] })) : []);
+      const obsSec = el('section', { className: 'entws-section' }, [
+        el('div', { className: 'entws-sec-head' }, [
+          el('h2', { className: 'entws-sec-title', text: tr('ws.entws.obs_title') }),
+          el('span', { className: 'entws-sec-sub', text: String(consObs.length) }),
+        ]),
+      ]);
+      if (!consObs.length) {
+        obsSec.appendChild(el('p', { className: 'dock-empty', text: tr('ws.entws.obs_empty') }));
+      } else {
+        const obsList = el('div', { className: 'entws-row-list' });
+        consObs.forEach((item, i) => {
+          const key = String(d.id) + ':obs:' + i;
+          const expanded = expandedObsIds.has(key);
+          const variants = Array.isArray(item.variants) ? item.variants : [];
+          const hasMore = variants.length > 1;
+          const row = el('div', { className: 'entws-flat-row' }, [
+            el('div', { className: 'entws-flat-row-top' }, [
+              el('p', { className: 'entws-obs-text', text: String(item.canonical_text || '') }),
+              el('span', { className: 'entws-pill', text: tr('ws.entws.obs_badge', { count: item.mention_count || 1, docs: item.doc_count || (item.doc_ids ? item.doc_ids.length : 0) }) }),
+            ]),
+          ]);
+          if (hasMore) {
+            row.appendChild(el('button', {
+              type: 'button',
+              className: 'entws-disclosure-btn',
+              'aria-expanded': expanded ? 'true' : 'false',
+              text: expanded ? tr('ws.entws.obs_collapse') : tr('ws.entws.obs_expand', { count: variants.length }),
+              onClick: () => {
+                if (expandedObsIds.has(key)) expandedObsIds.delete(key);
+                else expandedObsIds.add(key);
+                renderEntityWorkspace(d);
+              },
+            }));
+            if (expanded) {
+              const vWrap = el('div', { className: 'entws-variants' });
+              variants.forEach(v => {
+                vWrap.appendChild(el('div', { className: 'entws-variant-item', text: String(v.text || v) }));
+              });
+              row.appendChild(vWrap);
+            }
+          }
+          obsList.appendChild(row);
+        });
+        obsSec.appendChild(obsList);
+      }
+      frag.appendChild(obsSec);
+
+      // Consolidated Relations / Assertions
+      const consRels = Array.isArray(d.consolidated_relations)
+        ? d.consolidated_relations
+        : (Array.isArray(d.neighbors) ? d.neighbors.map(nb => ({
+            id: nb.id,
+            name: nb.name,
+            type: nb.type,
+            relation: nb.rel,
+            direction: nb.dir,
+            evidence_count: 1,
+            doc_count: 0,
+            inferred: Boolean(nb.inferred),
+            contradiction_group_id: nb.contradiction_group_id || null,
+            contradiction_kind: nb.contradiction_kind || null,
+            contradiction_category: nb.contradiction_category || null,
+            quotes: [],
+          })) : []);
+      const relSec = el('section', { className: 'entws-section' }, [
+        el('div', { className: 'entws-sec-head' }, [
+          el('h2', { className: 'entws-sec-title', text: tr('ws.entws.rel_title') }),
+          el('span', { className: 'entws-sec-sub', text: String(consRels.length) }),
+        ]),
+      ]);
+      if (!consRels.length) {
+        relSec.appendChild(el('p', { className: 'dock-empty', text: tr('ws.entws.rel_empty') }));
+      } else {
+        const relList = el('div', { className: 'entws-row-list' });
+        consRels.forEach((rel, i) => {
+          const key = String(d.id) + ':rel:' + i;
+          const expanded = expandedRelIds.has(key);
+          const dirArrow = rel.direction === 'out' ? '→' : '←';
+          const meta = el('div', { className: 'entws-row-meta' }, [
+            el('span', { className: 'entws-pill', text: tr('ws.entws.rel_badge', { count: rel.evidence_count || 1, docs: rel.doc_count || (rel.doc_ids ? rel.doc_ids.length : 0) }) }),
+            el('span', { className: 'entws-pill ' + (rel.inferred ? 'inferred' : 'ok'), text: tr(rel.inferred ? 'ws.entws.origin_inferred' : 'ws.entws.origin_direct') }),
+            rel.valid_from || rel.valid_to ? el('span', { className: 'entws-pill', text: (rel.valid_from || '…') + ' ~ ' + (rel.valid_to || '…') }) : null,
+            rel.contradiction_group_id ? el('span', { className: 'entws-pill ' + (rel.contradiction_category === 'schema_mismatch' ? 'warn' : 'danger'), text: rel.contradiction_kind || tr('ws.graph.contradiction_title') }) : null,
+          ]);
+          const row = el('div', { className: 'entws-flat-row' }, [
+            el('div', { className: 'entws-flat-row-top' }, [
+              el('div', { className: 'entws-obs-text' }, [
+                dirArrow + ' ',
+                el('span', { className: 'entws-witness-arrow', text: String(rel.relation || '') }),
+                ' ',
+                el('button', { type: 'button', className: 'entws-link-btn', text: String(rel.name || rel.id), onClick: () => selectEntityFromWorkspace(rel.id) }),
+                rel.type ? el('span', { className: 'entws-row-meta', text: ' (' + rel.type + ')' }) : null,
+              ]),
+            ]),
+            meta,
+          ]);
+          const quotes = Array.isArray(rel.quotes) ? rel.quotes.filter(q => q && q.quote) : [];
+          if (quotes.length) {
+            row.appendChild(el('button', {
+              type: 'button',
+              className: 'entws-disclosure-btn',
+              'aria-expanded': expanded ? 'true' : 'false',
+              text: expanded ? tr('ws.entws.rel_quotes_collapse') : tr('ws.entws.rel_quotes_expand', { count: quotes.length }),
+              onClick: () => {
+                if (expandedRelIds.has(key)) expandedRelIds.delete(key);
+                else expandedRelIds.add(key);
+                renderEntityWorkspace(d);
+              },
+            }));
+            if (expanded) {
+              const qWrap = el('div', { className: 'entws-variants' });
+              quotes.forEach(q => {
+                qWrap.appendChild(el('div', { className: 'entws-variant-quote', text: '"' + q.quote + '"' + (q.doc_title ? (' — ' + q.doc_title) : '') }));
+              });
+              row.appendChild(qWrap);
+            }
+          }
+          relList.appendChild(row);
+        });
+        relSec.appendChild(relList);
+      }
+      frag.appendChild(relSec);
+
+      // Source Documents
+      const docs = Array.isArray(d.documents) ? d.documents : [];
+      if (docs.length) {
+        const docSec = el('section', { className: 'entws-section' }, [
+          el('div', { className: 'entws-sec-head' }, [
+            el('h2', { className: 'entws-sec-title', text: tr('ws.node.source_docs', { count: docs.length }) }),
+          ]),
+        ]);
+        const dList = el('div', { className: 'entws-row-list' });
+        docs.slice(0, 20).forEach(dc => {
+          dList.appendChild(el('div', { className: 'entws-source-item' }, [
+            el('button', {
+              type: 'button',
+              className: 'entws-link-btn',
+              text: String(dc.title || dc.id),
+              onClick: () => {
+                if (typeof global.openReader === 'function') global.openReader(dc.id);
+                if (hooks.setCenterView) hooks.setCenterView('reader');
+              },
+            }),
+            dc.source_type ? el('span', { className: 'entws-pill', text: String(dc.source_type) }) : null,
+          ]));
+        });
+        docSec.appendChild(dList);
+        frag.appendChild(docSec);
+      }
+
+      host.replaceChildren(frag);
+    }
+
+    function renderWorkspaceAuditTab(host) {
+      const frag = global.document.createDocumentFragment();
+      const kbRef = String(currentKbApiRef() || '');
+      const data = currentContradictionsData();
+      const allGroups = (data && Array.isArray(data.groups)) ? data.groups : [];
+      const conflicts = allGroups.filter(g => g.category !== 'schema_mismatch');
+      const mismatches = allGroups.filter(g => g.category === 'schema_mismatch');
+      const conflictsCount = data ? Number(data.conflicts_count != null ? data.conflicts_count : conflicts.length) : 0;
+      const mismatchCount = data ? Number(data.schema_mismatches_count != null ? data.schema_mismatches_count : mismatches.length) : 0;
+      const mismatchRows = data ? Number(data.schema_mismatch_rows_count || 0) : 0;
+
+      frag.appendChild(el('div', { className: 'entws-audit-subtabs', role: 'tablist' }, [
+        el('button', {
+          type: 'button',
+          className: 'ws-btn ws-btn-sm',
+          role: 'tab',
+          'aria-selected': auditSubTab === 'conflict' ? 'true' : 'false',
+          text: tr('ws.entws.audit_conflicts') + ' (' + conflictsCount + ')',
+          onClick: () => { auditSubTab = 'conflict'; renderEntityWorkspace(lastEntityDetail); },
+        }),
+        el('button', {
+          type: 'button',
+          className: 'ws-btn ws-btn-sm',
+          role: 'tab',
+          'aria-selected': auditSubTab === 'schema_mismatch' ? 'true' : 'false',
+          text: tr('ws.entws.audit_mismatches') + ' (' + mismatchCount + (mismatchRows > 0 ? (' · ' + mismatchRows) : '') + ')',
+          onClick: () => { auditSubTab = 'schema_mismatch'; renderEntityWorkspace(lastEntityDetail); },
+        }),
+      ]));
+
+      if (contradictionsCache.loading && contradictionsCache.kbKey === kbRef && !data) {
+        frag.appendChild(el('p', { className: 'dock-empty', text: tr('ws.entws.audit_loading') }));
+        host.replaceChildren(frag);
+        return;
+      }
+      if (data && data.fallback) {
+        frag.appendChild(el('div', { className: 'entws-inline-notice', text: tr('ws.entws.audit_fallback_note') }));
+      }
+
+      const activeList = auditSubTab === 'schema_mismatch' ? mismatches : conflicts;
+      if (!activeList.length) {
+        frag.appendChild(el('p', { className: 'dock-empty', text: tr(auditSubTab === 'schema_mismatch' ? 'ws.entws.audit_mismatches_empty' : 'ws.entws.audit_conflicts_empty') }));
+        host.replaceChildren(frag);
+        return;
+      }
+
+      const list = el('div', { className: 'entws-row-list' });
+      activeList.forEach(grp => {
+        const isMismatch = grp.category === 'schema_mismatch';
+        const row = el('div', { className: 'entws-flat-row', dataset: { contradictionGroup: grp.group_id || '' } });
+        row.appendChild(el('div', { className: 'entws-flat-row-top' }, [
+          el('strong', { className: 'entws-obs-text', text: String(grp.title || tr('ws.graph.contradiction_title')) }),
+          el('div', { className: 'entws-hero-actions' }, [
+            el('span', { className: 'entws-pill ' + (isMismatch ? 'warn' : 'danger'), text: isMismatch ? tr('ws.entws.audit_mismatch_rows', { count: grp.proposition_count || 0 }) : String(grp.kind || '') }),
+            !isMismatch ? el('button', {
+              type: 'button',
+              className: 'ws-btn ws-btn-sm',
+              text: tr('ws.entws.audit_open_witness'),
+              onClick: () => openWitnessSubgraph(grp),
+            }) : null,
+          ]),
+        ]));
+        if (grp.reason) row.appendChild(el('div', { className: 'entws-row-meta', text: grp.reason }));
+        const chain = !isMismatch ? buildWitnessChainEl(grp) : null;
+        if (chain) row.appendChild(chain);
+        if (grp.resolution_hint) {
+          row.appendChild(el('div', { className: 'entws-resolution-hint', text: tr('ws.entws.audit_resolution_hint') + ': ' + grp.resolution_hint }));
+        }
+        const assertions = Array.isArray(grp.assertions) ? grp.assertions : [];
+        if (assertions.length) {
+          const pKey = String(grp.group_id || grp.title || '');
+          const expanded = expandedPatternIds.has(pKey);
+          row.appendChild(el('button', {
+            type: 'button',
+            className: 'entws-disclosure-btn',
+            'aria-expanded': expanded ? 'true' : 'false',
+            text: tr('ws.entws.audit_pattern_samples', { shown: Math.min(assertions.length, grp.proposition_count || assertions.length), total: grp.proposition_count || assertions.length }),
+            onClick: () => {
+              if (expandedPatternIds.has(pKey)) expandedPatternIds.delete(pKey);
+              else expandedPatternIds.add(pKey);
+              renderEntityWorkspace(lastEntityDetail);
+            },
+          }));
+          if (expanded) {
+            const vWrap = el('div', { className: 'entws-variants' });
+            assertions.slice(0, 25).forEach(a => {
+              vWrap.appendChild(el('div', { className: 'entws-variant-item', text: (a.from_label || a.from_id) + ' → ' + (a.predicate || '') + ' → ' + (a.to_label || a.to_id) + (a.quote ? (' — "' + a.quote + '"') : '') }));
+            });
+            row.appendChild(vWrap);
+          }
+        }
+        list.appendChild(row);
+      });
+      frag.appendChild(list);
+      host.replaceChildren(frag);
+    }
+
+    function renderWorkspacePathsTab(host) {
+      const st = ensureState();
+      const frag = global.document.createDocumentFragment();
+      const nodes = (model ? model.nodes.slice(0, Math.min(model.primaryCount, 200)) : []).slice().sort((a, b) => (b.degree || 0) - (a.degree || 0));
+      const makeSel = (id, selectedId, onChange) => {
+        const s = el('select', { id, onChange: e => onChange(e.target.value || null) });
+        s.appendChild(el('option', { value: '', text: tr('ws.entws.paths_select_placeholder') }));
+        nodes.forEach(n => {
+          const opt = el('option', { value: n.id, text: n.label + ' (' + (n.group || '') + ')' });
+          if (n.id === selectedId) opt.selected = true;
+          s.appendChild(opt);
+        });
+        return s;
+      };
+      frag.appendChild(el('div', { className: 'entws-picker-row' }, [
+        el('div', { className: 'entws-picker-field' }, [
+          el('label', { for: 'entws-anchor-a', text: tr('ws.entws.paths_anchor_a') }),
+          makeSel('entws-anchor-a', st.bridgeSourceId, val => { st.bridgeSourceId = val; renderEntityWorkspace(lastEntityDetail); }),
+        ]),
+        el('div', { className: 'entws-picker-field' }, [
+          el('label', { for: 'entws-anchor-b', text: tr('ws.entws.paths_anchor_b') }),
+          makeSel('entws-anchor-b', st.bridgeTargetId, val => { st.bridgeTargetId = val; renderEntityWorkspace(lastEntityDetail); }),
+        ]),
+        el('button', {
+          type: 'button',
+          className: 'ws-btn ws-btn-sm ws-btn-accent',
+          disabled: !st.bridgeSourceId || !st.bridgeTargetId,
+          text: tr('ws.entws.paths_open_dock'),
+          onClick: () => {
+            setLens('bridge', { sourceId: st.bridgeSourceId, targetId: st.bridgeTargetId });
+            setDockView('bridge');
+            if (typeof global.openEntityDock === 'function') global.openEntityDock({ dockView: 'bridge' });
+          },
+        }),
+      ]));
+      const bridgeInfo = sceneSpec && sceneSpec.panelData && sceneSpec.panelData.bridgeInfo;
+      const paths = (bridgeInfo && Array.isArray(bridgeInfo.paths)) ? bridgeInfo.paths : [];
+      if (!st.bridgeSourceId || !st.bridgeTargetId) {
+        frag.appendChild(el('p', { className: 'dock-empty', text: tr('ws.entws.paths_pick_hint') }));
+      } else if (!paths.length) {
+        frag.appendChild(el('p', { className: 'dock-empty', text: tr('ws.entws.paths_empty') }));
+      } else {
+        const list = el('div', { className: 'entws-row-list' });
+        paths.forEach((p, idx) => {
+          const names = (p.nodeIds || []).map(id => { const nd = model && model.byId.get(id); return nd ? nd.label : id; });
+          list.appendChild(el('div', { className: 'entws-flat-row' }, [
+            el('div', { className: 'entws-flat-row-top' }, [
+              el('span', { className: 'entws-obs-text', text: (idx + 1) + '. ' + names.join(' → ') }),
+              canWrite() && !isThemeWorkspace() ? el('button', {
+                type: 'button',
+                className: 'ws-btn ws-btn-sm',
+                text: tr('ws.trail.promote'),
+                onClick: () => { setTrailSequence(p.nodeIds || []); setDockView('queue'); if (typeof global.openEntityDock === 'function') global.openEntityDock({ dockView: 'queue' }); },
+              }) : null,
+            ]),
+          ]));
+        });
+        frag.appendChild(list);
+      }
+      host.replaceChildren(frag);
+    }
+
+    function renderWorkspaceCandidatesTab(host) {
+      const frag = global.document.createDocumentFragment();
+      frag.appendChild(el('div', { className: 'entws-sec-head' }, [
+        el('h2', { className: 'entws-sec-title', text: tr('ws.entws.candidates_title') }),
+      ]));
+      frag.appendChild(el('p', { className: 'entws-meta-strip', text: tr('ws.entws.candidates_hint') }));
+      const disc = intel && intel.discovery;
+      const items = (disc && Array.isArray(disc.candidates)) ? disc.candidates.slice(0, 20) : [];
+      if (!items.length) {
+        frag.appendChild(el('p', { className: 'dock-empty', text: tr('ws.entws.candidates_empty') }));
+      } else {
+        const list = el('div', { className: 'entws-row-list' });
+        items.forEach(c => {
+          const a = model && model.byId.get(c.aId || c.from);
+          const b = model && model.byId.get(c.bId || c.to);
+          list.appendChild(el('div', { className: 'entws-flat-row' }, [
+            el('div', { className: 'entws-flat-row-top' }, [
+              el('div', { className: 'entws-obs-text' }, [
+                el('button', { type: 'button', className: 'entws-link-btn', text: a ? a.label : String(c.aId || c.from || ''), onClick: () => selectEntityFromWorkspace(c.aId || c.from) }),
+                ' ↔ ',
+                el('button', { type: 'button', className: 'entws-link-btn', text: b ? b.label : String(c.bId || c.to || ''), onClick: () => selectEntityFromWorkspace(c.bId || c.to) }),
+              ]),
+              el('span', { className: 'entws-pill', text: tr('ws.trail.shared_docs', { count: c.sharedDocs || 0 }) }),
+            ]),
+          ]));
+        });
+        frag.appendChild(list);
+      }
+      host.replaceChildren(frag);
+    }
+
     function destroy() {
       cancelIntelRetry();
       clearTimeout(hoverPopTimer);
@@ -2816,9 +3919,21 @@
       projectAndCommit,
       setLens,
       setMapViewMode,
+      setShowUnitContours,
+      getShowUnitContours: () => Boolean(ensureState().showUnitContours),
+      toggleDockFocus,
+      focusEntity,
+      openWitnessSubgraph,
+      renderEntityWorkspace,
+      setWorkspaceTab,
+      getWorkspaceTab: () => workspaceTab,
+      setDockView,
+      getDockView: () => dockView,
+      syncApiProviderState,
       expandUnitLocal,
       collapseAllUnits,
       setStrengthTier,
+      setStrengthFilter: setStrengthTier,
       setMinDeg,
       setActiveDoc,
       setSearchMatches,

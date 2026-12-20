@@ -225,13 +225,15 @@ def test_tbox_14_relation_axioms_hierarchy_and_acyclic_family() -> None:
         assert RELATIONS[sym_rel].materialize_symmetry is True
         assert RELATIONS[sym_rel].inverse_of == sym_rel
 
-    assert relation_ancestors("implements") == ("implements", "uses", "related_to")
+    assert relation_ancestors("implements") == ("implements", "related_to")
     assert relation_ancestors("improves") == ("improves", "derived_from", "related_to")
-    assert relation_descendants("uses") == frozenset({"uses", "implements"})
+    assert relation_descendants("uses") == frozenset({"uses"})
+    assert relation_descendants("implements") == frozenset({"implements"})
     assert relation_descendants("derived_from") == frozenset({"derived_from", "improves"})
 
-    assert acyclic_family("implements") == frozenset({"implements", "uses"})
-    assert acyclic_family("uses") == frozenset({"uses", "implements"})
+    assert RELATIONS["uses"].acyclic is False
+    assert acyclic_family("uses") == frozenset()
+    assert acyclic_family("implements") == frozenset({"implements"})
     assert acyclic_family("improves") == frozenset({"improves", "derived_from"})
     assert acyclic_family("derived_from") == frozenset({"derived_from", "improves"})
     assert acyclic_family("part_of") == frozenset({"part_of"})
@@ -335,8 +337,16 @@ def test_tbox_v2_keeps_each_relation_that_tbox_v1_accepted() -> None:
     for name, (v1_domain, v1_range) in v1_domain_range.items():
         rdef = RELATIONS[name]
         assert rdef.domain_types is not None and rdef.range_types is not None
-        assert v1_domain <= rdef.domain_types, name
-        assert v1_range <= rdef.range_types, name
+        assert all(any(tbox.is_subclass_of(cls_name, allowed) for allowed in rdef.domain_types) for cls_name in v1_domain), name
+        assert all(any(tbox.is_subclass_of(cls_name, allowed) for allowed in rdef.range_types) for cls_name in v1_range), name
+
+    # Calibrated domain/range rules accept common real-world links while keeping part_of strict for Person.
+    assert validate_relation("uses", "Tool", "Org").ok is True
+    assert validate_relation("integrates_with", "Concept", "Org").ok is True
+    assert validate_relation("implements", "Org", "Tool").ok is True
+    assert validate_relation("authored_by", "Concept", "Person").ok is True
+    assert validate_relation("competes_with", "Concept", "Tool").ok is True
+    assert validate_relation("part_of", "Person", "Org").ok is False
 
     # A thing that tbox-v1 stored as `Tool` or `Concept` keeps its relations as a `PhysicalObject`, and a place keeps `part_of`.
     assert validate_relation("authored_by", "PhysicalObject", "Org").ok is True

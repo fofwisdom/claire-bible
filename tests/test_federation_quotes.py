@@ -145,6 +145,28 @@ def test_version_5_file_gets_the_quote_schema_and_keeps_its_rows(tmp_path: Path,
         m.setattr(client_db, "CLIENT_SCHEMA_VERSION", 5)
         m.setattr(client_db, "_migrate_v6", lambda conn: None)
         conn = client_db.connect_client_db(path)
+        conn.execute("DROP TABLE federation_notes")
+        conn.execute(
+            """
+            CREATE TABLE federation_notes (
+                public_id INTEGER PRIMARY KEY,
+                account_id INTEGER NOT NULL,
+                in_reply_to_iri TEXT,
+                audience_iri TEXT,
+                content_text TEXT NOT NULL,
+                content_html TEXT NOT NULL,
+                mentions_json TEXT NOT NULL DEFAULT '[]',
+                summary TEXT,
+                sensitive INTEGER NOT NULL DEFAULT 0,
+                language TEXT,
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                edited_at REAL,
+                published_at REAL NOT NULL,
+                updated_at REAL NOT NULL,
+                deleted_at REAL
+            )
+            """
+        )
         conn.execute("INSERT INTO federation_notes (public_id, account_id, content_text, content_html, published_at, updated_at) VALUES (901, 1, 't', '<p>t</p>', 1, 1)")
         # Data that this code does not know stays (a table of a later tool).
         conn.execute("CREATE TABLE unexpected_table (x INTEGER)")

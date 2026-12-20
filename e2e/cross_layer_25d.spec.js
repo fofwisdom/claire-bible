@@ -260,7 +260,7 @@ test.describe.serial('Phase 3 CL6: Cross-Layer Bridges & 2.5D Elevation Graph UX
     expect(remotePoint).not.toBeNull();
     await page.mouse.click(remotePoint.x, remotePoint.y);
 
-    const crossCard = page.locator('#panel .cross-layer-card');
+    const crossCard = page.locator('#dock-card-slot .cross-layer-card');
     await expect(crossCard).toBeVisible();
     await expect(crossCard).toContainText('Chronicle 1999');
     await expect(crossCard).toContainText(`#${ficKbNum}`);
@@ -275,6 +275,10 @@ test.describe.serial('Phase 3 CL6: Cross-Layer Bridges & 2.5D Elevation Graph UX
       diveBtn.click(),
     ]);
     // The shared KB page is the common workspace home (72b8fba6): the name of the KB is in #home-theme-label, and the contributed document is a row of the recent contributions.
+    // Verify the target KB is loaded (KB navigation may preserve the active 엔티티 tab), then check its Home view.
+    if ((await page.locator('body').getAttribute('data-center-view')) !== 'home') {
+      await page.locator('#centertab-home').click();
+    }
     await expect(page.locator('#home-theme-label')).toHaveText('Chronicle 1999 Wiki');
     await expect(page.locator('#home-recent-list .home-row', { hasText: 'Chronicle 1999 Lore Compendium' })).toBeVisible();
     await expectNoRawKeys(page);

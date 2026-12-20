@@ -1,6 +1,7 @@
 # One Extraction Policy for the API Path and the Agent Client Path
 
-- **Status**: Decided, in implementation. The owner locked `PO1` to `PO7` on 2026-12-11 (Section 11.1). Work units `PP1` to `PP7` (Section 12) run under the subagent execution, audit, and verification protocol (Section 13). Section 14 records the progress of each unit.
+- **Status**: Implemented (`PO1`–`PO7` locked 2026-12-11; work units `PP1`–`PP7` complete in Section 14; verified against `HEAD e4aa3d10`, `SCHEMA_VERSION = 95`): `src/claire/ingest/client_extraction.py` (`agent-extract-v4`, `ENVELOPE_FIELDS`), `src/claire/ingest/extraction_store.py` (`ALLOWED_PATH_DIFFERENCES`, `plan_extraction`, `apply_extraction`), `src/claire/extract/untrusted.py`, `claire.db` `v82`–`v83`, `tests/test_extraction_path_parity.py`, and `tests/e2e_agent_extraction/test_e2e_pt4_judgement_requests.py`.
+- **Implementation**: [`EXTRACTION.md`](../implementation/EXTRACTION.md) (§9), [`API_AND_MCP_GUIDE.md`](../implementation/API_AND_MCP_GUIDE.md) (§2.8, §3.2), [`API_HTTP_CONTRACT.md`](../implementation/API_HTTP_CONTRACT.md), [`GRAPH_BUNDLE_REVIEW.md`](../implementation/GRAPH_BUNDLE_REVIEW.md), [`SCHEMA_VERSIONING.md`](../implementation/SCHEMA_VERSIONING.md) (`v82`–`v83`), [`AGENTS.md`](../../AGENTS.md).
 - **Date**: 2026-12-11 (revised 2026-12-11 after design review: `D8` reclassified as deterministic/non-LLM, `D4`/`D5`/`D10`/Section 5 factual fixes, `PX3` embedding cache key and security/fallback contract, `PO2` predicate narrowing, `PO7` Layer 4 gate choice, and Section 13 subagent execution/audit/verification protocol)
 - **Owner request** (2026-12-11, in order):
   1. "에이전트 클라이언트 통해 적재할 때 산출 차이가 발생하는 것처럼 보입니다. 팩트 엔지니어링 진행하세요."

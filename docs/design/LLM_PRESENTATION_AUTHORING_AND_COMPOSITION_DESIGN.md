@@ -1,6 +1,6 @@
 # Presentations: Authoring, Compilation, Viewer, and Per-Theme Switch
 
-- **Status**: Implemented. Design principles only. Current behavior: [`PRESENTATION.md`](../implementation/PRESENTATION.md) (§4 composition, §5 compilation, §6 viewer, §8 per-theme switch).
+- **Status**: Sealed for redesign (2026-12-15; verified against `HEAD e4aa3d10`, `SCHEMA_VERSION = 95`). Slide presentations are temporarily sealed across the runtime surface (`src/claire/api/server.py` returns `410 Gone` and `400 presentation_sealed`, `src/claire/api/usercontent.py` returns `404 Not Found` / `None`, `src/claire/cli.py` exits `4`, `src/claire/store/queries.py` reports `has_presentation = False`, and UI controls are hidden in `src/bible/static/js/app.js` and `manage_panels.js`). Schema (`document_presentations`, `knowledge_bases.presentation_enabled`), `src/bible/slides/`, and `src/claire/extract/presentation_service.py` remain on disk as redesign reference. Current behavior and seal details: [`PRESENTATION.md`](../implementation/PRESENTATION.md) (Status: `Sealed for redesign`), [`IMPLEMENTATION_STATUS.md`](../implementation/IMPLEMENTATION_STATUS.md) (§2).
 - **Date**: 2026-10-01 (authoring design and viewer design), 2026-10-12 (per-theme switch) · condensed 2026-11-16. This document also keeps the principles of the retired `ASCIIDOCTOR_REVEALJS_PRESENTATION_UIUX_DESIGN.md` and `DATABASE_PRESENTATION_TOGGLE_DESIGN.md`.
 - **Related**: [`ASCIIDOC_ENHANCEMENT_DESIGN.md`](ASCIIDOC_ENHANCEMENT_DESIGN.md) (the AsciiDoc body)
 

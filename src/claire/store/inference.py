@@ -22,9 +22,12 @@ from ..ontology.inference import (
     TBoxValidationError,
     compute_transitive_decay,
     deterministic_contradiction_group_id,
+    deterministic_schema_mismatch_group_id,
+    extract_minimal_witness_cycles,
     is_symmetry_satisfied_in_rows,
     safe_props_dict,
     safe_sources_list,
+    schema_mismatch_guidance,
     summary_worldview,
     tarjan_sccs,
     transitive_worldview,
@@ -452,8 +455,31 @@ def unwitnessed_transitive_proposition_ids(props: Sequence[Mapping[str, Any]]) -
     return invalid_ids
 
 
+def _entity_node_map(conn: sqlite3.Connection, kb_id: int) -> dict[str, tuple[str, str]]:
+    """Return {entity_id: (name, type)} for kb_id."""
+    if not _table_exists(conn, "entities"):
+        return {}
+    cols = _column_names(conn, "entities")
+    has_name = "name" in cols
+    sel = "id, type, name" if has_name else "id, type"
+    rows = conn.execute(f"SELECT {sel} FROM entities WHERE kb_id = ?", (int(kb_id),)).fetchall()
+    return {str(r[0]): (str(r[2]) if has_name and r[2] is not None else str(r[0]), str(r[1])) for r in rows}
+
+
+def _witness_nodes_payload(node_ids: Sequence[str], ent_meta: Mapping[str, tuple[str, str]]) -> list[dict[str, str]]:
+    out: list[dict[str, str]] = []
+    for nid in node_ids:
+        name, etype = ent_meta.get(nid, (nid, ""))
+        out.append({"id": nid, "name": name, "type": etype})
+    return out
+
+
+def _domain_range_violation_code(reason: str) -> str:
+    return "range_violation" if "target type" in reason else "domain_violation"
+
+
 def detect_and_tag_contradictions(conn: sqlite3.Connection, *, kb_id: int, extra_props: Sequence[dict[str, Any]] | None = None, dry_run: bool = False, commit: bool = False) -> tuple[list[ContradictionRecord], int, int]:
-    """Detect all four RULE_CONTRADICTION classes in kb_id using Union-Find, tag propositions, and clear resolved stale tags.
+    """Detect logical conflicts and aggregated schema mismatches in kb_id, persist Schema v96 contradiction tables, and keep propositions.contradiction_group_id populated for backward compatibility.
 
     Two propositions can contradict only when they have the same effective worldview (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 8, rule U9): a ``fictional`` statement does not contradict a ``real`` statement. In a shared knowledge base a proposition that is not judged has the knowledge type. In a personal knowledge base it is compared only with propositions that are not judged.
     """
@@ -464,44 +490,15 @@ def detect_and_tag_contradictions(conn: sqlite3.Connection, *, kb_id: int, extra
     props = _load_active_relation_propositions(conn, kb_id, extra_props=extra_props)
     for p in props:
         p["_eff_wv"] = worldview_mod.effective_unit_worldview(kb_type, p.get("worldview"))
-    ent_types = {str(r[0]): str(r[1]) for r in conn.execute("SELECT id, type FROM entities WHERE kb_id = ?", (int(kb_id),)).fetchall()}
+    ent_meta = _entity_node_map(conn, int(kb_id))
+    ent_types = {eid: meta[1] for eid, meta in ent_meta.items()}
 
-    uf_parent: dict[str, str] = {}
-    comp_kinds: dict[str, set[str]] = {}
-    comp_reasons: dict[str, list[str]] = {}
+    records_by_id: dict[str, ContradictionRecord] = {}
+    seen_reciprocal_pairs: set[frozenset[str]] = set()
 
-    def _ensure(pid: str) -> str:
-        if pid not in uf_parent:
-            uf_parent[pid] = pid
-            comp_kinds[pid] = set()
-            comp_reasons[pid] = []
-        return uf_parent[pid]
-
-    def _find(pid: str) -> str:
-        _ensure(pid)
-        root = pid
-        while uf_parent[root] != root:
-            root = uf_parent[root]
-        cur = pid
-        while cur != root:
-            nxt = uf_parent[cur]
-            uf_parent[cur] = root
-            cur = nxt
-        return root
-
-    def _flag_pair(pid_a: str, pid_b: str | None, kind: str, reason: str) -> None:
-        ra = _find(pid_a)
-        if pid_b is not None:
-            rb = _find(pid_b)
-            if ra != rb:
-                if ra > rb:
-                    ra, rb = rb, ra
-                uf_parent[rb] = ra
-                comp_kinds[ra].update(comp_kinds.pop(rb, set()))
-                comp_reasons[ra].extend(comp_reasons.pop(rb, ()))
-        comp_kinds[ra].add(kind)
-        if reason not in comp_reasons[ra]:
-            comp_reasons[ra].append(reason)
+    def _add_record(rec: ContradictionRecord) -> None:
+        if rec.group_id not in records_by_id:
+            records_by_id[rec.group_id] = rec
 
     by_triple: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
     by_pair: dict[tuple[str, str], list[dict[str, Any]]] = {}
@@ -515,22 +512,65 @@ def detect_and_tag_contradictions(conn: sqlite3.Connection, *, kb_id: int, extra
         by_pair.setdefault((p["subject_entity_id"], p["object_entity_id"]), []).append(p)
         by_subj_pred.setdefault((p["subject_entity_id"], canon_pred), []).append(p)
 
+    # Exclude RULE_TRANSITIVE_* shortcuts from cycle/reciprocal checks because any cycle using a derived shortcut already exists in the base edges.
+    def _is_transitive_inferred(p: dict[str, Any]) -> bool:
+        return p["origin"] == "rule_inferred" and str(p.get("rule_id") or "").startswith("RULE_TRANSITIVE_")
+
     # 1a. Asymmetric reciprocal conflict & self-loop on acyclic relation.
     for p in props:
+        if _is_transitive_inferred(p):
+            continue
         rdef = p["_rdef"]
         if rdef is None or not rdef.acyclic:
             continue
-        if p["subject_entity_id"] == p["object_entity_id"]:
-            _flag_pair(p["id"], None, "acyclic_cycle", f"Self-loop on acyclic relation {rdef.name}")
+        subj, obj = p["subject_entity_id"], p["object_entity_id"]
+        if subj == obj:
+            pids = (p["id"],)
+            gid = deterministic_contradiction_group_id(("self", *pids))
+            s_name = ent_meta.get(subj, (subj, ""))[0]
+            _add_record(
+                ContradictionRecord(
+                    group_id=gid,
+                    category="conflict",
+                    kind="acyclic_cycle",
+                    severity="high",
+                    title=f"{rdef.name} self-loop",
+                    reason=f"Self-loop on acyclic relation {rdef.name}: {s_name} -> {s_name}",
+                    resolution_hint=f"Remove this {rdef.name} self-loop relation.",
+                    witness={"nodes": _witness_nodes_payload([subj, obj], ent_meta), "edges": list(pids), "pattern": None},
+                    proposition_ids=pids,
+                    members=((p["id"], "self_loop", 0),),
+                )
+            )
             continue
         if rdef.symmetric:
             continue
-        rev_list = by_triple.get((p["object_entity_id"], rdef.name, p["subject_entity_id"]), ())
+        rev_list = by_triple.get((obj, rdef.name, subj), ())
         for q in rev_list:
+            if _is_transitive_inferred(q):
+                continue
             if p["id"] < q["id"] and p["_eff_wv"] == q["_eff_wv"] and intervals_overlap(p["valid_from"], p["valid_to"], q["valid_from"], q["valid_to"]):
-                _flag_pair(p["id"], q["id"], "asymmetric_reciprocal", f"Asymmetric reciprocal {rdef.name} between {p['subject_entity_id']} and {p['object_entity_id']}")
+                pair_pids = tuple(sorted((p["id"], q["id"])))
+                seen_reciprocal_pairs.add(frozenset(pair_pids))
+                gid = deterministic_contradiction_group_id(pair_pids)
+                s_name = ent_meta.get(subj, (subj, ""))[0]
+                o_name = ent_meta.get(obj, (obj, ""))[0]
+                _add_record(
+                    ContradictionRecord(
+                        group_id=gid,
+                        category="conflict",
+                        kind="asymmetric_reciprocal",
+                        severity="high",
+                        title=f"{rdef.name} reciprocal conflict",
+                        reason=f"Asymmetric relation {rdef.name} is asserted in both directions between {s_name} and {o_name}.",
+                        resolution_hint=f"Keep the correct direction of {rdef.name} or narrow temporal validity intervals so they do not overlap.",
+                        witness={"nodes": _witness_nodes_payload([subj, obj, subj], ent_meta), "edges": [p["id"], q["id"]], "pattern": None},
+                        proposition_ids=pair_pids,
+                        members=((p["id"], "forward", 0), (q["id"], "reverse", 1)),
+                    )
+                )
 
-    # 1b. Multi-hop cycles within acyclic_family(R) via Tarjan SCC.
+    # 1b. Minimal witness cycles within acyclic_family(R) via Tarjan SCC + BFS shortest return path.
     seen_families: set[frozenset[str]] = set()
     for rdef in reg.relations.values():
         if not rdef.acyclic:
@@ -539,9 +579,11 @@ def detect_and_tag_contradictions(conn: sqlite3.Connection, *, kb_id: int, extra
         if not family or family in seen_families:
             continue
         seen_families.add(family)
-        # A cycle is a contradiction only among propositions of one effective worldview.
+        fam_label = rdef.name if len(family) == 1 else ", ".join(sorted(family))
         fam_by_wv: dict[str | None, list[dict[str, Any]]] = {}
         for p in props:
+            if _is_transitive_inferred(p):
+                continue
             if p["_canon_pred"] in family and p["subject_entity_id"] != p["object_entity_id"]:
                 fam_by_wv.setdefault(p["_eff_wv"], []).append(p)
         for fam_props in fam_by_wv.values():
@@ -565,43 +607,82 @@ def detect_and_tag_contradictions(conn: sqlite3.Connection, *, kb_id: int, extra
                     vu_props = edges_by_st.get((v, u), ())
                     for p1 in uv_props:
                         for p2 in vu_props:
-                            if intervals_overlap(p1["valid_from"], p1["valid_to"], p2["valid_from"], p2["valid_to"]):
-                                _flag_pair(p1["id"], p2["id"], "acyclic_cycle", f"Cycle across acyclic family {sorted(family)}")
+                            if not intervals_overlap(p1["valid_from"], p1["valid_to"], p2["valid_from"], p2["valid_to"]):
+                                continue
+                            pair_pids = tuple(sorted((p1["id"], p2["id"])))
+                            if frozenset(pair_pids) in seen_reciprocal_pairs:
+                                continue
+                            gid = deterministic_contradiction_group_id(pair_pids)
+                            u_name = ent_meta.get(u, (u, ""))[0]
+                            v_name = ent_meta.get(v, (v, ""))[0]
+                            _add_record(
+                                ContradictionRecord(
+                                    group_id=gid,
+                                    category="conflict",
+                                    kind="acyclic_cycle",
+                                    severity="high",
+                                    title=f"{fam_label} cycle (2 entities)",
+                                    reason=f"Cycle in acyclic relation family [{fam_label}]: {u_name} -> {v_name} -> {u_name}.",
+                                    resolution_hint="Remove or reverse one edge in the cycle, or narrow temporal validity intervals so they do not overlap.",
+                                    witness={"nodes": _witness_nodes_payload([u, v, u], ent_meta), "edges": [p1["id"], p2["id"]], "pattern": None},
+                                    proposition_ids=pair_pids,
+                                    members=((p1["id"], "cycle_edge", 0), (p2["id"], "cycle_edge", 1)),
+                                )
+                            )
                 else:
                     cycle_props = [p for p in fam_props if p["subject_entity_id"] in scc_set and p["object_entity_id"] in scc_set and not (p["valid_from"] is not None and p["valid_to"] is not None and p["valid_from"] == p["valid_to"])]
-                    if len(cycle_props) >= 2:
-                        endpoints = sorted({t for p in cycle_props for t in (p["valid_from"], p["valid_to"]) if t is not None})
-                        slices: list[list[dict[str, Any]]] = []
-                        if not endpoints:
-                            slices.append(cycle_props)
-                        else:
-                            slices.append([p for p in cycle_props if p["valid_from"] is None])
-                            for idx_t in range(len(endpoints) - 1):
-                                t_start, t_end = endpoints[idx_t], endpoints[idx_t + 1]
-                                slices.append([p for p in cycle_props if (p["valid_from"] is None or p["valid_from"] <= t_start) and (p["valid_to"] is None or t_end <= p["valid_to"])])
-                            t_last = endpoints[-1]
-                            slices.append([p for p in cycle_props if (p["valid_from"] is None or p["valid_from"] <= t_last) and p["valid_to"] is None])
-                        scc_nodes = sorted(scc_set)
-                        for active_slice in slices:
-                            if len(active_slice) < 2:
+                    if len(cycle_props) < 2:
+                        continue
+                    endpoints = sorted({t for p in cycle_props for t in (p["valid_from"], p["valid_to"]) if t is not None})
+                    slices: list[list[dict[str, Any]]] = []
+                    if not endpoints:
+                        slices.append(cycle_props)
+                    else:
+                        slices.append([p for p in cycle_props if p["valid_from"] is None])
+                        for idx_t in range(len(endpoints) - 1):
+                            t_start, t_end = endpoints[idx_t], endpoints[idx_t + 1]
+                            slices.append([p for p in cycle_props if (p["valid_from"] is None or p["valid_from"] <= t_start) and (p["valid_to"] is None or t_end <= p["valid_to"])])
+                        t_last = endpoints[-1]
+                        slices.append([p for p in cycle_props if (p["valid_from"] is None or p["valid_from"] <= t_last) and p["valid_to"] is None])
+                    scc_nodes = sorted(scc_set)
+                    for active_slice in slices:
+                        if len(active_slice) < 2:
+                            continue
+                        slice_adj: dict[str, list[str]] = {}
+                        slice_pair_prop: dict[tuple[str, str], dict[str, Any]] = {}
+                        for p in sorted(active_slice, key=lambda x: (x["subject_entity_id"], x["object_entity_id"], x["id"])):
+                            pair = (p["subject_entity_id"], p["object_entity_id"])
+                            if pair not in slice_pair_prop:
+                                slice_pair_prop[pair] = p
+                                slice_adj.setdefault(pair[0], []).append(pair[1])
+                        for sub_scc in tarjan_sccs(scc_nodes, slice_adj):
+                            if len(sub_scc) < 2:
                                 continue
-                            slice_adj: dict[str, list[str]] = {}
-                            slice_pairs: set[tuple[str, str]] = set()
-                            for p in active_slice:
-                                pair = (p["subject_entity_id"], p["object_entity_id"])
-                                if pair not in slice_pairs:
-                                    slice_pairs.add(pair)
-                                    slice_adj.setdefault(pair[0], []).append(pair[1])
-                            for sub_scc in tarjan_sccs(scc_nodes, slice_adj):
-                                if len(sub_scc) < 2:
+                            sub_set = set(sub_scc)
+                            sub_edges_by_pair = {pair: prop["id"] for pair, prop in slice_pair_prop.items() if pair[0] in sub_set and pair[1] in sub_set}
+                            witness_cycles = extract_minimal_witness_cycles(sub_edges_by_pair, max_cycle_edges=8, max_cycles=12)
+                            for cycle_nodes, cycle_edge_ids in witness_cycles:
+                                if len(cycle_edge_ids) == 2 and frozenset(cycle_edge_ids) in seen_reciprocal_pairs:
                                     continue
-                                sub_set = set(sub_scc)
-                                sub_props = [p for p in active_slice if p["subject_entity_id"] in sub_set and p["object_entity_id"] in sub_set]
-                                if len(sub_props) >= 2:
-                                    reason_txt = f"Cycle across acyclic family {sorted(family)}" if len(sub_scc) == 2 else f"Multi-hop cycle across acyclic family {sorted(family)}"
-                                    anchor = sub_props[0]["id"]
-                                    for other in sub_props[1:]:
-                                        _flag_pair(anchor, other["id"], "acyclic_cycle", reason_txt)
+                                sorted_pids = tuple(sorted(set(cycle_edge_ids)))
+                                gid = deterministic_contradiction_group_id(sorted_pids)
+                                n_ents = len(cycle_nodes) - 1 if len(cycle_nodes) > 1 and cycle_nodes[0] == cycle_nodes[-1] else len(cycle_nodes)
+                                path_label = " -> ".join(ent_meta.get(nid, (nid, ""))[0] for nid in cycle_nodes)
+                                members = tuple((eid, "cycle_edge", step_idx) for step_idx, eid in enumerate(cycle_edge_ids))
+                                _add_record(
+                                    ContradictionRecord(
+                                        group_id=gid,
+                                        category="conflict",
+                                        kind="acyclic_cycle",
+                                        severity="high",
+                                        title=f"{fam_label} cycle ({n_ents} entities)",
+                                        reason=f"Minimal cycle in acyclic relation family [{fam_label}]: {path_label}",
+                                        resolution_hint="Remove or reverse one edge in this cycle, or narrow temporal validity intervals so they do not overlap.",
+                                        witness={"nodes": _witness_nodes_payload(cycle_nodes, ent_meta), "edges": list(cycle_edge_ids), "pattern": None},
+                                        proposition_ids=sorted_pids,
+                                        members=members,
+                                    )
+                                )
 
     # 2. Disjoint relation conflict on same ordered pair (u, v).
     for (u, v), plist in by_pair.items():
@@ -619,9 +700,27 @@ def detect_and_tag_contradictions(conn: sqlite3.Connection, *, kb_id: int, extra
                     continue
                 if p1["_eff_wv"] == p2["_eff_wv"] and (r2.name in r1.disjoint_with or r1.name in r2.disjoint_with):
                     if intervals_overlap(p1["valid_from"], p1["valid_to"], p2["valid_from"], p2["valid_to"]):
-                        _flag_pair(p1["id"], p2["id"], "disjoint_relation", f"Disjoint relations {r1.name} and {r2.name} on ({u}, {v})")
+                        pair_pids = tuple(sorted((p1["id"], p2["id"])))
+                        gid = deterministic_contradiction_group_id(pair_pids)
+                        u_name = ent_meta.get(u, (u, ""))[0]
+                        v_name = ent_meta.get(v, (v, ""))[0]
+                        _add_record(
+                            ContradictionRecord(
+                                group_id=gid,
+                                category="conflict",
+                                kind="disjoint_relation",
+                                severity="high",
+                                title=f"{r1.name} vs {r2.name} conflict",
+                                reason=f"Disjoint relations {r1.name} and {r2.name} are both asserted from {u_name} to {v_name}.",
+                                resolution_hint=f"Keep whichever relation ({r1.name} or {r2.name}) is accurate, or separate their temporal validity intervals.",
+                                witness={"nodes": _witness_nodes_payload([u, v], ent_meta), "edges": [p1["id"], p2["id"]], "pattern": None},
+                                proposition_ids=pair_pids,
+                                members=((p1["id"], "disjoint_a", 0), (p2["id"], "disjoint_b", 1)),
+                            )
+                        )
 
-    # 3. Disjoint class domain/range conflict.
+    # 3. Disjoint class domain/range schema mismatch aggregated by (predicate, source_type, target_type, reason_code).
+    schema_buckets: dict[tuple[str, str, str, str], list[str]] = {}
     for p in props:
         if p["provisional"]:
             continue
@@ -633,7 +732,37 @@ def detect_and_tag_contradictions(conn: sqlite3.Connection, *, kb_id: int, extra
         if src_type and tgt_type:
             vr = validate_relation(rdef.name, src_type, tgt_type)
             if not vr.ok:
-                _flag_pair(p["id"], None, "disjoint_domain_range", vr.reason)
+                reason_code = _domain_range_violation_code(vr.reason)
+                schema_buckets.setdefault((rdef.name, src_type, tgt_type, reason_code), []).append(p["id"])
+
+    for (pred, src_type, tgt_type, reason_code), pids_list in sorted(schema_buckets.items()):
+        sorted_pids = tuple(sorted(dict.fromkeys(pids_list)))
+        gid = deterministic_schema_mismatch_group_id(pred, src_type, tgt_type, reason_code)
+        suggested_rel, hint = schema_mismatch_guidance(pred, src_type, tgt_type, reason_code)
+        _add_record(
+            ContradictionRecord(
+                group_id=gid,
+                category="schema_mismatch",
+                kind="disjoint_domain_range",
+                severity="warning",
+                title=f"{pred} ({src_type} -> {tgt_type})",
+                reason=f"{len(sorted_pids)} assertion(s) use {pred} with {src_type} -> {tgt_type}, which violates the TBox {reason_code.replace('_', ' ')}.",
+                resolution_hint=hint,
+                witness={
+                    "nodes": [],
+                    "edges": [],
+                    "pattern": {
+                        "predicate": pred,
+                        "source_type": src_type,
+                        "target_type": tgt_type,
+                        "reason_code": reason_code,
+                        "suggested_relation": suggested_rel,
+                    },
+                },
+                proposition_ids=sorted_pids,
+                members=tuple((pid, "mismatch", idx) for idx, pid in enumerate(sorted_pids)),
+            )
+        )
 
     # 4. Exclusive temporal overlap conflict.
     for (subj, canon_pred), plist in by_subj_pred.items():
@@ -647,40 +776,70 @@ def detect_and_tag_contradictions(conn: sqlite3.Connection, *, kb_id: int, extra
             for j in range(i + 1, len(plist)):
                 p2 = plist[j]
                 if p1["object_entity_id"] != p2["object_entity_id"] and p1["_eff_wv"] == p2["_eff_wv"] and intervals_overlap(p1["valid_from"], p1["valid_to"], p2["valid_from"], p2["valid_to"]):
-                    _flag_pair(p1["id"], p2["id"], "exclusive_temporal", f"Overlapping exclusive_temporal {canon_pred} on {subj}")
+                    pair_pids = tuple(sorted((p1["id"], p2["id"])))
+                    gid = deterministic_contradiction_group_id(pair_pids)
+                    s_name = ent_meta.get(subj, (subj, ""))[0]
+                    o1_name = ent_meta.get(p1["object_entity_id"], (p1["object_entity_id"], ""))[0]
+                    o2_name = ent_meta.get(p2["object_entity_id"], (p2["object_entity_id"], ""))[0]
+                    _add_record(
+                        ContradictionRecord(
+                            group_id=gid,
+                            category="conflict",
+                            kind="exclusive_temporal",
+                            severity="high",
+                            title=f"{canon_pred} temporal overlap",
+                            reason=f"Overlapping validity intervals for exclusive relation {canon_pred} on {s_name} ({o1_name} vs {o2_name}).",
+                            resolution_hint="Narrow the valid_from / valid_to intervals so they do not overlap, or supersede the outdated assertion.",
+                            witness={"nodes": _witness_nodes_payload([subj, p1["object_entity_id"], p2["object_entity_id"]], ent_meta), "edges": [p1["id"], p2["id"]], "pattern": None},
+                            proposition_ids=pair_pids,
+                            members=((p1["id"], "overlap_a", 0), (p2["id"], "overlap_b", 1)),
+                        )
+                    )
 
-    components: dict[str, list[str]] = {}
-    for pid in uf_parent:
-        root = _find(pid)
-        components.setdefault(root, []).append(pid)
+    records = sorted(records_by_id.values(), key=lambda rec: (0 if rec.category == "conflict" else 1, rec.group_id))
 
-    records: list[ContradictionRecord] = []
+    # Primary backward-compatible propositions.contradiction_group_id prefers conflict over schema_mismatch.
     new_group_by_id: dict[str, str] = {}
-    for root, pids in components.items():
-        sorted_ids = tuple(sorted(pids))
-        group_id = deterministic_contradiction_group_id(sorted_ids)
-        kinds = sorted(comp_kinds.get(root, ()))
-        reasons = comp_reasons.get(root, ())
-        kind_label = "+".join(kinds) if kinds else "contradiction"
-        reason_label = "; ".join(reasons)
-        records.append(ContradictionRecord(group_id=group_id, kind=kind_label, proposition_ids=sorted_ids, reason=reason_label))
-        for pid in sorted_ids:
-            new_group_by_id[pid] = group_id
-
-    records.sort(key=lambda rec: rec.group_id)
+    for rec in records:
+        for pid in rec.proposition_ids:
+            if pid not in new_group_by_id:
+                new_group_by_id[pid] = rec.group_id
 
     db_existing_group = {p["id"]: p["contradiction_group_id"] for p in props if p.get("in_db")}
     stale_ids = sorted(pid for pid, cg in db_existing_group.items() if cg is not None and pid not in new_group_by_id)
     conflicts_cleared = len(stale_ids)
-    propositions_tagged = sum(len(rec.proposition_ids) for rec in records)
+    propositions_tagged = len(new_group_by_id)
 
     if not dry_run and _table_exists(conn, "propositions"):
         if stale_ids:
             dbm.set_proposition_contradiction_group(conn, stale_ids, None, kb_id=int(kb_id), commit=False)
-        for rec in records:
-            to_update = [pid for pid in rec.proposition_ids if pid in db_existing_group and db_existing_group[pid] != rec.group_id]
-            if to_update:
-                dbm.set_proposition_contradiction_group(conn, to_update, rec.group_id, kb_id=int(kb_id), commit=False)
+        updates_by_gid: dict[str, list[str]] = {}
+        for pid, gid in new_group_by_id.items():
+            if pid in db_existing_group and db_existing_group[pid] != gid:
+                updates_by_gid.setdefault(gid, []).append(pid)
+        for gid, pids in updates_by_gid.items():
+            dbm.set_proposition_contradiction_group(conn, pids, gid, kb_id=int(kb_id), commit=False)
+        dbm.replace_kb_contradiction_groups(
+            conn,
+            kb_id=int(kb_id),
+            groups=[
+                {
+                    "group_id": rec.group_id,
+                    "category": rec.category,
+                    "kind": rec.kind,
+                    "severity": rec.severity,
+                    "title": rec.title,
+                    "reason": rec.reason,
+                    "witness": rec.witness,
+                    "resolution_hint": rec.resolution_hint,
+                    "proposition_ids": rec.proposition_ids,
+                    "proposition_count": len(rec.proposition_ids),
+                    "members": rec.members,
+                }
+                for rec in records
+            ],
+            commit=False,
+        )
         if commit:
             conn.commit()
 

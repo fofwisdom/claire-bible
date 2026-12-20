@@ -39,6 +39,11 @@
 
 **B4. 비밀값과 운영 데이터는 저장소에 두지 않는다.** 자격증명은 환경변수나 `data/` 아래 자격증명 파일로만 주입한다. 운영 DB, Vault, 백업, 세션 토큰은 커밋하지 않는다. 이슈·문서·테스트 fixture에도 실제 사용자 데이터나 운영 DB 식별자를 넣지 않는다. `sample.md`·`sample.adoc`에는 공개 문서와 합성 메모만 쓴다. 문서의 IP·도메인·포트·토큰은 예시값이나 환경변수 플레이스홀더로만 쓴다.
 
+**B5. API와 MCP의 기능 경계와 일관성을 지킨다.** 버전드 공개 REST API(`/api/v1/*`, `src/claire/api/v1/router.py::V1_ROUTE_SPECS`)의 결정론적 `readonly`/`write` 지식·그래프·기여·추출 기능은 MCP(`/mcp`, `src/claire/api/mcp_tools.py::_MCP_TOOL_SPECS`)와 동일한 가시성·권한·온톨로지 계약을 유지하며 다음 경계에 따라 반영 또는 제외한다.
+- 제외 경계: (1) `owner`/`admin` 관리 기능(`/api/v1/me/oauth/grants`, KB 수명주기·큐레이션·세계관 재정의·별칭 교정·문서 병합 판정·멤버·피드·진단 번들)은 `readonly`/`write` 상한의 MCP에서 제외한다. (2) WebUI BFF(`/api/*`, `/admin/*`, `/account/*`, `/settings/*`, `/moderation/*`)와 Mastodon API(`src/claire/api/mastodon_api/routes.py::ROUTE_KEYS`)는 API–MCP 일관성 범위 밖이다. (3) MCP 도구에서 서버 LLM 호출(서버측 적재, 세계관 판정, 벡터/하이브리드 검색)은 금지한다([`design/MCP_SUPPORT.md`](design/MCP_SUPPORT.md) Decision 3). (4) 클라이언트 추출(`extract_*`)은 `CT4`에 따라 호출자의 개인 지식베이스에서만 동작하며, 공유 KB 반영은 `contrib_submit`으로만 수행한다. (5) 유일한 비-LLM 프로바이더 호출 예외로 `extract_submit`(`src/claire/ingest/client_extraction.py::submit_client_extraction`, `src/claire/ingest/client_extraction.py::_precompute_entity_embeddings`)이 `embed_many`(`AED7`)를 호출한다.
+- 집행: `tests/test_extraction_path_parity.py`, `tests/test_tbox_api_mcp_queries.py`, `tests/test_cross_layer_api_mcp.py`, `tests/test_worldview_api_mcp.py`
+- 현황: [코드] `HEAD e4aa3d10` 기준 전체 `V1_ROUTE_SPECS` 대 `_MCP_TOOL_SPECS` 자동 일관성 테스트는 없으며, 결정론적 `read` 경로(`GET /api/v1/health`, `GET /api/v1/me`, `/themes*` 4종, `GET /api/v1/kbs/{kb}/graph`, `.../graph/intelligence`, `GET /api/v1/kbs/{kb}/entities`, `.../entities/{entity_id}/similarity`, `.../wikidata-export`, `.../documents/{doc_id}/{raw,export,renditions}`, `.../contributions`, `.../members`, `.../bridge-suggestions`)와 `write` 경로(`DELETE /api/v1/kbs/{kb}/contributions/{number}`, `POST .../retry`, `POST /api/v1/federation/{publish,withdraw}`), 그리고 `src/claire/api/v1/openapi.py::MCP_DESCRIPTION`의 도구 명세 지연이 미해결 격차로 남아 있다([`API_AND_MCP_GUIDE.md`](implementation/API_AND_MCP_GUIDE.md)).
+
 ## C. 추측 금지 (Zero Speculation)
 
 **C1. 모호하면 추측하지 말고 실패한다.** 필수 인자나 문맥이 없거나 모호하면 "가장 가까운 값"으로 유추하지 않고 구체적 오류로 즉시 실패한다. 요청받지 않은 편의 기능, 임의 기본값, 데이터 보정·합성 코드를 넣지 않는다.

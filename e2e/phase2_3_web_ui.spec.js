@@ -388,13 +388,14 @@ test.describe.serial('Phase 2/3 Web UI E2E Workflows', () => {
     await authenticateWithCookie(page, adminCookie, `${srv.origin}/kb/${ctxData.realCanonNum}/graph`, { origin: srv.origin });
     await expect.poll(() => page.evaluate(() => window.claireDebug?.stabilized)).toBe(true);
 
-    // Inferred filter bar is visible and toggle/chips filter primary edges.
-    const bar = page.locator('#inferred-filter-bar');
-    await expect(bar).toBeVisible();
-    const toggle = bar.locator('#inferred-edges-toggle');
+    // Open collapsible filter drawer to verify inferred edge toggle and origin chips.
+    await page.locator('#entws-filter-toggle').click();
+    const drawer = page.locator('#entws-filter-drawer');
+    await expect(drawer).toBeVisible();
+    const toggle = drawer.locator('#entws-inferred-switch');
     await expect(toggle).toBeChecked();
 
-    await bar.locator('[data-inferred-filter="symmetry"]').click();
+    await drawer.locator('[data-ws-origin="symmetry"]').click();
     await expect.poll(() => page.evaluate(() => window.claireDebug?.inferredOriginFilter)).toBe('symmetry');
     const symVisibleCount = await page.evaluate(() => {
       const m = window.claireDebug?.model;
@@ -451,7 +452,7 @@ test.describe.serial('Phase 2/3 Web UI E2E Workflows', () => {
     expect(edgeMid).not.toBeNull();
     await page.mouse.click(edgeMid.x, edgeMid.y);
 
-    const proofCard = page.locator('#panel .edge-proof-card');
+    const proofCard = page.locator('#dock-card-slot .edge-proof-card');
     await expect(proofCard).toBeVisible();
     await expect(proofCard.locator('.edge-proof-triple')).toBeVisible();
     await expect(proofCard.locator('.pref-pill-inferred')).toBeVisible();

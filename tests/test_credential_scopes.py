@@ -153,7 +153,11 @@ KB_ROUTES = [
     ("DELETE", "/api/v1/kbs/{kb}/documents/{doc_id}", "owner", "remove"),
     ("POST", "/api/v1/kbs/{kb}/search", "readonly", "read"),
     ("GET|HEAD", "/api/v1/kbs/{kb}/graph", "readonly", "read"),
+    ("GET|HEAD", "/api/v1/kbs/{kb}/graph/intelligence", "readonly", "read"),
+    ("GET|HEAD", "/api/v1/kbs/{kb}/contradictions", "readonly", "read"),
+    ("GET|HEAD", "/api/v1/kbs/{kb}/entities", "readonly", "read"),
     ("GET|HEAD", "/api/v1/kbs/{kb}/entities/{entity_id}", "readonly", "read"),
+    ("GET|HEAD", "/api/v1/kbs/{kb}/entities/{entity_id}/similarity", "readonly", "read"),
     ("GET|HEAD", "/api/v1/kbs/{kb}/entities/{entity_id}/neighbors", "readonly", "read"),
     # WORLDVIEW_INTEGRITY_AND_CURATION_UX_DESIGN.md Section 4.4: the worldview curation of a unit, and the QuickStatements export.
     ("PATCH", "/api/v1/kbs/{kb}/entities/{entity_id}/worldview", "owner", "maintain"),

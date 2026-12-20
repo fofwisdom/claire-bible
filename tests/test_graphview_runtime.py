@@ -1056,8 +1056,20 @@ const cont = {{
 }};
 const eng = new CG.Engine(cont, {{ renderer: {{ backend: 'canvas2d' }} }});
 eng.setModel(model);
-const atlasScene = CG.ViewModel.computeScene(model, intel, {{ lens: 'map', mapViewMode: 'atlas', strengthTier: 'all' }});
+// Option C default: showUnitContours is false on idle star-constellation map.
+const defaultAtlasScene = CG.ViewModel.computeScene(model, intel, {{ lens: 'map', mapViewMode: 'atlas', strengthTier: 'all' }});
+assert.strictEqual(defaultAtlasScene.contours.length, 0, 'Idle star-constellation map must default to showUnitContours=false');
+const atlasScene = CG.ViewModel.computeScene(model, intel, {{ lens: 'map', mapViewMode: 'atlas', strengthTier: 'all', showUnitContours: true }});
 layout.applyScene(atlasScene, {{ instant: true }});
+assert.strictEqual(layout.starPhysicsActive, true, 'Star physics must be active in atlas map view');
+const stepRes = layout.step(1 / 60, {{ ambient: true, reducedMotion: false, hovered: -1, dragging: -1, selected: false, scale: 1 }});
+assert.strictEqual(stepRes.starPhysics, true, 'layout.step() must run star physics in atlas map view');
+const xBefore = layout.x[0];
+layout.step(1 / 60, {{ ambient: true, reducedMotion: true, hovered: -1, dragging: -1, selected: false, scale: 1 }});
+assert(Number.isFinite(layout.x[0]) && Number.isFinite(xBefore));
+// Witness subgraph focus mode with SHAPE_TENSION_RING accents (no opaque black contradiction lines)
+const wScene = CG.ViewModel.computeScene(model, intel, {{ lens: 'contradiction', witnessNodeIds: ['u0_n0', 'u0_n1'], witnessEdgeIds: ['e_0_1'] }});
+assert(wScene.nodes.filter(n => n.visible && n.ring && n.ring.isTensionDouble).length === 2, 'Witness nodes must carry tension double ring');
 eng.setScene(atlasScene, {{ positions: {{ x: layout.targetX, y: layout.targetY }}, layout, animate: false }});
 eng.cam.scale = 0.6;
 eng._draw(0.1);
@@ -1095,5 +1107,289 @@ eng.destroy();
     try:
         res = subprocess.run(["node", tmp_path], capture_output=True, text=True, timeout=15)
         assert res.returncode == 0, f"Node organic hull runtime harness failed:\n{res.stdout}\n{res.stderr}"
+    finally:
+        Path(tmp_path).unlink(missing_ok=True)
+
+
+def test_graph_polish_fixes_runtime_behavior(node_available: bool) -> None:
+    """Verify Overview KPI contradiction sync (with stale KB response guard), compact fit zoom/setSize flush, and compact meta-graph badge collision avoidance."""
+    if not node_available:
+        pytest.skip("Node.js is not installed on the system")
+
+    graph_dir = _STATIC_JS_DIR / "graph"
+    harness = f"""
+const assert = require('assert');
+const fs = require('fs');
+const vm = require('vm');
+
+function makeCanvas() {{
+  const placedBadges = [];
+  const ctx = {{
+    canvas: null,
+    setTransform() {{}}, clearRect() {{}}, beginPath() {{}}, moveTo() {{}}, lineTo() {{}},
+    quadraticCurveTo() {{}}, closePath() {{}}, arc() {{}}, rect() {{}},
+    roundRect(x, y, w, h) {{ placedBadges.push([x, y, w, h]); }},
+    fill() {{}}, stroke() {{}}, setLineDash() {{}},
+    createLinearGradient() {{ return {{ addColorStop() {{}} }}; }},
+    measureText(t) {{ return {{ width: String(t || '').length * 7 }}; }},
+    fillText() {{}}, strokeText() {{}}, save() {{}}, restore() {{}},
+    fillStyle: '#000', strokeStyle: '#000', lineWidth: 1, lineCap: 'round', lineJoin: 'round',
+    textBaseline: 'middle', textAlign: 'left', font: '12px sans-serif', globalAlpha: 1,
+  }};
+  const el = {{
+    className: '', style: {{}}, width: 547, height: 650,
+    setAttribute() {{}}, addEventListener() {{}}, removeEventListener() {{}}, remove() {{}},
+    getContext(kind) {{ return kind === '2d' ? ctx : null; }},
+    _placedBadges: placedBadges,
+  }};
+  ctx.canvas = el;
+  return el;
+}}
+
+function makeEl(tag) {{
+  const node = {{
+    tagName: String(tag || 'div').toUpperCase(),
+    className: '',
+    textContent: '',
+    hidden: false,
+    style: {{}},
+    dataset: {{}},
+    attrs: {{}},
+    children: [],
+    setAttribute(k, v) {{ this.attrs[k] = String(v); }},
+    getAttribute(k) {{ return this.attrs[k]; }},
+    addEventListener() {{}},
+    removeEventListener() {{}},
+    appendChild(c) {{
+      if (c && c.isFragment) {{
+        this.children.push(...c.children);
+        c.children = [];
+      }} else {{
+        this.children.push(c);
+      }}
+      return c;
+    }},
+    replaceChildren(...items) {{
+      this.children = [];
+      for (const it of items) this.appendChild(it);
+    }},
+  }};
+  return node;
+}}
+
+function findTextNodes(node, out) {{
+  if (!node) return out;
+  if (node.textContent) out.push(node.textContent);
+  if (Array.isArray(node.children)) {{
+    for (const c of node.children) findTextNodes(c, out);
+  }}
+  return out;
+}}
+
+let activeKb = '1';
+const deferredFetches = [];
+const elements = new Map();
+const hostEl = makeEl('div');
+const badgeEl = makeEl('span');
+elements.set('entws-body', hostEl);
+elements.set('entws-audit-badge', badgeEl);
+
+const sandbox = {{
+  console, Math, Number, String, Array, Object, Map, Set,
+  Int8Array, Int32Array, Uint8Array, Uint16Array, Uint32Array, Float32Array, Float64Array,
+  Promise, Error, URLSearchParams, Date,
+  performance: {{ now: () => Date.now() }},
+  requestAnimationFrame: () => 0, cancelAnimationFrame: () => {{}},
+  setTimeout, clearTimeout,
+  getComputedStyle: () => ({{ position: 'relative', backgroundColor: '#ffffff', getPropertyValue: () => '' }}),
+  matchMedia: () => ({{ matches: false }}),
+  addEventListener() {{}}, removeEventListener() {{}},
+  currentKbNumber: () => activeKb,
+  rootUrl: (p) => '/' + String(p || '').replace(/^\\/+/, ''),
+  fetch: (url) => new Promise((resolve) => {{ deferredFetches.push({{ url: String(url), resolve }}); }}),
+  document: {{
+    hidden: false,
+    body: {{ classList: {{ contains: () => true }} }},
+    documentElement: {{}},
+    createElement: (tag) => makeEl(tag),
+    createTextNode: (t) => ({{ textContent: String(t), children: [] }}),
+    createDocumentFragment: () => ({{ isFragment: true, children: [], appendChild(c) {{ if (c && c.isFragment) {{ this.children.push(...c.children); c.children = []; }} else this.children.push(c); }} }}),
+    addEventListener() {{}}, removeEventListener() {{}},
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    getElementById: (id) => elements.get(id) || null,
+  }},
+  navigator: {{}}, location: {{ pathname: '/kb/1/graph', search: '' }},
+}};
+sandbox.window = sandbox;
+sandbox.global = sandbox;
+vm.createContext(sandbox);
+
+for (const file of ['core.js', 'model.js', 'intelligence.js', 'viewmodel.js', 'layout.js', 'renderers.js', 'overlay.js', 'engine.js', 'workspace_controller.js']) {{
+  const code = fs.readFileSync({str(graph_dir)!r} + '/' + file, 'utf8');
+  vm.runInContext(code, sandbox, {{ filename: file }});
+}}
+sandbox.document.createElement = (tag) => (tag === 'canvas' ? makeCanvas() : makeEl(tag));
+
+const CG = sandbox.ClaireGraph;
+
+function makeGraph(n, clusters, isolates) {{
+  const nodes = [], edges = [];
+  const types = ['Concept', 'Tool', 'Org', 'Person'];
+  const mainN = n - isolates;
+  const perC = Math.max(2, Math.floor(mainN / clusters));
+  for (let i = 0; i < mainN; i++) {{
+    const c = Math.min(clusters - 1, Math.floor(i / perC));
+    const hub = c * perC;
+    nodes.push({{ id: 'n' + i, label: 'Unit' + c + ' Item ' + i, group: types[i % 4], sources: ['d' + c] }});
+    if (i !== hub) edges.push({{ id: 'e' + i, from: 'n' + hub, to: 'n' + i, label: 'uses', sources: ['d' + c] }});
+    if (i > hub + 1 && i % 3 === 0) edges.push({{ id: 'ec' + i, from: 'n' + (i - 1), to: 'n' + i, label: 'links', sources: ['d' + c] }});
+  }}
+  for (let c = 1; c < clusters; c++) {{
+    edges.push({{ id: 'br' + c, from: 'n0', to: 'n' + (c * perC), label: 'rel', sources: ['d0', 'd' + c] }});
+  }}
+  for (let i = 0; i < isolates; i++) {{
+    nodes.push({{ id: 'iso' + i, label: 'Iso ' + i, group: 'Concept', sources: ['di' + i] }});
+  }}
+  return {{ nodes, edges }};
+}}
+
+// 1. Small-graph fit zoom + Engine.setSize flush + 500n/3600n zero clipping
+for (const [label, n, c, iso, W, H, minScale] of [
+  ['25n-1c-dock', 25, 1, 0, 547, 650, 1.8],
+  ['25n-3c-dock', 25, 3, 0, 547, 650, 1.2],
+  ['500n-12c-dock', 500, 12, 20, 547, 650, 0.1],
+  ['3600n-30c-wide', 3600, 30, 100, 1200, 760, 0.1],
+]) {{
+  const m = CG.Model.normalizeGraphPayload(makeGraph(n, c, iso));
+  const intel = CG.Intelligence.analyze(m, null);
+  const lay = new CG.Layout.LayoutEngine();
+  lay.setModel(m, intel);
+  const st = {{ lens: 'map', mapViewMode: 'atlas', strengthTier: n < 30 ? 'all' : 'balanced', allowMacroInitialFit: true, viewportWidth: W, viewportHeight: H }};
+  const sc = CG.ViewModel.computeScene(m, intel, st);
+  lay.applyScene(sc, {{ instant: true }});
+  const cont = {{
+    style: {{ position: 'relative' }}, children: [],
+    appendChild(ch) {{ this.children.push(ch); }},
+    replaceChild(nw, od) {{ const i = this.children.indexOf(od); if (i >= 0) this.children[i] = nw; }},
+    getBoundingClientRect() {{ return {{ left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }}; }},
+    addEventListener() {{}}, removeEventListener() {{}},
+  }};
+  const eng = new CG.Engine(cont, {{ renderer: {{ backend: 'canvas2d' }} }});
+  eng.setModel(m);
+  const autoInitialFit = !sc.cameraHint || sc.cameraHint.action === 'none';
+  eng.setScene(sc, {{ positions: {{ x: lay.targetX, y: lay.targetY }}, layout: lay, animate: false, fit: autoInitialFit }});
+  eng.setSize(W, H);
+  assert.strictEqual(eng._pendingFit, null, label + ': setSize must flush _pendingFit');
+  assert(eng.cam.scale >= minScale, label + ': scale too small: ' + eng.cam.scale);
+  const targetIds = (sc.cameraHint && sc.cameraHint.targetIds && sc.cameraHint.targetIds.length) ? new Set(sc.cameraHint.targetIds) : null;
+  for (let i = 0; i < eng._nodes.length; i++) {{
+    const nd = eng._nodes[i];
+    if (!nd.visible || (targetIds && !targetIds.has(nd.id))) continue;
+    const p = eng._project(eng._posX[i], eng._posY[i], 0);
+    assert(p.x >= -1 && p.x <= W + 1 && p.y >= -1 && p.y <= H + 1, label + ': node clipped');
+  }}
+  eng.destroy();
+}}
+
+// 2. Compact meta-graph (<= 6 supernodes) separation & overlay badge collision avoidance
+const m3 = CG.Model.normalizeGraphPayload(makeGraph(27, 3, 0));
+const intel3 = CG.Intelligence.analyze(m3, null);
+const lay3 = new CG.Layout.LayoutEngine();
+lay3.setModel(m3, intel3);
+const sc3 = CG.ViewModel.computeScene(m3, intel3, {{
+  lens: 'map', mapViewMode: 'meta', expandedUnitIds: [], strengthTier: 'all',
+  allowMetaFit: true, viewportWidth: 547, viewportHeight: 650,
+  unitSubtextFn: c => c + ' entities',
+}});
+sc3.cameraHint.animation = false;
+lay3.applyScene(sc3, {{ instant: true }});
+const superC = sc3.contours.filter(c => c.kind === 'unit_supernode');
+assert.strictEqual(superC.length, 3);
+for (let i = 0; i < superC.length; i++) {{
+  for (let j = i + 1; j < superC.length; j++) {{
+    const d = Math.hypot(superC[i].wx - superC[j].wx, superC[i].wy - superC[j].wy);
+    assert(d >= superC[i].halfW + superC[j].halfW + 90, 'Compact supernodes must stay separated');
+  }}
+}}
+const cont3 = {{
+  style: {{ position: 'relative' }}, children: [],
+  appendChild(ch) {{ this.children.push(ch); }},
+  replaceChild(nw, od) {{ const i = this.children.indexOf(od); if (i >= 0) this.children[i] = nw; }},
+  getBoundingClientRect() {{ return {{ left: 0, top: 0, right: 547, bottom: 650, width: 547, height: 650 }}; }},
+  addEventListener() {{}}, removeEventListener() {{}},
+}};
+const eng3 = new CG.Engine(cont3, {{ renderer: {{ backend: 'canvas2d' }} }});
+eng3.setModel(m3);
+eng3.setScene(sc3, {{ positions: {{ x: lay3.targetX, y: lay3.targetY }}, layout: lay3, animate: false }});
+eng3._draw(0.1);
+const badges = eng3.labelCanvas._placedBadges;
+assert.strictEqual(badges.length, 3, 'All 3 compact supernode badges should render');
+const orbs = eng3._resolvedContours.filter(c => c.kind === 'unit_supernode');
+for (let i = 0; i < badges.length; i++) {{
+  const b = badges[i];
+  for (let j = i + 1; j < badges.length; j++) {{
+    const b2 = badges[j];
+    const ov = b[0] < b2[0] + b2[2] && b[0] + b[2] > b2[0] && b[1] < b2[1] + b2[3] && b[1] + b[3] > b2[1];
+    assert(!ov, 'Supernode badges must not overlap');
+  }}
+  for (let k = 0; k < orbs.length; k++) {{
+    const o = orbs[k];
+    const nx = Math.max(b[0], Math.min(o.cx, b[0] + b[2]));
+    const ny = Math.max(b[1], Math.min(o.cy, b[1] + b[3]));
+    assert(Math.hypot(o.cx - nx, o.cy - ny) >= o.halfW - 0.5, 'Badge must not hit any supernode orb');
+  }}
+}}
+eng3.destroy();
+
+// 3. Overview KPI sync + stale KB response guard
+(async () => {{
+  const wg = sandbox.ClaireWorkspaceGraph.create();
+  wg.configure({{ currentKbNumber: () => activeKb, rootUrl: sandbox.rootUrl }});
+  wg.renderEntityWorkspace(null);
+  assert.strictEqual(deferredFetches.length, 1, 'Overview must trigger contradiction summary fetch');
+  assert(deferredFetches[0].url.includes('/api/v1/kbs/1/contradictions'));
+
+  // Simulate KB switch before KB 1 response arrives
+  activeKb = '2';
+  wg.renderEntityWorkspace(null);
+  assert.strictEqual(deferredFetches.length, 2, 'KB switch must fetch new KB contradictions');
+  assert(deferredFetches[1].url.includes('/api/v1/kbs/2/contradictions'));
+
+  // Resolve KB 2 first with schema mismatches 1 · 12 and conflicts 2
+  deferredFetches[1].resolve({{
+    ok: true,
+    json: async () => ({{ conflicts_count: 2, schema_mismatches_count: 1, schema_mismatch_rows_count: 12, groups: [] }}),
+  }});
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+
+  // Resolve stale KB 1 response afterward — must be ignored!
+  deferredFetches[0].resolve({{
+    ok: true,
+    json: async () => ({{ conflicts_count: 99, schema_mismatches_count: 9, schema_mismatch_rows_count: 999, groups: [] }}),
+  }});
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+
+  const overviewTexts = findTextNodes(hostEl, []);
+  assert(overviewTexts.includes('2'), 'Overview conflicts KPI must show KB 2 count (2)');
+  assert(overviewTexts.includes('1 \\u00B7 12'), 'Overview schema mismatch KPI must show KB 2 count (1 · 12)');
+  assert(!overviewTexts.includes('99'), 'Stale KB 1 conflicts count must be ignored');
+  assert(!overviewTexts.includes('9 \\u00B7 999'), 'Stale KB 1 mismatch count must be ignored');
+
+  // Switch to Audit tab and verify exact matching counts
+  wg.setWorkspaceTab('audit');
+  const auditTexts = findTextNodes(hostEl, []);
+  assert(auditTexts.some(t => t.includes('(2)')), 'Audit conflicts tab must match Overview (2)');
+  assert(auditTexts.some(t => t.includes('(1 · 12)')), 'Audit mismatch tab must match Overview (1 · 12)');
+}})().catch(err => {{ console.error(err); process.exit(1); }});
+"""
+    with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as f:
+        f.write(harness)
+        tmp_path = f.name
+    try:
+        res = subprocess.run(["node", tmp_path], capture_output=True, text=True, timeout=15)
+        assert res.returncode == 0, f"Node graph polish runtime harness failed:\n{res.stdout}\n{res.stderr}"
     finally:
         Path(tmp_path).unlink(missing_ok=True)

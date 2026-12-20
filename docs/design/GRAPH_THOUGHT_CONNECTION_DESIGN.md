@@ -1,9 +1,9 @@
 # 목적에 맞는 시각화를 위한 그래프 개선 설계 (`GRAPH_THOUGHT_CONNECTION_DESIGN`)
 
 - **문서 식별자**: `DESIGN-GRAPH-THOUGHT-CONNECTION-20261219`
-- **리비전**: `Rev. 5` (소유자 결정 `GT-D1`–`GT-D9` 확정 및 구현 — `GT-D9` 적응형 2단계 사고 단위 메타-그래프 및 하이브리드 Bubble-Sets 유기적 등고선·MST 성좌 미리보기 반영)
-- **상태**: 구현 완료 (`GT-D1`–`GT-D9` → 현재 구현 정본: [`../implementation/GRAPH_ENGINE.md`](../implementation/GRAPH_ENGINE.md), [`../implementation/openapi.yaml`](../implementation/openapi.yaml))
-- **작성일 / 개정일**: 2026-12-19 (Rev. 5: 2026-12-19)
+- **리비전**: `Rev. 6` (Option C 별자리 기본 복원·메타-그래프/유기적 윤곽선/동심원 초점 융합, `문서`/`엔티티` 모드 엄격 분리, 우측 `#entity-dock` + 중앙 온톨로지 점검 작업공간, Schema v96 논리 모순/타입 규칙 불일치 분리 원칙 반영)
+- **상태**: 구현 완료 (`GT-D1`–`GT-D9` 및 Option C 융합 → 현재 구현 정본: [`../implementation/GRAPH_ENGINE.md`](../implementation/GRAPH_ENGINE.md), [`../implementation/WEBUI.md`](../implementation/WEBUI.md), [`../implementation/SCHEMA_VERSIONING.md`](../implementation/SCHEMA_VERSIONING.md), [`../implementation/openapi.yaml`](../implementation/openapi.yaml))
+- **작성일 / 개정일**: 2026-12-19 (Rev. 6: 2026-12-20)
 - **시각 프로토타입**: [`prototypes/graph_thought_connection_prototype.html`](prototypes/graph_thought_connection_prototype.html) (Rev. 2: 진입 표면 전환, 합성 결합도 `W(u,v)` 및 Disparity 백본, 3단계 모션 안무·시맨틱 줌, AS-IS·안 A·안 B·안 C, 사고 사슬·동심원 피벗·이중 브리지, 인터랙티브 데이터 흐름·워크플로우 청사진, 넓게/좁게, 밝게/어둡게)
 - **관련 문서**: [`../implementation/GRAPH_ENGINE.md`](../implementation/GRAPH_ENGINE.md), [`../implementation/WEBUI.md`](../implementation/WEBUI.md), [`../implementation/THEMES.md`](../implementation/THEMES.md), [`../implementation/PERMALINKS.md`](../implementation/PERMALINKS.md), [`GRAPH_ENGINE_SHOPIFY_EDITIONS_ADOPTION_DESIGN.md`](GRAPH_ENGINE_SHOPIFY_EDITIONS_ADOPTION_DESIGN.md), [`HOME_OVERVIEW_AND_CONTEXT_PANEL_DESIGN.md`](HOME_OVERVIEW_AND_CONTEXT_PANEL_DESIGN.md), [`SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md`](SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md), [`SILVERCORD_RENDERING_DESIGN.md`](SILVERCORD_RENDERING_DESIGN.md), [`../ideas/MISSING_LINK_DISCOVERY_IDEAS.md`](../ideas/MISSING_LINK_DISCOVERY_IDEAS.md), [`../PRINCIPLES.md`](../PRINCIPLES.md)
 
@@ -38,6 +38,9 @@ Claire Bible의 지식 그래프는 수천 개 엔티티를 외부 의존성 없
    - `src/bible/static/js/console_layers.js`와 `src/bible/static/js/syndication_mediation.js`는 엔티티 선택 드롭다운을 채우기 위해 KB 전체 그래프(`/api/v1/kbs/{kb}/graph`)를 통째로 내려받는다.
 
 ---
+
+1. **별자리 기본 + 온디맨드 오버레이 융합 (Option C)**: 초기 전체 지도는 직관적인 별자리 계층 배치와 실시간 물리(궤도 드리프트·호버 반응·직선 그라디언트 엣지·단일 줄 충돌 회피 라벨)로 시작한다. 주제 묶음(`단위 요약`), 유기적 클러스터 윤곽선(`윤곽선` 토글, 기본 꺼짐), 동심원 에고 초점(`중심 연결`)은 같은 엔진 위에서 사용자가 필요할 때 켠다.
+2. **문서 읽기와 엔티티 점검의 분리**: `문서` 모드는 360px 우측 문맥 사이드바를 유지하고, `엔티티` 모드는 중앙 온톨로지 점검 작업공간(개체 상세·모순/오류 점검·연결 경로 비교·추천 연결 후보)과 확장 가능한 우측 그래프 도크(`440–680px`)로 역할을 분리한다. 논리 모순(`conflict`)과 패턴별 타입 규칙 불일치(`schema_mismatch`)는 별도로 감사하고, 모순 그래프는 최소 증인 서브그래프만 표시한다.
 
 ## 2. 설계 원칙 및 불변식 (Non-Negotiable Guardrails)
 
@@ -188,7 +191,7 @@ Claire Bible의 지식 그래프는 수천 개 엔티티를 외부 의존성 없
 
 ## 5. 포크 저장소(`claire_bible`) 기술 감사: 채택 자산 vs 원칙 충돌 항목
 
-단일 사용자·단일 DB 구조의 포크 저장소(`/home/fow/projects/claire_bible`)는 `vis-network@10.1.0` CDN 위에 Canvas2D 오버라이드, 서버 사전 계산 Barnes-Hut 배치, 4종 뷰 모드, 특성 거리 기반 에고 포커스 모드를 실험했다. 현행 `claire-bible`(멀티 KB/멀티 계정, 무의존 WebGPU/Canvas2D 패리티 엔진, 2.5D 포털)과의 비교 감사 결과, **순수 수학·배치·라벨 알고리즘만 선별 이식**하고 **원칙 충돌 요소는 전면 배제**한다.
+단일 사용자·단일 DB 구조의 포크 저장소(`../claire_bible`)는 `vis-network@10.1.0` CDN 위에 Canvas2D 오버라이드, 서버 사전 계산 Barnes-Hut 배치, 4종 뷰 모드, 특성 거리 기반 에고 포커스 모드를 실험했다. 현행 `claire-bible`(멀티 KB/멀티 계정, 무의존 WebGPU/Canvas2D 패리티 엔진, 2.5D 포털)과의 비교 감사 결과, **순수 수학·배치·라벨 알고리즘만 선별 이식**하고 **원칙 충돌 요소는 전면 배제**한다.
 
 ### 5.1 채택·이식 권장 자산 (6종)
 

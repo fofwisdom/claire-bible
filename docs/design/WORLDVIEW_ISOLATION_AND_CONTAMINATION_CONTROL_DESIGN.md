@@ -1,7 +1,8 @@
 # Phase 1 Design: Worldview Isolation and Contamination Control
 
 - **Document Identifier**: `DESIGN-WORLDVIEW-ISOLATION-20261201`
-- **Status**: Proposed (`SCHEMA_VERSION = 64 -> 65`).
+- **Status**: Implemented (`claire.db` `v65`, extended by unit worldview in `v85`–`v88`; verified against `HEAD e4aa3d10`, `SCHEMA_VERSION = 95`): `src/claire/collaboration/worldview.py::check_shared_transfer`, `firewall_blocked`, `worldview_firewall_blocked`, `worldview_conflict`, and `based_on` vs `same_as`.
+- **Implementation**: [`THEMES.md`](../implementation/THEMES.md), [`KNOWLEDGE_FEDERATION.md`](../implementation/KNOWLEDGE_FEDERATION.md), [`EXTRACTION.md`](../implementation/EXTRACTION.md) (§10), [`API_HTTP_CONTRACT.md`](../implementation/API_HTTP_CONTRACT.md), [`API_AND_MCP_GUIDE.md`](../implementation/API_AND_MCP_GUIDE.md), [`SCHEMA_VERSIONING.md`](../implementation/SCHEMA_VERSIONING.md) (`v65`).
 - **Replaced in part (2026-12-13)**: [`KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md`](KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md) replaces Section 2.1 rule 3 (Mixed-KB Governance Rule), Section 2.2 (`documents.worldview_hint`), invariant W1, and each part of Sections 3, 4, and 6 that reads a worldview of a personal knowledge base or of a document. The worldview is now a property of an entity and of a proposition. The rules between two shared knowledge bases stay.
 - **Date**: 2026-12-01
 - **Principles**: [`PRINCIPLES.md`](../PRINCIPLES.md) (`A1`–`A4`, `B1`–`B4`, `C1`–`C4`, `F1`–`F3`).

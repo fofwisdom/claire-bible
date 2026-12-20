@@ -1,7 +1,7 @@
 # Claire Bible REST API 및 MCP 연결 가이드 (통합 구현본)
 
-- **상태**: **구현 완료 (`/api/v1/*` 공개 REST API + 권한별 `/reference` Scalar 다중 문서 + M1 MCP 툴셋 + 내장 OAuth 2.1 인가 서버)**
-- **기준 커밋**: `337c0b39` 작업 트리 (2026-12-06 Phase 3 교차 레이어 브리지 API·MCP 반영; `BUILTIN_MCP_OAUTH21_AND_RAUTHY_RETIREMENT_DESIGN.md` `BO1`–`BO9`, `API_V1_AND_REFERENCE_DESIGN.md` `AR1`–`AR10`, `LEGACY_ENV_AND_MANUAL_TOKEN_RETIREMENT_DESIGN.md` `ER1`–`ER9`, `DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md` Phase 2, `CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VISUALIZATION_DESIGN.md` Phase 3 반영).
+- **상태**: **구현 완료 (`/api/v1/*` 공개 REST API 83개 + 권한별 `/reference` Scalar 다중 문서 + 19종 MCP 툴셋 + 내장 OAuth 2.1 인가 서버)**
+- **기준 커밋**: `HEAD e4aa3d10` (`claire.db` `SCHEMA_VERSION = 95`, `client.db` `CLIENT_SCHEMA_VERSION = 26`, `auth.db` `AUTH_DB_SCHEMA_VERSION = 12`, `TBOX_VERSION = "tbox-v2"`, `CLAIRE_MCP_VERSION = "0.2.0"`; `BUILTIN_MCP_OAUTH21_AND_RAUTHY_RETIREMENT_DESIGN.md` `BO1`–`BO9`, `API_V1_AND_REFERENCE_DESIGN.md` `AR1`–`AR10`, `LEGACY_ENV_AND_MANUAL_TOKEN_RETIREMENT_DESIGN.md` `ER1`–`ER9`, `DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md` Phase 2, `CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VISUALIZATION_DESIGN.md` Phase 3, `WORLDVIEW_INTEGRITY_AND_CURATION_UX_DESIGN.md`, `EXTRACTION_PATH_PARITY_DESIGN.md` 반영).
 - **Design principles**: [`MCP_SUPPORT.md`](../design/MCP_SUPPORT.md) (decisions of MCP and OAuth, and the open proposals MP1 to MP4), [`BUILTIN_MCP_OAUTH21_AND_RAUTHY_RETIREMENT_DESIGN.md`](../design/BUILTIN_MCP_OAUTH21_AND_RAUTHY_RETIREMENT_DESIGN.md) (`BO1`–`BO9`)
 - **기준 프로토콜 및 사양**:
   - OpenAPI 3.1.0 ([`openapi.yaml`](openapi.yaml))
@@ -88,14 +88,24 @@ The scope `write` replaces `collaborator` (SHARED_KNOWLEDGE_BASES_AND_THEMES_DES
 
 ## 2. REST API 연결 및 엔드포인트 가이드
 
-외부 개발자·앱·스크립트는 버전드 공개 REST API **`/api/v1/*`** (안 B, [`openapi.yaml`](openapi.yaml))를 사용한다. 기존 비버전 BFF 경로(`/health`, `/documents`, `/graph`, `/ingest`, `/api/me/*`, `/api/admin/*` 등)는 WebUI/콘솔 내부 연동용으로 유지되며, 중복 레거시 별칭 6종(`/purge`, `/ingest-limits`, `/document/regenerate`, `/syndication/dispatch`, `/syndication/dispatches`, `/support/bundle`)은 `Deprecation: true` 및 `Link: <successor>; rel="successor-version"` 헤더를 반환한다.
+외부 개발자·앱·스크립트는 버전드 공개 REST API **`/api/v1/*`** (안 B, [`openapi.yaml`](openapi.yaml))를 사용한다. 기존 비버전 BFF 경로(`/health`, `/documents`, `/graph`, `/ingest`, `/api/me/*`, `/api/admin/*` 등)는 WebUI/콘솔 내부 연동용으로 유지되며, 중복 레거시 별칭 6종(`/purge`, `/ingest-limits`, `/document/regenerate`, `/syndication/dispatch`, `/syndication/dispatches`, `/support/bundle`)은 `AR10`에서 제거되었다(`404`).
 
 ### 2.0 버전드 공개 REST API (`/api/v1/*`) 표준 규약 (`AR1`–`AR5`)
 - **봉인 스키마 및 표준 용어**: 모든 입출력은 Pydantic v2(`extra="forbid"`, 응답 `strict=True`)로 검증되며 `entity`·`relation`·`graph`·`document` 용어만 사용한다(`node`·`link`·`theme` 입력 미허용).
 - **지식베이스 선택 (`{kb}`)**: 경로 매개변수 `{kb}`는 `"personal"` 또는 18자리 외부 KB 번호만 허용한다(내부 정수 `kb_id` 및 `theme` 거부).
 - **통일 에러 엔벨로프**: `{"error": {"code": "<snake_case>", "message": "<text>", "request_id": "<id>", "details"?: {...}}}` (`404` 존재 은닉 유지). JSON 쓰기 요청은 `Content-Type: application/json` 필수(`415`/`400`).
 - **키셋 커서 페이지네이션**: `{"items": [...], "next_cursor": "<opaque>" | null, "total"?: <int>}`.
-- **전체 경로 목록**: `GET /api/v1/health`, `GET /api/v1/me`, `GET/POST /api/v1/kbs`, `GET/PATCH/DELETE /api/v1/kbs/{kb}`, `GET /api/v1/themes`, `GET /api/v1/themes/{theme_number}/documents`, `GET /api/v1/themes/{theme_number}/graph`, `POST /api/v1/kbs/personal/ingest(/stream)`, `POST /api/v1/kbs/personal/documents/{doc_id}/worldview-judgement`, `POST /api/v1/kbs/personal/worldview-judgement`, `GET /api/v1/kbs/{kb}/documents`, `GET/PATCH/DELETE /api/v1/kbs/{kb}/documents/{doc_id}`, `GET .../raw`, `GET .../export`, `POST /api/v1/kbs/{kb}/search`(익명 FTS-only 최대 20건), `GET /api/v1/kbs/{kb}/graph`, `GET /api/v1/kbs/{kb}/entities/{entity_id}(/neighbors)`, `GET /api/v1/kbs/{kb}/graph/path`, `GET/POST /api/v1/kbs/{kb}/layers`, `PATCH/DELETE /api/v1/kbs/{kb}/layers/{theme_number}`, `GET/POST /api/v1/kbs/{kb}/bridges`, `DELETE /api/v1/kbs/{kb}/bridges/{bridge_id}`, `GET /api/v1/kbs/{kb}/bridge-suggestions`, `POST /api/v1/kbs/{kb}/bridge-suggestions/{id}/accept`, `POST /api/v1/kbs/{kb}/bridge-suggestions/{id}/dismiss`, `GET/POST /api/v1/kbs/{kb}/contributions*`, `GET/POST/PATCH/DELETE /api/v1/kbs/{kb}/members*`, `GET/POST /api/v1/kbs/{kb}/alias-correction/*`(역량 `maintain`), `/api/v1/extraction/*`, `/api/v1/federation/*`, `/api/v1/feeds*`, `GET/POST/DELETE /api/v1/support/bundles*`. (상세 스키마: `GET /reference` 또는 `src/claire/api/v1/reference.py::build_v1_openapi_yaml`과 일치하는 [`openapi.yaml`](openapi.yaml))
+- **[코드] 전체 경로 목록 (`src/claire/api/v1/router.py::V1_ROUTE_SPECS` 83개)**:
+  - **System & Identity (2)**: `GET /api/v1/health`, `GET /api/v1/me`
+  - **Knowledge Bases (9)**: `GET /api/v1/kbs`, `POST /api/v1/kbs`, `GET /api/v1/themes`, `GET /api/v1/themes/{theme_number}/documents`, `GET /api/v1/themes/{theme_number}/graph`, `GET /api/v1/themes/{theme_number}/graph/intelligence`, `GET /api/v1/kbs/{kb}`, `PATCH /api/v1/kbs/{kb}`, `DELETE /api/v1/kbs/{kb}`
+  - **Documents & Ingest (13)**: `POST /api/v1/kbs/personal/ingest`, `POST /api/v1/kbs/personal/ingest/stream`, `POST /api/v1/kbs/personal/documents/{doc_id}/worldview-judgement`, `POST /api/v1/kbs/personal/worldview-judgement`, `GET /api/v1/kbs/{kb}/documents`, `GET /api/v1/kbs/{kb}/documents/{doc_id}`, `GET /api/v1/kbs/{kb}/documents/{doc_id}/raw`, `GET /api/v1/kbs/{kb}/documents/{doc_id}/export`, `PATCH /api/v1/kbs/{kb}/documents/{doc_id}`, `GET /api/v1/kbs/{kb}/documents/{doc_id}/renditions`, `POST /api/v1/kbs/{kb}/documents/{doc_id}/renditions`, `DELETE /api/v1/kbs/{kb}/documents/{doc_id}/renditions/{template}`, `DELETE /api/v1/kbs/{kb}/documents/{doc_id}`
+  - **Graph & Search (21)**: `POST /api/v1/kbs/{kb}/search`(익명 FTS-only 최대 20건), `GET /api/v1/kbs/{kb}/graph`, `GET /api/v1/kbs/{kb}/graph/intelligence`, `GET /api/v1/kbs/{kb}/entities`, `GET /api/v1/kbs/{kb}/entities/{entity_id}`, `PATCH /api/v1/kbs/{kb}/entities/{entity_id}/worldview`, `PATCH /api/v1/kbs/{kb}/propositions/{proposition_id}/worldview`, `GET /api/v1/kbs/{kb}/entities/{entity_id}/wikidata-export`, `GET /api/v1/kbs/{kb}/entities/{entity_id}/neighbors`, `GET /api/v1/kbs/{kb}/entities/{entity_id}/similarity`, `GET /api/v1/kbs/{kb}/graph/path`, `GET /api/v1/kbs/{kb}/layers`, `POST /api/v1/kbs/{kb}/layers`, `PATCH /api/v1/kbs/{kb}/layers/{theme_number}`, `DELETE /api/v1/kbs/{kb}/layers/{theme_number}`, `GET /api/v1/kbs/{kb}/bridges`, `POST /api/v1/kbs/{kb}/bridges`, `DELETE /api/v1/kbs/{kb}/bridges/{bridge_id}`, `GET /api/v1/kbs/{kb}/bridge-suggestions`, `POST /api/v1/kbs/{kb}/bridge-suggestions/{id}/accept`, `POST /api/v1/kbs/{kb}/bridge-suggestions/{id}/dismiss`
+  - **Shared KB Collaboration (10)**: `GET /api/v1/kbs/{kb}/contributions`, `POST /api/v1/kbs/{kb}/contributions`, `PATCH /api/v1/kbs/{kb}/contributions/{number}`, `DELETE /api/v1/kbs/{kb}/contributions/{number}`, `POST /api/v1/kbs/{kb}/contributions/{number}/retry`, `POST /api/v1/kbs/{kb}/contributions/{number}/remove`, `GET /api/v1/kbs/{kb}/members`, `POST /api/v1/kbs/{kb}/members`, `DELETE /api/v1/kbs/{kb}/members`, `PATCH /api/v1/kbs/{kb}/members/{account}`
+  - **Client Extraction (7)**: `GET /api/v1/extraction/spec`, `POST /api/v1/extraction/stage`, `GET /api/v1/extraction/sources`, `GET /api/v1/extraction/sources/{document_id}`, `POST /api/v1/extraction/sources/{document_id}/claim`, `POST /api/v1/extraction/sources/{document_id}/renew`, `POST /api/v1/extraction/sources/{document_id}/submit`
+  - **Federation & Feeds (9)**: `GET /api/v1/federation/status`, `POST /api/v1/federation/publish`, `POST /api/v1/federation/withdraw`, `GET /api/v1/feeds`, `POST /api/v1/feeds`, `DELETE /api/v1/feeds`, `GET /api/v1/feeds/items`, `PATCH /api/v1/feeds/items`, `POST /api/v1/feeds/items/{item_id}/ingest`
+  - **Account & Support (3)**: `GET /api/v1/support/bundles`, `POST /api/v1/support/bundles`, `DELETE /api/v1/support/bundles/{bundle_id}` (참고: `GET`/`HEAD`/`POST`/`DELETE /api/v1/me/oauth/grants`는 `V1_ROUTE_SPECS`가 아닌 `src/claire/api/oauth.py::build_oauth_routes`에 등록되어 Account OpenAPI에 노출된다)
+  - **Graph Maintenance (9)**: `GET /api/v1/kbs/{kb}/alias-correction/cases`, `POST /api/v1/kbs/{kb}/alias-correction/cases/{case_id}/verdict`, `POST /api/v1/kbs/{kb}/alias-correction/actions/{action_id}/rollback`, `POST /api/v1/kbs/{kb}/alias-correction/actions/{action_id}/confirm` (역량 `maintain`), `GET /api/v1/kbs/{kb}/document-merges/proposals`, `POST /api/v1/kbs/{kb}/document-merges/proposals/{id}/verdict`, `GET /api/v1/kbs/{kb}/document-merges`, `POST /api/v1/kbs/{kb}/document-merges/{id}/split`, `POST /api/v1/kbs/{kb}/document-merges/sweep` (역량 `document_merge`; 판정·분리는 쿠키 세션 전용 `person_verdict_required`).
+  - 상세 스키마: `GET /reference` 또는 `src/claire/api/v1/reference.py::build_v1_openapi_yaml`과 일치하는 [`openapi.yaml`](openapi.yaml).
 - **테마 집계 워크스페이스 API (`/api/v1/themes/{theme_number}/*`, `src/claire/api/v1/kbs.py::build_kb_handlers`)**:
   - `GET /api/v1/themes/{theme_number}/documents` (`src/claire/api/v1/schemas.py::ThemeDocumentListResponse`, `src/claire/store/queries.py::theme_documents_list`): 활성 테마에 속한 활성·비제외 로컬 공유 지식베이스(`src/claire/store/queries.py::theme_member_shared_kbs`)의 공개 문서를 집계해 키셋 페이지네이션으로 반환한다(숨김·미추출·아카이브·제외·개인 KB 문서는 제외). 쿼리 매개변수: `kb`(소속 공유 KB 번호 필터), `q`(최대 200자), `limit`(1–300, 기본 50), `before`(`<fetched_at>:<id>` 커서). 비활성(`empty`/`merged`) 또는 없는 테마 번호는 `404 theme_not_found`를 반환한다. (HTML BFF 경로 `/themes/{number}/documents`는 404를 유지하며, HTML 워크스페이스는 `/themes/{number}/?view=reader|graph`로 진입한다.)
   - `GET /api/v1/themes/{theme_number}/graph` (`src/claire/api/v1/schemas.py::ThemeGraphResponse`, `src/claire/store/queries.py::theme_graph_payload`): 활성 테마의 활성·비제외 로컬 공유 지식베이스에서 읽기 전용 엔티티 그래프를 집계해 반환한다. 쿼리 매개변수: `kb`(공유 KB 번호 필터), `max_nodes`(1–1200, 기본 600, 소속 KB 간 균형 하한 배분 적용). 각 노드는 `kb_number`, `kb_label`, `kb_url`을 포함한다.
@@ -192,7 +202,7 @@ curl -s -X POST https://claire.example.com/search \
 - **응답 필드**: `documents`, `format_status`, `kb_id`, `theme_label`, `next_before`(다음 페이지 커서, 마지막 페이지면 `null`), `total`(커서를 뺀 필터 일치 건수). 공유 지식베이스(`/kb/{number}/documents`)에서는 각 문서 항목에 `kb_number`와(연결된 기여가 있을 때 배치 조회로) `contribution_number`, `contribution_state`가 함께 포함된다.
 - **CT4 경계(공유 지식베이스)**: 공유 지식베이스 경로에서는 직접 적재(`POST /kb/{number}/ingest`)가 `403 kb_ingest_by_contribution`, 직접 소각(`POST /kb/{number}/document/purge`)이 `403 kb_remove_by_contribution`으로 차단된다. 공유 지식베이스 문서 제거는 사유 코드 기반 `POST /kb/{number}/contributions/{contribution}/remove`를 사용한다.
 - 잘못된 값은 `400`과 고정 오류 문구를 돌려준다. `anonymous` 범위는 어떤 페이지와 필터에서도 숨김 문서를 받지 않고, `total`에도 세지 않는다.
-- MCP 도구 `documents`의 인자(`limit`, `since`, `query`)는 이 HTTP 경로와 다르다.
+- MCP 도구 `doc_list`의 인자(`limit`, `since`, `query`)는 이 HTTP 경로와 다르다.
 ```bash
 curl -s -H "Authorization: Bearer <OAUTH_ACCESS_TOKEN>" \
      "https://claire.example.com/documents?limit=31&q=OAuth"
@@ -259,20 +269,23 @@ curl -s -X POST https://claire.example.com/ingest \
 
 시스템 텔레메트리, 인박스 실패 내역 및 추적 정보를 안전하게 추출하기 위한 엔드포인트이다. 웹 화면에서는 모든 계정이 `/support/bundles`에서 노트·문서 링크로 번들을 만들고 링크를 복사한다(`/api/support/bundles`, 공개 API는 `/api/v1/support/bundles`, 관리자는 범위 `server`도 고른다, [ACCOUNTS.md](ACCOUNTS.md) §5.9, [TELEMETRY.md](TELEMETRY.md) §3.8).
 
-#### 1) 생성: `POST /api/v1/support/bundles` (Owner 전용; `POST /support/bundle`는 Deprecated)
-`POST /support/bundle`은 `Deprecation: true` 및 `Link: </api/v1/support/bundles>; rel="successor-version"` 헤더를 반환한다.
+#### 1) 생성: `POST /api/v1/support/bundles` · `POST /api/support/bundles` (Owner 전용; 옛 `POST /support/bundle`은 `AR10`에서 제거되어 `404`)
+공개 v1 API는 `POST /api/v1/support/bundles` (`201 Created`, `src/claire/api/v1/support.py::build_support_handlers`), 콘솔 WebUI BFF는 `POST /api/support/bundles` (`200 OK`)를 사용한다.
 ```bash
 curl -s -X POST https://claire.example.com/api/v1/support/bundles \
      -H "Authorization: Bearer <OAUTH_ACCESS_TOKEN>" \
      -H "Content-Type: application/json" \
-     -d '{"days": 1}'
+     -d '{"scope": "account", "days": 1}'
 ```
 ```json
 {
-  "bundle_id": "bundle_20261016_abcd1234",
-  "token": "sec_tok_xyz987...",
-  "expires_at": "2026-10-16T20:30:00Z",
-  "download_url": "https://claire.example.com/support/bundle/sec_tok_xyz987..."
+  "bundle": {
+    "bundle_id": "bundle_20261016_abcd1234",
+    "scope": "account",
+    "link": "https://claire.example.com/support/bundle/sec_tok_xyz987...",
+    "days_covered": 1,
+    "expires_at": "2026-10-16T20:30:00Z"
+  }
 }
 ```
 
@@ -337,9 +350,9 @@ Claire Bible은 외부 AI 에이전트가 지식베이스를 탐색할 수 있�
 
 - **엔드포인트**: `POST /mcp` (Streamable / Stateless HTTP JSON-RPC 2.0, JSON responses). `ROUTE_POLICY` gives `GET`, `HEAD`, and `POST /mcp` the access level `read`. A call without a credential gets `401` with `WWW-Authenticate: Bearer ... resource_metadata="{public_origin}/.well-known/oauth-protected-resource"` [code] (`src/claire/api/security.py`).
 - **임베딩 아키텍처**: 별도 컨테이너 없이 `claire_api` Starlette 프로세스 내부에서 직접 마운트 서빙.
-- **LLM 쿼터 격리 (Zero Gemini Overhead)**:
-  - 모든 MCP 도구는 **순수 SQLite 쿼리 및 FTS5 검색 엔진만 사용**한다.
-  - 외부 에이전트의 잦은 탐색 루프 중에도 Google Gemini API 호출이나 토큰 소진이 일절 발생하지 않는다.
+- **LLM 쿼터 격리 (Zero Server LLM Inference)**:
+  - 모든 읽기·기여·스테이징·조회 MCP 도구는 **순수 SQLite 쿼리 및 FTS5 검색 엔진만 사용**하여 서버 LLM 추론 호출을 일으키지 않는다.
+  - 유일한 프로바이더 호출 예외는 `extract_submit`(`dry_run` 포함)의 엔티티 임베딩 배치 사전 계산(`embed_many`, `AED7`) 및 `extract_claim` 임베딩 사전 점검이다(상세 경계는 §3.5 참조).
 - **`ContextVar[Principal]` 기반 계정 격리**:
   - `AuthenticationMiddleware`가 인증한 주체는 `mcp_tools.current_principal` (`ContextVar[Principal | None]`)을 통해 MCP 도구 함수 실행 컨텍스트로 전달된다.
   - 모든 MCP 도구의 `_kb_id` 해석은 `current_principal`의 `account_id`의 개인 지식 베이스와 공유 지식 베이스(공개)로만 조회 및 접근을 제한한다. 타 계정 소유 테마 지정 시 존재를 은닉하기 위해 `None`을 반환한다.
@@ -484,6 +497,22 @@ curl -s -X POST https://claire.example.com/mcp \
        }
      }'
 ```
+
+---
+
+### 3.5 API–MCP 일관성 경계 및 현황
+
+- **[코드] R3 감사 결과 및 검증 범위**: `HEAD e4aa3d10` 기준 `AGENTS.md`와 `docs/PRINCIPLES.md`에는 모든 기능에 REST API와 MCP 도구를 동시에 생성하도록 강제하는 전역 규칙이나 `src/claire/api/v1/router.py::V1_ROUTE_SPECS`와 `src/claire/api/mcp_tools.py::_MCP_TOOL_SPECS`를 전수 대조하는 CI 게이트가 존재하지 않는다. 대신 4개 핵심 영역이 대상별 일관성 테스트로 보호된다: 추출 경로(`tests/test_extraction_path_parity.py`, `tests/e2e_agent_extraction/test_e2e_pt4_judgement_requests.py`), 선언적 TBox·시간·추론 질의(`tests/test_tbox_api_mcp_queries.py`), 교차 레이어 브리지·참조 레이어(`tests/test_cross_layer_api_mcp.py`), 단위 세계관·기여 방화벽(`tests/test_worldview_api_mcp.py`).
+- **[코드] 의도적 경계 (Parity Exclusion Boundaries)**:
+  - **대상 표면 범위**: 일관성 비교 대상은 버전드 공개 REST API(`/api/v1/*`, `V1_ROUTE_SPECS` 83개)와 `/mcp` (`_MCP_TOOL_SPECS` 19종)이다. WebUI/BFF `/api/*`, 콘솔 경로(`/admin/*`, `/account/*`, `/settings/*`), 그리고 `src/claire/api/mastodon_api/routes.py::ROUTE_KEYS`(`FNU5`)는 의도적으로 MCP 범위 밖이다.
+  - **`CT4` 개인 KB 격리**: 클라이언트 추출 도구(`extract_stage`, `extract_queue`, `extract_claim`, `extract_read`, `extract_submit`)와 `/api/v1/extraction/*` 쓰기 경로는 호출자의 개인 지식 베이스(`kb="personal"`)만 대상으로 한다.
+  - **OAuth 2.1 스코프 상한(`readonly` / `write`)**: MCP OAuth 2.1 토큰은 `readonly` 또는 `write` 스코프만 발급되며 `owner`·`admin`으로 승격되지 않는다. 따라서 `owner`·`admin` 전용 관리 경로(KB 생성·수정·삭제, 문서 수정·삭제·정리본 추가/삭제, 엔티티·명제 세계관 수동 큐레이션, 기여 승인·반려·제거, 멤버십 가입·탈퇴·역할 관리, 별칭 교정, 쿠키 세션 전용 `person_verdict_required` 문서 병합 판정·분리, 레이어·브리지 생성/수정/삭제 및 제안 수락/거절, 연합 상태, 피드 관리, 진단 번들, 그리고 `src/claire/api/oauth.py::build_oauth_routes`에 등록되어 Account OpenAPI에 포함되는 `/api/v1/me/oauth/grants`)는 REST/WebUI 전용으로 남는다.
+  - **MCP 내 서버 LLM 금지 (`MCP_SUPPORT.md` Decision 3) 및 `extract_submit` 예외**: 서버 LLM 적재(`POST /api/v1/kbs/personal/ingest`, `POST /api/v1/kbs/personal/ingest/stream`), 서버 LLM 세계관 판정(`src/claire/api/v1/worldview_judgement.py::build_worldview_judgement_handlers`의 `POST /api/v1/kbs/personal/documents/{doc_id}/worldview-judgement`·`POST /api/v1/kbs/personal/worldview-judgement`, `agent_client` 토큰에 `403 agent_client_provider_refused`), 벡터·하이브리드 검색 모드(`POST /api/v1/kbs/{kb}/search`)는 MCP로 노출하지 않는다. 유일한 프로바이더 호출 예외는 `extract_submit`(`dry_run` 포함)의 옵션 B 엔티티 임베딩 배치 사전 계산(`embed_many`, `AED7`)이다.
+  - **Grant별 시간당 추출 호출 한도**: MCP(`extract_stage`, `extract_read`, `extract_submit`), `/api/v1/extraction/*`, `/api/client-extraction/*`는 `src/claire/api/extraction_rate_limit.py::EXTRACTION_RATE_LIMITS`에 따라 동일 OAuth grant(또는 자격증명) 기준으로 1시간 슬라이딩 창에서 `stage` 120회, `read` 1,200회, `submit` 600회(계정 전체 합산 `src/claire/api/extraction_rate_limit.py::EXTRACTION_ACCOUNT_RATE_LIMITS` 240 / 2,400 / 1,200회)를 함께 소진한다.
+- **[코드] 검증된 결정론적 `read` / `write` `/api/v1/*` vs `/mcp` 미러링 공백 (`HEAD e4aa3d10`)**:
+  - **결정론적 `read` 경로(`readonly` 스코프 또는 `public`, LLM 호출 없음) 중 MCP 미지원**: `GET /api/v1/health` (`public`), `GET /api/v1/me`, `GET /api/v1/themes`, `GET /api/v1/themes/{theme_number}/documents`, `GET /api/v1/themes/{theme_number}/graph`, `GET /api/v1/themes/{theme_number}/graph/intelligence`, `GET /api/v1/kbs/{kb}/graph`, `GET /api/v1/kbs/{kb}/graph/intelligence`, `GET /api/v1/kbs/{kb}/entities`, `GET /api/v1/kbs/{kb}/entities/{entity_id}/similarity`(SQLite 저장 벡터 코사인 유사도, LLM/임베딩 호출 없음), `GET /api/v1/kbs/{kb}/entities/{entity_id}/wikidata-export`, `GET /api/v1/kbs/{kb}/documents/{doc_id}/raw`, `GET /api/v1/kbs/{kb}/documents/{doc_id}/export`, `GET /api/v1/kbs/{kb}/documents/{doc_id}/renditions`, `GET /api/v1/kbs/{kb}/contributions`, `GET /api/v1/kbs/{kb}/members`, `GET /api/v1/kbs/{kb}/bridge-suggestions` (참고: `POST /api/v1/kbs/{kb}/search`는 `entity_search`가 FTS/정확 일치만 부분 미러링하며 문서 검색·벡터/하이브리드 모드는 없다; 반대로 `graph_context`·`contrib_candidates`는 MCP 전용 결정론적 도구이다).
+  - **`write` 경로(`write` 스코프) 중 MCP 미지원**: `DELETE /api/v1/kbs/{kb}/contributions/{number}`, `POST /api/v1/kbs/{kb}/contributions/{number}/retry`, `POST /api/v1/federation/publish`, `POST /api/v1/federation/withdraw`.
+- **[코드] OpenAPI 설명문 과거 도구명 지연**: `src/claire/api/v1/openapi.py::MCP_DESCRIPTION`에는 과거 도구명(`extract_sources`, `extract_renew`, `extract_get_source`)이 남아 있고 현행 도구명(`extract_queue`, `extract_read`, `layer_list`, `bridge_list`)과 차이가 존재한다(`openapi.yaml`과 함께 별도 정비 대상).
 
 ---
 

@@ -101,10 +101,6 @@
   <aside id="docs" class="workspace-pane lc0" aria-label="${t:ws.list.docs_label}" data-list="docs" tabindex="0">
     <div class="dhead">
       <div class="docsearch-stat-row">
-        <div id="listswitch" class="list-switch" role="group" data-i18n-aria-label="list.switch">
-          <button type="button" class="list-switch-btn" data-list="docs" aria-pressed="true" onclick="setListOverride('docs')" data-i18n="list.documents">Documents</button>
-          <button type="button" class="list-switch-btn" data-list="entities" aria-pressed="false" onclick="setListOverride('entities')" data-i18n="list.entities">Entities</button>
-        </div>
         <span id="listtitle" class="list-title">${t:list.documents}</span>
         <span id="stat" role="status" aria-live="polite">${t:ws.list.loading}</span>
         <button id="docclose" class="doc-drawer-close" type="button" onclick="closeDocDrawer(true)" title="${t:ws.list.close}" aria-label="${t:ws.list.close}">✕</button>
@@ -138,8 +134,10 @@
     <div id="enttools">
       <div class="entsort" role="group" aria-label="${t:ws.list.entity_sort}">
         <button type="button" class="entsort-btn active" data-sort="degree" aria-pressed="true" onclick="setEntitySort('degree')">${t:ws.list.sort_degree}</button>
+        <button type="button" class="entsort-btn" data-sort="docs" aria-pressed="false" onclick="setEntitySort('docs')">${t:ws.list.sort_docs}</button>
         <button type="button" class="entsort-btn" data-sort="name" aria-pressed="false" onclick="setEntitySort('name')">${t:ws.list.sort_name}</button>
       </div>
+      <div id="entsort-hint" class="entsort-hint" aria-live="polite">${t:ws.list.sort_hint_degree}</div>
       <div id="entchips" role="status" aria-live="polite" hidden></div>
     </div>
     <div id="entlist" role="list" aria-label="${t:ws.list.entities_label}"></div>
@@ -219,10 +217,10 @@
           <section class="home-card home-mapcard" id="home-map" aria-labelledby="home-map-title" hidden>
             <header>
               <h2 id="home-map-title" data-i18n="home.map.header">Knowledge map</h2>
-              <button type="button" class="home-card-link" id="home-open-graph-btn" data-i18n="home.map.open_graph" onclick="setCenterView('graph')">Open graph ›</button>
+              <button type="button" class="home-card-link" id="home-open-graph-btn" data-i18n="home.map.open_graph" onclick="openEntitiesWithGraphDock()">Open graph ›</button>
             </header>
             <div class="home-map-body">
-              <div class="home-mini" id="home-minimap" role="button" tabindex="0" onclick="setCenterView('graph')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();setCenterView('graph');}">
+              <div class="home-mini" id="home-minimap" role="button" tabindex="0" onclick="openEntitiesWithGraphDock()" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openEntitiesWithGraphDock();}">
                 <canvas id="home-minimap-canvas"></canvas>
                 <div class="home-mini-hint" id="home-minimap-hint" data-i18n="home.map.mini_hint">Click to open the full interactive graph</div>
               </div>
@@ -269,40 +267,51 @@
         </div>
       </div>
     </section>
-    <section id="netwrap" class="workspace-pane" role="tabpanel" aria-labelledby="tab-graph" tabindex="0">
-      <div id="legendbar" aria-label="${t:ws.graph.legend}"></div>
-      <div id="graphdocnav" aria-label="${t:ws.graph.doc_nav}">
-        <button id="graphdocpick" aria-haspopup="dialog" aria-expanded="false"
-          aria-controls="graphdocmenu" onclick="toggleGraphDocPicker()">
-          <span id="graphdoclabel">${t:ws.graph.all}</span><span aria-hidden="true">⌄</span>
-        </button>
-        <div id="graphdocmenu" role="dialog" aria-label="${t:ws.graph.doc_menu}"
-          aria-hidden="true" inert hidden>
-          <label class="sr-only" for="graphdocq">${t:ws.graph.doc_search}</label>
-          <input id="graphdocq" placeholder="${t:ws.graph.doc_search_placeholder}"
-            oninput="renderGraphDocPicker(this.value)"/>
-          <div id="graphdoclist"></div>
+    <section id="entity-workspace" class="workspace-pane" role="region" aria-label="${t:ws.view.graph_title}" tabindex="0">
+      <div id="entws-topbar" class="entws-topbar">
+        <div class="entws-tabs" role="tablist" aria-label="${t:ws.view.graph_title}">
+          <button type="button" id="entws-tab-detail" class="entws-tab-btn" role="tab" data-ws-tab="detail" aria-selected="true" onclick="ClaireWorkspaceGraph && ClaireWorkspaceGraph.setWorkspaceTab('detail')" data-i18n="ws.entws.tab_detail">${t:ws.entws.tab_detail}</button>
+          <button type="button" id="entws-tab-audit" class="entws-tab-btn" role="tab" data-ws-tab="audit" aria-selected="false" onclick="ClaireWorkspaceGraph && ClaireWorkspaceGraph.setWorkspaceTab('audit')">
+            <span data-i18n="ws.entws.tab_audit">${t:ws.entws.tab_audit}</span>
+            <span id="entws-audit-badge" class="entws-tab-badge" hidden>0</span>
+          </button>
+          <button type="button" id="entws-tab-paths" class="entws-tab-btn" role="tab" data-ws-tab="paths" aria-selected="false" onclick="ClaireWorkspaceGraph && ClaireWorkspaceGraph.setWorkspaceTab('paths')" data-i18n="ws.entws.tab_paths">${t:ws.entws.tab_paths}</button>
+          <button type="button" id="entws-tab-candidates" class="entws-tab-btn" role="tab" data-ws-tab="candidates" aria-selected="false" onclick="ClaireWorkspaceGraph && ClaireWorkspaceGraph.setWorkspaceTab('candidates')" data-i18n="ws.entws.tab_candidates">${t:ws.entws.tab_candidates}</button>
+        </div>
+        <div class="entws-top-actions">
+          <button type="button" id="entws-filter-toggle" class="ws-btn" aria-expanded="false" aria-controls="entws-filter-drawer" onclick="toggleEntwsFilters()" data-i18n-title="ws.entws.filter_title" title="${t:ws.entws.filter_title}">
+            <span class="btn-icon" data-icon="layers"></span> <span data-i18n="ws.entws.filter_btn">${t:ws.entws.filter_btn}</span>
+          </button>
+          <button type="button" id="toggle-entity-dock-btn" class="ws-btn" aria-pressed="false" aria-controls="entity-dock" onclick="toggleEntityDock()">
+            <span class="btn-icon" data-icon="graph"></span> <span id="toggle-entity-dock-label">${t:ws.dock.open}</span>
+          </button>
         </div>
       </div>
-      <div id="gctxrow"><button type="button" id="gctxbtn" hidden aria-controls="detailpane" onclick="openContextPanel()" title="${t:nav.context_open}" aria-label="${t:nav.context_open}"><svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h11v9h-11zM10 3.5v9"/></svg></button></div>
-      <div id="net" aria-label="${t:ws.view.graph_title}"></div>
-      <div id="graphnotice" role="status" aria-live="polite"></div>
-      <div id="degctl" aria-label="${t:ws.graph.degree_filter}">
-        <label for="fslider" class="deg-label" title="${t:ws.graph.degree_min}">≥<b id="fmin">0</b></label>
-        <div id="degpresets" class="deg-presets" aria-label="${t:ws.graph.degree_presets}">
-          <button type="button" class="deg-preset-btn" data-deg="5" onclick="setDeg(5)" title="${t:ws.graph.degree_5}">5+</button>
-          <button type="button" class="deg-preset-btn" data-deg="2" onclick="setDeg(2)" title="${t:ws.graph.degree_2}">2+</button>
-          <button type="button" class="deg-preset-btn" data-deg="1" onclick="setDeg(1)" title="${t:ws.graph.degree_1}">1+</button>
-          <button type="button" class="deg-preset-btn active" data-deg="0" onclick="setDeg(0)" title="${t:ws.graph.degree_0}">0+</button>
+      <div id="entws-filter-drawer" class="entws-filter-drawer" hidden>
+        <div class="entws-filter-row">
+          <span class="entws-filter-label" data-i18n="ws.entws.density_label">${t:ws.entws.density_label}</span>
+          <div id="entws-strength-group" class="ws-seg-group" role="group" aria-label="${t:ws.strength.aria}">
+            <button type="button" class="ws-btn" data-ws-strength="all" aria-pressed="true" onclick="ClaireWorkspaceGraph && ClaireWorkspaceGraph.setStrengthFilter('all')">${t:ws.strength.all}</button>
+            <button type="button" class="ws-btn" data-ws-strength="balanced" aria-pressed="false" onclick="ClaireWorkspaceGraph && ClaireWorkspaceGraph.setStrengthFilter('balanced')">${t:ws.strength.balanced}</button>
+            <button type="button" class="ws-btn" data-ws-strength="core" aria-pressed="false" onclick="ClaireWorkspaceGraph && ClaireWorkspaceGraph.setStrengthFilter('core')">${t:ws.strength.core}</button>
+          </div>
+          <label class="entws-switch-label" for="entws-inferred-switch">
+            <input id="entws-inferred-switch" type="checkbox" switch checked onchange="setShowInferredEdges(this.checked)"/>
+            <span data-i18n="ws.entws.include_inferred">${t:ws.entws.include_inferred}</span>
+          </label>
+          <div id="entws-origin-chips" class="entws-origin-chips" role="group">
+            <button type="button" class="ws-btn" data-ws-origin="all" aria-pressed="true" onclick="setInferredOriginFilter('all')">${t:ws.entws.origin_all}</button>
+            <button type="button" class="ws-btn" data-ws-origin="asserted" aria-pressed="false" onclick="setInferredOriginFilter('asserted')">${t:ws.entws.origin_asserted}</button>
+            <button type="button" class="ws-btn" data-ws-origin="symmetry" aria-pressed="false" onclick="setInferredOriginFilter('symmetry')">${t:ws.entws.origin_symmetry}</button>
+            <button type="button" class="ws-btn" data-ws-origin="transitivity" aria-pressed="false" onclick="setInferredOriginFilter('transitivity')">${t:ws.entws.origin_transitive}</button>
+          </div>
         </div>
-        <input id="fslider" type="range" orient="vertical" min="0" max="0" value="0" oninput="setDeg(this.value)" aria-label="${t:ws.graph.degree_min}" title="${t:ws.graph.degree_slider}"/>
+        <div class="entws-filter-row" id="entws-rel-row">
+          <span class="entws-filter-label" data-i18n="ws.entws.rel_filter_label">${t:ws.entws.rel_filter_label}</span>
+          <div id="entws-rel-chips" class="entws-rel-chips"></div>
+        </div>
       </div>
-      <div id="zoomctl" aria-label="${t:ws.graph.camera}">
-        <button onclick="zoomBtn(1)" title="${t:ws.graph.zoom_in}" aria-label="${t:ws.graph.zoom_in_label}">+</button>
-        <button onclick="zoomBtn(-1)" title="${t:ws.graph.zoom_out}" aria-label="${t:ws.graph.zoom_out_label}">−</button>
-        <button onclick="fitGraphContext()" title="${t:ws.graph.fit_context}" aria-label="${t:ws.graph.fit_context}">⌖</button>
-        <button onclick="resetGraphCamera()" title="${t:ws.graph.fit_all}" aria-label="${t:ws.graph.fit_all}">↺</button>
-      </div>
+      <div id="entws-body" class="entws-body"></div>
     </section>
     <section id="matrixwrap" class="workspace-pane" role="region" aria-label="${t:ws.cockpit.title}">
       <div id="matrix-topbar" class="cockpit-header">
@@ -469,11 +478,82 @@
       </div>
     </div>
     <div id="drawerscroll">
-      <div id="synthchips"></div>
       <div id="panel"></div>
       <div id="drawerfooter">
         <a id="repolink" class="sec" href="__SOURCE_BASE_URL__" target="_blank" rel="noopener noreferrer" title="${t:ws.ctx.repo_title} (__GITHUB_REPOSITORY__)" aria-label="${t:ws.ctx.repo_label}" style="display:inline-flex;align-items:center;gap:4px;text-decoration:none;padding:3px 8px;border:1px solid var(--border);border-radius:4px;font-size:12px;color:var(--sec-fg);background:var(--sec-bg);margin-left:auto;flex-shrink:0"><span class="btn-icon" data-icon="link"></span> <span class="btn-label">GitHub</span></a>
       </div>
+    </div>
+  </aside>
+  <aside id="entity-dock" aria-label="${t:ws.dock.aria}" tabindex="-1" aria-hidden="true" inert>
+    <div id="entity-dock-head" class="entity-dock-head">
+      <strong class="entity-dock-title" data-i18n="ws.dock.title">${t:ws.dock.title}</strong>
+      <div class="entity-dock-tools">
+        <button id="dock-width-toggle" type="button" class="ws-btn ws-btn-sm" aria-pressed="false" onclick="toggleEntityDockWidth()" data-i18n="ws.dock.width_wide">${t:ws.dock.width_wide}</button>
+        <button id="entity-dock-close" type="button" class="ws-btn ws-btn-sm" onclick="closeEntityDock()" aria-label="${t:ws.dock.close}" title="${t:ws.dock.close}"><svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
+      </div>
+    </div>
+    <div id="dock-tabs" class="dock-tabs" role="tablist" aria-label="${t:ws.dock.aria}">
+      <button type="button" id="dock-tab-graph" class="dock-tab-btn" role="tab" data-dock-view="graph" aria-selected="true" onclick="ClaireWorkspaceGraph && ClaireWorkspaceGraph.setDockView('graph')" data-i18n="ws.dock.tab_graph">${t:ws.dock.tab_graph}</button>
+      <button type="button" id="dock-tab-bridge" class="dock-tab-btn" role="tab" data-dock-view="bridge" aria-selected="false" onclick="ClaireWorkspaceGraph && ClaireWorkspaceGraph.setDockView('bridge')" data-i18n="ws.dock.tab_bridge">${t:ws.dock.tab_bridge}</button>
+      <button type="button" id="dock-tab-witness" class="dock-tab-btn" role="tab" data-dock-view="witness" aria-selected="false" onclick="ClaireWorkspaceGraph && ClaireWorkspaceGraph.setDockView('witness')" data-i18n="ws.dock.tab_witness">${t:ws.dock.tab_witness}</button>
+      <button type="button" id="dock-tab-queue" class="dock-tab-btn" role="tab" data-dock-view="queue" aria-selected="false" onclick="ClaireWorkspaceGraph && ClaireWorkspaceGraph.setDockView('queue')">
+        <span data-i18n="ws.dock.tab_queue">${t:ws.dock.tab_queue}</span>
+        <span id="dock-queue-badge" class="entws-tab-badge" hidden>0</span>
+      </button>
+    </div>
+    <div id="entity-dock-body" class="entity-dock-body">
+      <div id="dock-card-slot" class="dock-card-slot" hidden></div>
+      <div id="dock-pane-graph" class="dock-pane" data-dock-pane="graph">
+        <div id="dock-graph-header" class="dock-graph-header">
+          <div id="dock-mapmodebar" class="ws-seg-group" role="group" aria-label="${t:ws.dock.tab_graph}">
+            <button type="button" class="ws-btn ws-btn-sm" data-dock-mapmode="atlas" aria-pressed="true" onclick="ClaireWorkspaceGraph && ClaireWorkspaceGraph.setMapViewMode('atlas')" title="${t:ws.map_mode.atlas_title}">${t:ws.dock.mode_atlas}</button>
+            <button type="button" class="ws-btn ws-btn-sm" data-dock-mapmode="meta" aria-pressed="false" onclick="ClaireWorkspaceGraph && ClaireWorkspaceGraph.setMapViewMode('meta')" title="${t:ws.map_mode.meta_title}">${t:ws.dock.mode_meta}</button>
+          </div>
+          <label class="dock-contours-label" for="dock-contours-switch" title="${t:ws.dock.contours_title}">
+            <input id="dock-contours-switch" type="checkbox" switch onchange="ClaireWorkspaceGraph && ClaireWorkspaceGraph.setShowUnitContours(this.checked)"/>
+            <span data-i18n="ws.dock.contours">${t:ws.dock.contours}</span>
+          </label>
+          <button type="button" id="dock-focus-btn" class="ws-btn ws-btn-sm" hidden aria-pressed="false" onclick="ClaireWorkspaceGraph && ClaireWorkspaceGraph.toggleDockFocus()" title="${t:ws.dock.focus_title}">${t:ws.dock.focus_btn}</button>
+        </div>
+        <section id="netwrap" class="workspace-pane" role="tabpanel" aria-labelledby="dock-tab-graph" tabindex="0">
+          <div id="legendbar" aria-label="${t:ws.graph.legend}"></div>
+          <div id="graphdocnav" aria-label="${t:ws.graph.doc_nav}">
+            <button id="graphdocpick" aria-haspopup="dialog" aria-expanded="false"
+              aria-controls="graphdocmenu" onclick="toggleGraphDocPicker()">
+              <span id="graphdoclabel">${t:ws.graph.all}</span><span aria-hidden="true">⌄</span>
+            </button>
+            <div id="graphdocmenu" role="dialog" aria-label="${t:ws.graph.doc_menu}"
+              aria-hidden="true" inert hidden>
+              <label class="sr-only" for="graphdocq">${t:ws.graph.doc_search}</label>
+              <input id="graphdocq" placeholder="${t:ws.graph.doc_search_placeholder}"
+                oninput="renderGraphDocPicker(this.value)"/>
+              <div id="graphdoclist"></div>
+            </div>
+          </div>
+          <div id="gctxrow"><button type="button" id="gctxbtn" hidden aria-controls="entity-dock" onclick="openContextPanel()" title="${t:ws.dock.open}" aria-label="${t:ws.dock.open}"><svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h11v9h-11zM10 3.5v9"/></svg></button></div>
+          <div id="net" aria-label="${t:ws.view.graph_title}"></div>
+          <div id="graphnotice" role="status" aria-live="polite"></div>
+          <div id="degctl" aria-label="${t:ws.graph.degree_filter}">
+            <label for="fslider" class="deg-label" title="${t:ws.graph.degree_min}">≥<b id="fmin">0</b></label>
+            <div id="degpresets" class="deg-presets" aria-label="${t:ws.graph.degree_presets}">
+              <button type="button" class="deg-preset-btn" data-deg="5" onclick="setDeg(5)" title="${t:ws.graph.degree_5}">5+</button>
+              <button type="button" class="deg-preset-btn" data-deg="2" onclick="setDeg(2)" title="${t:ws.graph.degree_2}">2+</button>
+              <button type="button" class="deg-preset-btn" data-deg="1" onclick="setDeg(1)" title="${t:ws.graph.degree_1}">1+</button>
+              <button type="button" class="deg-preset-btn active" data-deg="0" onclick="setDeg(0)" title="${t:ws.graph.degree_0}">0+</button>
+            </div>
+            <input id="fslider" type="range" orient="vertical" min="0" max="0" value="0" oninput="setDeg(this.value)" aria-label="${t:ws.graph.degree_min}" title="${t:ws.graph.degree_slider}"/>
+          </div>
+          <div id="zoomctl" aria-label="${t:ws.graph.camera}">
+            <button onclick="zoomBtn(1)" title="${t:ws.graph.zoom_in}" aria-label="${t:ws.graph.zoom_in_label}">+</button>
+            <button onclick="zoomBtn(-1)" title="${t:ws.graph.zoom_out}" aria-label="${t:ws.graph.zoom_out_label}">−</button>
+            <button onclick="fitGraphContext()" title="${t:ws.graph.fit_context}" aria-label="${t:ws.graph.fit_context}">⌖</button>
+            <button onclick="resetGraphCamera()" title="${t:ws.graph.fit_all}" aria-label="${t:ws.graph.fit_all}">↺</button>
+          </div>
+        </section>
+      </div>
+      <div id="dock-pane-bridge" class="dock-pane" data-dock-pane="bridge" hidden></div>
+      <div id="dock-pane-witness" class="dock-pane" data-dock-pane="witness" hidden></div>
+      <div id="dock-pane-queue" class="dock-pane" data-dock-pane="queue" hidden></div>
     </div>
   </aside>
 </div>

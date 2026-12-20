@@ -113,15 +113,15 @@ test.describe('User Home fixed navigation paths and browser history', () => {
 
     await entRowX.click();
     await expect(page).toHaveURL(new RegExp(`${userPrefix}/graph/${encodeURIComponent(entX.id)}$`));
-    await expect(page.locator('#panel h2')).toContainText('Alpha Harbor');
+    await expect(page.locator('#entws-body h1.entws-hero-title')).toContainText('Alpha Harbor');
 
     await entRowY.click();
     await expect(page).toHaveURL(new RegExp(`${userPrefix}/graph/${encodeURIComponent(entY.id)}$`));
-    await expect(page.locator('#panel h2')).toContainText('Beta Lighthouse');
+    await expect(page.locator('#entws-body h1.entws-hero-title')).toContainText('Beta Lighthouse');
 
     await page.goBack();
     await expect(page).toHaveURL(new RegExp(`${userPrefix}/graph/${encodeURIComponent(entX.id)}$`));
-    await expect(page.locator('#panel h2')).toContainText('Alpha Harbor');
+    await expect(page.locator('#entws-body h1.entws-hero-title')).toContainText('Alpha Harbor');
 
     await page.goBack();
     await expect(page).toHaveURL(new RegExp(`${userPrefix}/graph$`));
@@ -141,7 +141,7 @@ test.describe('User Home fixed navigation paths and browser history', () => {
     await page.goto(`${srv.origin}${userPrefix}/graph/${encodeURIComponent(entX.id)}`, { waitUntil: 'domcontentloaded' });
     await page.reload({ waitUntil: 'domcontentloaded' });
     await expect(page.locator('#centertab-graph')).toHaveAttribute('aria-current', 'page');
-    await expect(page.locator('#panel h2')).toContainText('Alpha Harbor');
+    await expect(page.locator('#entws-body h1.entws-hero-title')).toContainText('Alpha Harbor');
 
     // JSON fetch with Accept: application/json vs browser navigation HTML on /graph.
     const apiGraph = await page.evaluate(async (url) => {

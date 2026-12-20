@@ -1,7 +1,8 @@
 # Phase 2 Design: Declarative TBox, Rule Inference, and Proposition Metadata
 
 - **Document Identifier**: `DESIGN-TBOX-AND-RULE-INFERENCE-20261201`
-- **Status**: Proposed (`SCHEMA_VERSION = 65 -> 66`).
+- **Status**: Implemented (`claire.db` `v66`, extended to `TBOX_VERSION = "tbox-v2"` with 19 classes and 14 relations; verified against `HEAD e4aa3d10`, `SCHEMA_VERSION = 95`): `src/claire/ontology/tbox.py`, `src/claire/ontology/inference.py`, `src/claire/store/inference.py`, `src/claire/store/temporal.py`, `claire tbox-reconcile`, and `/api/admin/graph/tbox/*`. Base-worldview inheritance in Section 1.1 item 1 remains deferred while cross-layer read-only bridges were implemented under [`CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VISUALIZATION_DESIGN.md`](CROSS_LAYER_WORLDVIEW_BRIDGE_AND_25D_VISUALIZATION_DESIGN.md) (`v71`–`v74`).
+- **Implementation**: [`EXTRACTION.md`](../implementation/EXTRACTION.md) (§3), [`GRAPH_ENGINE.md`](../implementation/GRAPH_ENGINE.md), [`COMMANDS.md`](../implementation/COMMANDS.md) (§3.21), [`ACCOUNTS.md`](../implementation/ACCOUNTS.md) (§5.9), [`API_AND_MCP_GUIDE.md`](../implementation/API_AND_MCP_GUIDE.md), [`API_HTTP_CONTRACT.md`](../implementation/API_HTTP_CONTRACT.md), [`SCHEMA_VERSIONING.md`](../implementation/SCHEMA_VERSIONING.md) (`v66`).
 - **Date**: 2026-12-01
 - **Principles**: [`PRINCIPLES.md`](../PRINCIPLES.md) (`A1`–`A4`, `B4`, `C1`–`C4`, `F1`–`F3`, `G1`–`G2`).
 - **Related Documents**:

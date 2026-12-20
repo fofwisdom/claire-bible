@@ -300,15 +300,15 @@ test.describe.serial('Wave 2: Theme & Shared KB Workspace + Document Management'
 
     await entKestrelRow.locator('.entrow').click();
     await expect(page).toHaveURL(new RegExp(`/themes/${themeNum}/graph/${encodeURIComponent(entKestrelId)}$`));
-    await expect(page.locator('#panel h2')).toContainText('Kestrel Pier');
+    await expect(page.locator('#entws-body h1.entws-hero-title')).toContainText('Kestrel Pier');
 
     await entBeaconRow.locator('.entrow').click();
     await expect(page).toHaveURL(new RegExp(`/themes/${themeNum}/graph/${encodeURIComponent(entBeaconId)}$`));
-    await expect(page.locator('#panel h2')).toContainText('Beacon Foundry');
+    await expect(page.locator('#entws-body h1.entws-hero-title')).toContainText('Beacon Foundry');
 
     await page.goBack();
     await expect(page).toHaveURL(new RegExp(`/themes/${themeNum}/graph/${encodeURIComponent(entKestrelId)}$`));
-    await expect(page.locator('#panel h2')).toContainText('Kestrel Pier');
+    await expect(page.locator('#entws-body h1.entws-hero-title')).toContainText('Kestrel Pier');
 
     await page.goBack();
     await expect(page).toHaveURL(new RegExp(`/themes/${themeNum}/graph$`));
@@ -321,7 +321,7 @@ test.describe.serial('Wave 2: Theme & Shared KB Workspace + Document Management'
     await page.goto(`${srv.origin}/themes/${themeNum}/graph/${encodeURIComponent(entKestrelId)}`, { waitUntil: 'domcontentloaded' });
     await page.reload({ waitUntil: 'domcontentloaded' });
     await expect(page.locator('#centertab-graph')).toHaveAttribute('aria-current', 'page');
-    await expect(page.locator('#panel h2')).toContainText('Kestrel Pier');
+    await expect(page.locator('#entws-body h1.entws-hero-title')).toContainText('Kestrel Pier');
 
     await page.goto(`${srv.origin}/themes/${themeNum}/read/${encodeURIComponent(docB1Id)}`, { waitUntil: 'domcontentloaded' });
     await page.reload({ waitUntil: 'domcontentloaded' });

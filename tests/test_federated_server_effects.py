@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -121,7 +122,7 @@ class _Fetcher(media_proxy.MediaFetcher):
     def __init__(self, calls: list[str]) -> None:
         self.calls = calls
 
-    def fetch(self, url: str) -> media_proxy.MediaFetchResult:
+    def fetch(self, url: str, *, fallback_gateways: Sequence[str] = ()) -> media_proxy.MediaFetchResult:
         self.calls.append(url)
         return media_proxy.MediaFetchResult(state="stored", media_type="image/png", body=b"\x89PNG new")
 

@@ -407,6 +407,66 @@
       const renderedContourIds = new Set();
       const knownContourIds = new Set();
 
+      const supernodeCircles = [];
+      for (let i = 0; i < contours.length; i++) {
+        const sc = contours[i];
+        if (sc && sc.kind === 'unit_supernode') {
+          supernodeCircles.push({ idx: i, cx: sc.cx, cy: sc.cy, r: Math.max(sc.halfW || 0, sc.halfH || 0) });
+        }
+      }
+      const visibleNodeCircles = [];
+      if (state.nodes && state.nodes.length) {
+        for (let i = 0; i < state.nodes.length; i++) {
+          const nd = state.nodes[i];
+          if (!nd || !nd.visible || nd.alpha < 0.12 || nd.isSupernodeAnchor) continue;
+          if (nd.sx < -40 || nd.sx > W + 40 || nd.sy < -20 || nd.sy > H + 20) continue;
+          visibleNodeCircles.push(nd);
+        }
+      }
+      const rectHitsCircle = (x, y, w, h, ccx, ccy, cr, pad) => {
+        const r = cr + (pad || 0);
+        const nearX = clamp(ccx, x, x + w);
+        const nearY = clamp(ccy, y, y + h);
+        return Math.hypot(ccx - nearX, ccy - nearY) < r;
+      };
+      const hitsOtherSupernode = (x, y, w, h, selfIdx, pad) => {
+        for (let k = 0; k < supernodeCircles.length; k++) {
+          const orb = supernodeCircles[k];
+          if (orb.idx === selfIdx) continue;
+          if (rectHitsCircle(x, y, w, h, orb.cx, orb.cy, orb.r, pad)) return true;
+        }
+        return false;
+      };
+      const hitsVisibleNode = (x, y, w, h, pad) => {
+        for (let k = 0; k < visibleNodeCircles.length; k++) {
+          const nd = visibleNodeCircles[k];
+          if (rectHitsCircle(x, y, w, h, nd.sx, nd.sy, nd.sr || 4, pad)) return true;
+        }
+        return false;
+      };
+      const rectClipped = (x, y, w, h) => (x < 6 || y < 6 || x + w > W - 6 || y + h > H - 6);
+      const pickBestRimSpot = (candidates, bw, bh, selfContourIdx, allowFallback, selfOrb) => {
+        let bestSoft = null;
+        let bestAny = null;
+        for (let ci = 0; ci < candidates.length; ci++) {
+          const cand = candidates[ci];
+          const cxCand = clamp(cand.x, 8, Math.max(8, W - bw - 8));
+          const cyCand = clamp(cand.y, 8, Math.max(8, H - bh - 8));
+          const hitPlaced = overlaps(cxCand, cyCand, bw, bh, 4);
+          const hitOrb = hitsOtherSupernode(cxCand, cyCand, bw, bh, selfContourIdx, 6);
+          const hitSelf = selfOrb ? rectHitsCircle(cxCand, cyCand, bw, bh, selfOrb.cx, selfOrb.cy, selfOrb.r, 2) : false;
+          const hitNode = hitsVisibleNode(cxCand, cyCand, bw, bh, 8);
+          if (!hitPlaced && !hitOrb && !hitSelf && !hitNode) return { x: cxCand, y: cyCand };
+          if (!hitPlaced && !hitOrb && !hitSelf && !bestSoft) bestSoft = { x: cxCand, y: cyCand };
+          if (allowFallback) {
+            const score = (hitPlaced ? 100 : 0) + (hitOrb ? 60 : 0) + (hitSelf ? 50 : 0) + (hitNode ? 20 : 0) + (rectClipped(cand.x, cand.y, bw, bh) ? 10 : 0) + ci * 0.01;
+            if (!bestAny || score < bestAny.score) bestAny = { x: cxCand, y: cyCand, score };
+          }
+        }
+        if (bestSoft) return bestSoft;
+        return bestAny ? { x: bestAny.x, y: bestAny.y } : null;
+      };
+
       for (let i = 0; i < contours.length; i++) {
         const c = contours[i];
         if (c && c.id) knownContourIds.add(c.id);
@@ -486,8 +546,46 @@
             tw = this._measureText(ctx, displayText, font);
             bw = tw + 14;
           }
-          bx = clamp(c.cx - bw / 2, 8, Math.max(8, W - bw - 8));
-          by = clamp(c.cy + c.halfH + 5, 8, Math.max(8, H - bh - 8));
+          // Test candidate perimeter angles around the orb rim, preferring outward angles away from neighboring supernodes.
+          let neighCount = 0;
+          let neighCx = 0;
+          let neighCy = 0;
+          for (let oi = 0; oi < supernodeCircles.length; oi++) {
+            if (supernodeCircles[oi].idx === i) continue;
+            neighCx += supernodeCircles[oi].cx;
+            neighCy += supernodeCircles[oi].cy;
+            neighCount++;
+          }
+          const hasOutward = neighCount > 0;
+          const outAng = hasOutward ? Math.atan2(c.cy - neighCy / neighCount, c.cx - neighCx / neighCount) : Math.PI * 0.5;
+          const rimR = Math.max(c.halfW, c.halfH) + 8;
+          const angleDefs = [];
+          const stepCount = 12;
+          for (let ai = 0; ai < stepCount; ai++) {
+            const ang = (ai / stepCount) * Math.PI * 2;
+            const cosA = Math.cos(ang);
+            const sinA = Math.sin(ang);
+            const diffOut = hasOutward ? Math.abs(Math.atan2(Math.sin(ang - outAng), Math.cos(ang - outAng))) : 0;
+            // Favor bottom/top horizontal placements when outward clearance ties.
+            const axisBias = (Math.abs(sinA) > 0.85 ? (sinA > 0 ? 0 : 0.25) : 0.9 + Math.abs(cosA) * 0.35);
+            angleDefs.push({ ang, cosA, sinA, rank: axisBias + diffOut * 0.55 });
+          }
+          angleDefs.sort((a, b) => a.rank - b.rank);
+          const orbCandidates = [];
+          for (let ai = 0; ai < angleDefs.length; ai++) {
+            const { cosA, sinA } = angleDefs[ai];
+            const anchorX = c.cx + cosA * rimR;
+            const anchorY = c.cy + sinA * rimR;
+            orbCandidates.push({
+              x: anchorX + (clamp(cosA * 1.45, -1, 1) * 0.5 - 0.5) * bw,
+              y: anchorY + (clamp(sinA * 1.45, -1, 1) * 0.5 - 0.5) * bh,
+            });
+          }
+          const chosenOrbSpot = pickBestRimSpot(orbCandidates, bw, bh, i, isTopPriority, { cx: c.cx, cy: c.cy, r: Math.max(c.halfW, c.halfH) });
+          if (!chosenOrbSpot) continue;
+          bx = chosenOrbSpot.x;
+          by = chosenOrbSpot.y;
+          placedByCandidate = true;
         } else if (kind === 'ring_guide') {
           bx = clamp(c.cx - bw / 2, 8, Math.max(8, W - bw - 8));
           by = clamp(c.cy - c.halfH - bh / 2, 8, Math.max(8, H - bh - 8));
@@ -527,18 +625,28 @@
             bw = tw + 14;
           }
           if (c.crestX != null && c.pts) {
-            const cands = Array.isArray(c.crestCandidates) && c.crestCandidates.length ? c.crestCandidates : [[c.crestX, c.crestY]];
-            for (let ci = 0; ci < cands.length; ci++) {
-              const cxCand = clamp(cands[ci][0] - bw / 2, 8, Math.max(8, W - bw - 8));
-              const cyCand = clamp(cands[ci][1] - bh * 0.55, 8, Math.max(8, H - bh - 8));
-              if (isTopPriority || !overlaps(cxCand, cyCand, bw, bh, 4)) {
-                bx = cxCand;
-                by = cyCand;
-                placedByCandidate = true;
-                break;
-              }
+            const rawCands = Array.isArray(c.crestCandidates) && c.crestCandidates.length ? c.crestCandidates : [[c.crestX, c.crestY]];
+            const rimCands = [];
+            for (let ci = 0; ci < rawCands.length; ci++) {
+              const px = rawCands[ci][0];
+              const py = rawCands[ci][1];
+              const vx = px - c.cx;
+              const vy = py - c.cy;
+              const vlen = Math.hypot(vx, vy) || 1;
+              const nx = vx / vlen;
+              const ny = vy / vlen;
+              const ox = px + nx * 6;
+              const oy = py + ny * 6;
+              rimCands.push({
+                x: ox + (nx * 0.35 - 0.5) * bw,
+                y: oy + (ny * 0.35 - 0.5) * bh,
+              });
             }
-            if (!placedByCandidate) continue;
+            const chosenHullSpot = pickBestRimSpot(rimCands, bw, bh, i, isTopPriority);
+            if (!chosenHullSpot) continue;
+            bx = chosenHullSpot.x;
+            by = chosenHullSpot.y;
+            placedByCandidate = true;
           } else {
             bx = clamp(c.cx - bw / 2, 8, Math.max(8, W - bw - 8));
             by = clamp(c.cy - c.halfH - bh * 0.45, 8, Math.max(8, H - bh - 8));
@@ -637,14 +745,17 @@
     _drawNodeLabels(ctx, state, family, halo, defaultFg, lodTier, isLite, W, H, placed, overlaps) {
       const nodes = state.nodes;
       const focusAmount = state.focusAmount || 0;
-      const hoverLabelScale = state.hoverLabelScale || 1.45;
+      const hoverLabelScale = state.hoverLabelScale || 1.7;
       const maxLabelsOpt = state.maxLabels || 180;
+      const labelZoom = state.labelZoom != null ? +state.labelZoom : 0.8;
+      const maxChars = state.labelMaxChars != null ? +state.labelMaxChars : 28;
+      const detail = (state.scale || 1) >= labelZoom;
 
       const cands = [];
       for (let i = 0; i < nodes.length; i++) {
         const nd = nodes[i];
         if (!nd || !nd.visible || nd.alpha < 0.08 || !nd.label) continue;
-        if (nd.sx < -48 || nd.sx > W + 48 || nd.sy < -28 || nd.sy > H + 28) continue;
+        if (nd.sx < -40 || nd.sx > W + 40 || nd.sy < -20 || nd.sy > H + 20) continue;
 
         const isHover = !!nd.isHovered;
         const isSelected = !!nd.isSelected;
@@ -656,15 +767,9 @@
         const isNearHover = !!nd.isNearHover;
         const basePri = nd.labelPriority != null ? +nd.labelPriority : (nd.degree || 0) * 10;
 
-        // Astronomy 3-scale semantic zoom LOD gating
-        const alwaysShow = isHover || isSelected || isTrail || isAnchor || isHub || isLit || isRemoteAnchor || isNearHover;
-        if (isLite) {
-          if (!alwaysShow && basePri < 80) continue;
-        } else if (lodTier === 'allsky') {
-          if (!alwaysShow && basePri < 75) continue;
-        } else if (lodTier === 'constellation') {
-          if (!alwaysShow && basePri < 25 && (nd.degree || 0) < 2) continue;
-        }
+        // 00d13be9 scale < 0.8 gate: hub / selected / hovered / remoteAnchor / nearHover / trail / anchor / lit only.
+        if (!detail && !isHover && !isSelected && !isTrail && !isAnchor && !isHub && !isLit && !isRemoteAnchor && !isNearHover) continue;
+        if (isLite && !isHover && !isSelected && !isTrail && !isAnchor && !isHub && !isLit && !isRemoteAnchor && !isNearHover) continue;
 
         let pri = basePri;
         if (isRemoteAnchor) pri += 5e5;
@@ -680,11 +785,9 @@
 
       cands.sort((a, b) => b[0] - a[0]);
 
-      const areaMax = Math.max(18, Math.round((W * H) / 13500));
-      const lodCap = lodTier === 'allsky' ? 28 : (lodTier === 'constellation' ? 56 : 110);
-      const maxLabels = isLite ? Math.min(24, maxLabelsOpt) : Math.min(maxLabelsOpt, areaMax, lodCap);
+      const maxLabels = isLite ? Math.min(24, maxLabelsOpt) : Math.min(maxLabelsOpt, Math.max(24, Math.round((W * H) / 6500)));
 
-      // Build lightweight circle boxes for visible nodes so non-hovered labels prefer open space over node circles.
+      // Node-circle collision boxes so labels never overlap node dots (except hovered node).
       const nodeCircles = [];
       for (let i = 0; i < nodes.length; i++) {
         const nd = nodes[i];
@@ -697,8 +800,8 @@
         for (let k = 0; k < nodeCircles.length; k++) {
           const other = nodeCircles[k];
           if (other.idx === selfIdx) continue;
-          const r = other.sr + 2;
-          if (other.sx + r > x && other.sx - r < x + w && other.sy + r > y && other.sy - r < y + h) {
+          const rad = other.sr + 2;
+          if (other.sx + rad > x && other.sx - rad < x + w && other.sy + rad > y && other.sy - rad < y + h) {
             return true;
           }
         }
@@ -715,98 +818,69 @@
         const isHover = !!nd.isHovered;
         const isSelected = !!nd.isSelected;
         const isTrail = (nd.trailIndex || 0) > 0;
-        const isBold = !!(nd.labelBold || isSelected || isHover || nd.isAnchor || isTrail);
+        const isHub = !!nd.isHub;
 
-        // Minimum 12px readable floor (enforced by #21 / HD12).
-        const basePx = Math.max(12, nd.labelFontSize != null ? +nd.labelFontSize : 12);
+        // 00d13be9 single-line label sizing: 10 - 13.5 px (+0.5 for hub), scaled smoothly on hover.
+        const fs = nd.labelFontSize != null ? +nd.labelFontSize : 12;
+        const basePx = clamp(10 + (fs - 11) * 0.45, 10, 13.5) + (isHub ? 0.5 : 0);
         const px = basePx * (isHover ? lerp(1, hoverLabelScale, Math.max(focusAmount, 0.5)) : 1);
-        const lineH = Math.round(px * 1.24);
-        const font = (isBold ? '600 ' : '400 ') + px.toFixed(1) + 'px ' + family;
+        const font = (isSelected ? '600 ' : '400 ') + px.toFixed(1) + 'px ' + family;
         ctx.font = font;
-        const measureFn = s => this._measureText(ctx, s, font);
 
-        const isIdleOverview = !isHover && !isSelected && (lodTier === 'allsky' || lodTier === 'constellation');
-        const maxLinesAllowed = isHover || isSelected ? 3 : (isIdleOverview ? 1 : Math.max(1, nd.labelMaxLines || 2));
-        const tiers = isHover
-          ? [[240, 3], [180, 3]]
-          : (isIdleOverview
-            ? [[140, 1], [104, 1]]
-            : LABEL_TIERS.filter(t => t[1] <= maxLinesAllowed || t[1] === 1));
+        let text = String(nd.label);
+        if (maxChars > 0 && !isHover && !isSelected && text.length > maxChars) {
+          text = text.slice(0, maxChars - 1).trimEnd() + '\u2026';
+        }
+        const tw = this._measureText(ctx, text, font);
+        const bw = tw + 4;
+        const bh = px + 4;
         const r = nd.sr;
         const sx = nd.sx;
         const sy = nd.sy;
 
-        let chosen = null;
-        for (let ti = 0; ti < tiers.length && !chosen; ti++) {
-          const maxW = tiers[ti][0];
-          const maxL = Math.min(tiers[ti][1], maxLinesAllowed);
-          const wrapped = wrapLabel(nd.label, maxW, maxL, measureFn);
-          if (!wrapped.lines.length) continue;
-          const bw = wrapped.width + 6;
-          const bh = wrapped.lines.length * lineH + 4;
-
-          // 5x2 offset grid around node center
-          const spots = [
-            [sx + r + 5, sy - bh / 2],
-            [sx - r - 5 - bw, sy - bh / 2],
-            [sx - bw / 2, sy - r - 4 - bh],
-            [sx - bw / 2, sy + r + 4],
-            [sx + r + 4, sy - r - bh],
-            [sx - r - 4 - bw, sy - r - bh],
-            [sx + r + 4, sy + r + 2],
-            [sx - r - 4 - bw, sy + r + 2],
-            [sx + r + 14, sy - bh / 2],
-            [sx - r - 14 - bw, sy - bh / 2],
+        // Strict 4-cardinal AABB + node-circle collision test; skip on collision except hovered node.
+        const spots = [
+          [sx + r + 4, sy - bh / 2],
+          [sx - r - 4 - bw, sy - bh / 2],
+          [sx - bw / 2, sy - r - 3 - bh],
+          [sx - bw / 2, sy + r + 3],
+        ];
+        let spot = null;
+        for (let si = 0; si < spots.length; si++) {
+          const s = spots[si];
+          if (overlaps(s[0], s[1], bw, bh, 0)) continue;
+          if (!isHover && hitsNodeCircle(s[0], s[1], bw, bh, nd.idx)) continue;
+          spot = s;
+          break;
+        }
+        if (!spot) {
+          if (!isHover) continue;
+          spot = [
+            clamp(spots[0][0], 4, Math.max(4, W - bw - 4)),
+            clamp(spots[0][1], 4, Math.max(4, H - bh - 4)),
           ];
-
-          // First pass: avoid placed rects AND other node circles; second pass: avoid placed rects only.
-          for (let pass = 0; pass < 2 && !chosen; pass++) {
-            for (let si = 0; si < spots.length; si++) {
-              const x = spots[si][0];
-              const y = spots[si][1];
-              if (overlaps(x, y, bw, bh, 4)) continue;
-              if (pass === 0 && !isHover && hitsNodeCircle(x, y, bw, bh, nd.idx)) continue;
-              chosen = { x, y, bw, bh, lines: wrapped.lines };
-              break;
-            }
-          }
         }
 
-        if (!chosen) {
-          if (!isHover && !isSelected && !nd.isAnchor) continue;
-          const fallbackWrap = wrapLabel(nd.label, 220, 2, measureFn);
-          const bw = fallbackWrap.width + 6;
-          const bh = fallbackWrap.lines.length * lineH + 4;
-          const fx = clamp(sx + r + 5, 4, Math.max(4, W - bw - 4));
-          const fy = clamp(sy - bh / 2, 4, Math.max(4, H - bh - 4));
-          chosen = { x: fx, y: fy, bw, bh, lines: fallbackWrap.lines };
-        }
-
-        placed.push([chosen.x, chosen.y, chosen.bw, chosen.bh]);
+        placed.push([spot[0], spot[1], bw, bh]);
         drawn++;
 
         const fc = nd.fontColor ? parseColor(nd.fontColor) : parseColor(defaultFg);
-        const a = clamp(nd.alpha * (nd.alpha < 0.5 ? 0.85 : 1), 0, 1);
-        ctx.lineWidth = isHover ? 3.5 : 3;
+        const a = clamp(nd.alpha * (nd.alpha < 0.5 ? 0.8 : 1), 0, 1);
+        const tx = spot[0] + 2;
+        const ty = spot[1] + bh / 2;
+        ctx.lineWidth = 3;
         ctx.strokeStyle = halo;
         ctx.globalAlpha = a;
+        ctx.strokeText(text, tx, ty);
         ctx.fillStyle = cssColor(fc, 1);
-
-        for (let li = 0; li < chosen.lines.length; li++) {
-          const tx = chosen.x + 3;
-          const ty = chosen.y + 2 + li * lineH + lineH * 0.5;
-          ctx.strokeText(chosen.lines[li], tx, ty);
-          ctx.fillText(chosen.lines[li], tx, ty);
-        }
+        ctx.fillText(text, tx, ty);
         ctx.globalAlpha = 1;
 
-        // Thought Trail step number badge (1, 2, 3, ...)
         if (isTrail) {
           this._drawTrailBadge(ctx, nd.trailIndex, sx - r - 2, sy - r - 2, family, defaultFg, halo);
         }
       }
 
-      // Draw trail badges for any visible trail nodes whose label was not drawn
       for (let i = 0; i < nodes.length; i++) {
         const nd = nodes[i];
         if (!nd || !nd.visible || !(nd.trailIndex > 0) || nd.label) continue;

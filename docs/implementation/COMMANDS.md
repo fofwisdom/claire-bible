@@ -1,6 +1,6 @@
 # Claire Bible 전체 CLI 명령어 레퍼런스 (`COMMANDS.md`)
 
-이 문서는 Claire Bible의 호스트 운영 도구인 **`cb-manuscript`**와 애플리케이션 핵심 CLI인 **`claire`**의 전체 명령어, 옵션, 동작 방식, 그리고 현재 구현 상태 및 제약사항을 상세히 기술한다.
+이 문서는 Claire Bible의 호스트 운영 도구인 **`cb-manuscript`**와 애플리케이션 핵심 CLI인 **`claire`**의 전체 명령어, 옵션, 동작 방식, 그리고 현재 구현 상태 및 제약사항을 상세히 기술한다(기준 커밋: `HEAD e4aa3d10`, `claire.db` v95, `client.db` v26, `auth.db` v12).
 
 ---
 
@@ -296,13 +296,13 @@ v15로 올릴 때 한 계정에 기본 테마(`is_personal=1`)가 둘 이상이�
 
 #### `ingest <payload>`
 URL, 일반 텍스트, 또는 로컬 파일로부터 문서를 수집하고 지식그래프를 구축한다.
-* **사용법**: `claire ingest "https://example.com/article" [-t <theme>] [--expand] [--title "제목"] [--format adoc] [--extraction-mode {provider,client}] [--rendition {concise,academic}]...`
+* **사용법**: `claire ingest "https://example.com/article" [-t <theme>] [--full | --standard] [--effort <level>] [--expand | --no-expand] [--format adoc] [--extraction-mode {provider,client}] [--rendition {concise,academic}]`
 * **주요 옵션**:
   * `-t <theme>`, `--theme <theme>`: 적재 대상 테마 지정 (테마 ID, 일련번호, 또는 레이블 이름 지원). 미지정 시 기본 지식베이스(ID 0)에 적재.
-  * `--expand`: 본문에서 추출된 외부 링크 URL들을 링크 확장 큐(`expand_queue`)에 등록.
-  * `--title <title>`: 자동 추출 제목 대신 수동 제목 지정.
-  * `--format adoc`: 상세 detail 렌더링 포맷 지정.
-  * `--source-type {web,text,youtube,video,discourse,xcom}`: 수집 소스 유형 강제 지정 (video: 비디오 스트림 및 음성 전사).
+  * `--full`, `--full-content`, `--no-truncate` / `--standard`, `--truncate`: 원문 길이 무절단 수집(기본 `--full`) 또는 설정된 길이 제한 절단 수집(`--standard`).
+  * `--effort <level>`, `-e <level>`: LLM 추론 노력 수준 지정 (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`; 활성 프로바이더 지원 범위 검증).
+  * `--expand` / `--no-expand`: 본문에서 추출된 외부 링크 URL들을 링크 확장 큐(`expand_queue`)에 등록하거나 제외.
+  * `--format adoc`: 상세 detail 렌더링 포맷 지정 (`adoc`만 지원, RD23).
   * `--extraction-mode {provider,client}`: 이 적재의 추출 모드(AED4-rev). `provider`는 서버 프로바이더로 즉시 추출하고, `client`는 원문을 에이전트 클라이언트 대기열에 넣는다(`(mode=client-staging)` 출력). 미지정 시 API(서버 프로바이더)가 있으면 `provider`, 없으면 `client`.
   * `--rendition {concise,academic}`: 대표 정리본(기본) 외에 이 정리본도 만든다. 여러 개는 옵션을 되풀이한다. 정리본마다 모델 호출이 한 번 는다. `provider`는 바로 만들고(`RENDITION concise: made`), `client`는 에이전트 클라이언트 작업에 넣는다(`RENDITIONS: queued for the agent client`).
 
@@ -327,10 +327,10 @@ URL, 일반 텍스트, 또는 로컬 파일로부터 문서를 수집하고 지�
 
 #### `search <query>`
 FTS5 전문 검색과 벡터 임베딩 코사인 유사도를 결합한 하이브리드 검색을 수행하고, LLM을 통해 인용 출처가 포함된 종합 답변을 생성한다. `src/claire/cli.py::cmd_search`는 대상 KB의 `kb_id`를 `src/claire/retrieval/query.py::search`에 전달해 `fictional` 공유 KB에서 `[WORLDVIEW: fictional]` 컨텍스트 프레이밍과 허구 세계관 요약 프롬프트를 적용한다. 개인 KB의 컨텍스트에는 KB 전체에 대한 줄이 없고, `fictional` 엔티티·관찰·관계마다 `[fiction]` 표시가 붙으며, 요약 프롬프트는 표시된 진술이 허구 안에서만 참이라고 알린다.
-* **사용법**: `claire search "검색 질의어" [--no-summary] [--limit 10]`
+* **사용법**: `claire search "검색 질의어" [--no-summary] [--limit 8]`
 * **주요 옵션**:
   * `--no-summary`: LLM 종합 요약을 건너뛰고 랭킹된 원본 매칭 엔티티/문서 스니펫만 빠르게 반환.
-  * `--limit <N>`: 검색 결과 상위 노출 개수 (기본값: 5).
+  * `--limit <N>`: 검색 결과 상위 노출 개수 (기본값: 8).
 
 ---
 
@@ -676,7 +676,7 @@ FTS5 전문 검색과 벡터 임베딩 코사인 유사도를 결합한 하이�
 ### 3.9 관측성 및 문제 해결 (Observability, Telemetry & Support Bundle)
 
 * `claire telemetry [--limit N] [--failed] [--doc <ID>] [--provider <name>] [--stats] [--prune <days>] [--json]`:
-  * **물리적 스토리지 격리**: 정본 지식 DB(`claire.db`)와의 쓰기 락 충돌을 100% 방지하기 위해 완전히 독립된 `data/telemetry.db`(WAL 모드)를 사용.[^telemetry-implementation]
+  * **물리적 스토리지 격리**: 정본 지식 DB(`claire.db`)와의 쓰기 락 충돌을 100% 방지하기 위해 완전히 독립된 `data/telemetry.db`(WAL 모드)를 사용.[^telemetry-implementation] `AE8` 이후 `provider_telemetry`의 활성 기록기는 없으며 기존 기록 조회와 `--prune` 정리(`provider_telemetry` 및 `mcp_telemetry` 동시 정리, [`TELEMETRY.md`](TELEMETRY.md) §2)를 유지한다.
   * **Google 정책/가이드라인 차단 진단**: `RECITATION`, `SAFETY`, `RATE_LIMIT_429`, `QUOTA_EXCEEDED`, `MAX_TOKENS`, `INVALID_SCHEMA`, `TIMEOUT`, `ENV_MISSING` 코드를 정밀 자동 분류.
   * **요약 품질 판정**: `REAL_LLM`(정상), `RAW_SLICE_200`(200자 방어 슬라이싱 폴백), `MOCK_PREFIX`(`[mock]` 접두어), `EMPTY` 감지.
   * **옵션**:
@@ -726,8 +726,8 @@ FTS5 전문 검색과 벡터 임베딩 코사인 유사도를 결합한 하이�
 | 명령 | 사용법 | 설명 |
 | :--- | :--- | :--- |
 | `kb list` | `claire kb list [--json]` | 등록된 테마 목록, 활성화 상태, 공개 여부 및 통계(문서/엔티티/관계) 조회 |
-| `kb define` | `claire kb define --label <L> --type {real|fictional} [--desc <D>] [--public\|--private] [--json]` | 신규 테마를 등록하고 단일 DB 내 `knowledge_bases` 테이블 및 테마 파티션을 프로비저닝 |
-| `kb update` | `claire kb update <id_or_label> [--label <L>] [--desc <D>] [--public\|--private] [--json]` | 기존 테마의 레이블, 설명, 공개 여부 수정 |
+| `kb define` | `claire kb define --label <L> --type {real\|fictional} [--desc <D>] [--public\|--private] [--presentation\|--no-presentation] [--json]` | 신규 테마를 등록하고 단일 DB 내 `knowledge_bases` 테이블 및 테마 파티션을 프로비저닝 |
+| `kb update` | `claire kb update <id_or_label> [--label <L>] [--desc <D>] [--public\|--private] [--presentation\|--no-presentation] [--json]` | 기존 테마의 레이블, 설명, 공개 여부, 프레젠테이션 사용 여부 수정 |
 | `kb reset` | `claire kb reset <id> [--apply] [-y\|--yes] [--json]` | 테마 ID와 경로(`/themes/<number>/`)를 보존하고 해당 테마의 내부 데이터(문서, 지식 노드, 관계 등)만 삭제. 기본은 dry-run, `--apply`로 실행 |
 | `kb delete` | `claire kb delete <id> [--purge] [--apply] [--yes] [--json]` | 테마 레지스트리에서 삭제. `--purge` 지정 시 테마 데이터 전체(`kb_id` 기준) 영구 소각. 기본은 dry-run, `--apply`로 실행 (기본 테마 `0`은 삭제 불가) |
 
@@ -807,7 +807,7 @@ The command contributes documents of the personal knowledge base of the admin ac
 | `contribute withdraw` | `claire contribute withdraw <contribution>` | Withdraw a contribution that is not approved. The copy is deleted from the shared knowledge base. |
 | `contribute reputation` | `claire contribute reputation [--json]` | Compute and show the reputation: level, approval rate, and limits. |
 | `contribute rule show` | `claire contribute rule show [--json]` | The automatic rule of the admin account and the switch of the server. |
-| `contribute rule set` | `claire contribute rule set --state <active\|paused> --memberships <on\|off> --mutual <on\|off> --uploads <on\|off> (--theme <theme>... \| --no-themes) [--apply] [--json]` | Set the automatic rule. Each field is necessary. Without `--apply` the command is a dry run: it prints the documents that the rule sends now to each target and changes nothing. With `--apply` it sets the rule and runs it. |
+| `contribute rule set` | `claire contribute rule set --state <active\|paused> [--seed <TYPE:NAME>...] [--exclude <kb>...] --memberships <on\|off> --mutual <on\|off> --uploads <on\|off> (--theme <theme>... \| --no-themes) [--apply] [--json]` | Set the automatic rule (`--seed` and `--exclude` are repeatable). `--state` is required; without `--apply` the command is a dry run: it prints the documents that the rule sends now to each target and changes nothing. With `--apply` it sets the rule and runs it. |
 | `contribute blocks` | `claire contribute blocks [--json]` | The documents with the flag "never contribute". |
 | `contribute block` | `claire contribute block <document> [--json]` | Set the flag "never contribute" of a document. The automatic rule does not send the document. |
 | `contribute unblock` | `claire contribute unblock <document> [--json]` | Remove the flag "never contribute" of a document. |
@@ -973,17 +973,16 @@ The states of a target of `contribute submit`: `visible` (merged), `pending` (wa
 
 ### 3.17 계정 퇴역 이름 초기화 (`release-username`)
 
-소각(`purged`)된 계정의 퇴역한 USERNAME(`username_tombstones`에 존재)에 대해 410 Gone 표식을 해제하고 잔여 참조를 초기화하여 재사용 가능하도록 설정한다.
+**[code]** `HEAD e4aa3d10` 기준 `src/claire/cli.py` 및 `ops/cb_manuscript.py`에는 `account release-username` CLI 서브커맨드가 구현되어 있지 않으며, 관리자 HTTP API(`POST /api/admin/usernames/release`, `src/claire/api/accounts_routes/admin.py::ADMIN_USERNAMES_RELEASE_PATH`)만 구현되어 있다. 이 API는 소각(`purged`)된 계정의 퇴역한 USERNAME(`username_tombstones`에 존재)에 대해 410 Gone 표식을 해제하고 잔여 참조를 초기화하여 재사용 가능하도록 설정한다(`src/claire/store/accounts.py::preview_release_username`, `src/claire/store/accounts.py::release_username`).
 
-* **사용법**:
-  ```bash
-  ./cb-manuscript app account release-username <name>          # Dry-run 미리보기 (기본)
-  ./cb-manuscript app account release-username <name> --apply  # 실제 초기화 실행
+* **설계 예정 CLI(미구현)** (`MULTI_ACCOUNT_NAMESPACE_AND_SINGLE_FQDN_DESIGN.md`):
+  ```text
+  # Not implemented in src/claire/cli.py at HEAD e4aa3d10; use POST /api/admin/usernames/release
+  ./cb-manuscript app account release-username <name> [--apply]
   ```
-  *(관리자 HTTP API: `POST /api/admin/usernames/release`)*
-* **동작 및 원칙**:
-  * **미리보기 기본 (Dry-Run by Default)**: 기본 실행 시 `--dry-run`으로 동작하여 410 Gone 마커(`was_public=1`), 초대 테이블의 예약 잔여(`reserved_username`), 자격증명 정리 대상 등 삭제 대상 잔여 항목 미리보기만 출력한다.
-  * **실행 (`--apply`)**: `--apply` 플래그를 지정해야 `username_tombstones`에 `released_at`, `released_by`가 기록되고 실제 초기화 트랜잭션이 커밋된다.
+* **동작 및 원칙 (`src/claire/store/accounts.py`)**:
+  * **미리보기 기본 (Dry-Run by Default)**: `preview_release_username`은 410 Gone 마커(`was_public=1`), 초대 테이블의 예약 잔여(`reserved_username`), 자격증명 정리 대상 등 삭제 대상 잔여 항목 미리보기만 반환한다.
+  * **실행 (`release_username`)**: 실제 실행 시 `username_tombstones`에 `released_at`, `released_by`가 기록되고 실제 초기화 트랜잭션이 커밋된다.
   * **보안 및 영향**:
     * 과거 외부에 공개된 `/@{name}` 링크나 멘션이 존재할 경우, 이름 초기화 후 신규 가입한 다른 사용자 계정으로 연결될 수 있으므로 신중한 적용이 요구된다.
     * 초기화 후 동일한 이름으로 새로 가입한 사용자는 완전히 새로운 `account_id`와 `public_id`를 발급받으며 과거 계정의 데이터나 권한에 접근할 수 없다.
@@ -1041,8 +1040,8 @@ The states of a target of `contribute submit`: `visible` (merged), `pending` (wa
   ```
   - **[code]** On the host, `_app_guard_reason` blocks `tbox-reconcile --apply` as a maintenance command that modifies persistent data. Thus, `--apply` requires `./cb-manuscript app --advanced tbox-reconcile --apply ...`. Dry-run runs without `--advanced`.
 * **동작 및 옵션 (`[코드]`)**:
-  - **Default dry-run (`--dry-run`)**: **[code]** Opens the existing database read-only (`connect_existing(..., readonly=True)`) and checks `require_current_schema(conn)` (fails if missing or pre-`v67`). Writes nothing.
-  - **`--apply`**: **[code]** Uses `needs_init` gating so already-`v67` multi-KB databases do not re-run `init_db` across unrelated KBs. The command backfills unmirrored relation propositions and adds missing 1-hop `RULE_SYMMETRY` and bounded `RULE_TRANSITIVE` edges. It also tags or clears `contradiction_group_id` with `RULE_CONTRADICTION`.
+  - **Default dry-run (`--dry-run`)**: **[code]** Opens the existing database read-only (`src/claire/store/db.py::connect_existing(..., readonly=True)`) and checks `src/claire/store/db.py::require_current_schema` (fails if missing or not at current `SCHEMA_VERSION` = `95` / `SCHEMA_LINEAGE`). Writes nothing.
+  - **`--apply`**: **[code]** Uses `needs_init` gating so multi-KB databases already at current `SCHEMA_VERSION` (`95`) and `SCHEMA_LINEAGE` do not re-run `init_db` across unrelated KBs. The command backfills unmirrored relation propositions and adds missing 1-hop `RULE_SYMMETRY` and bounded `RULE_TRANSITIVE` edges. It also tags or clears `contradiction_group_id` with `RULE_CONTRADICTION`.
   - **`--kb <kb>`**: **[code]** Accepts `"personal"`, an external 18-digit KB number, an internal ID, or an exact label. Omit `--kb` to scan all KBs independently.
   - **`--max-hops {2|3}`**: **[code]** Sets the transitivity hop limit (`2` default, `3` max).
   - **`--yes`, `-y` / `--json`**: **[code]** Skips interactive prompts. With `--json`, prints `AgentOutput` wrapping `src/claire/ontology/inference.py::ReconcileSummary` (`backfilled_propositions`, `symmetry_added`, `transitive_added`, `contradictions_found`, `propositions_tagged`, `conflicts_cleared`, and `per_kb` `src/claire/ontology/inference.py::KBReconcileReport` items).

@@ -1,6 +1,6 @@
 # 구현 상태: 알려진 제약 · 보류 결정 · 테스트 기준선
 
-기준일: 2026-12-14 (엔티티·명제 단위 세계관 판정 반영) · 대상 독자: 기능을 바꾸는 에이전트 · 근거 태그: [`PROVIDERS.md`](PROVIDERS.md)와 같다(`[코드]`, `[실측]`, `[결정]`, `[미검증]`)
+기준일: 2026-12-19 (커밋 `e4aa3d10` 기준; `claire.db` v95, `client.db` v26, `auth.db` v12) · 대상 독자: 기능을 바꾸는 에이전트 · 근거 태그: [`PROVIDERS.md`](PROVIDERS.md)와 같다(`[코드]`, `[실측]`, `[결정]`, `[미검증]`)
 
 이 문서는 **치명적이지 않은** 구현 상태만 적는다. 버그는 아니지만 알고 시작해야 하는 제약, 소유자가 보류한 결정, 이미 실패하는 테스트가 대상이다. 작업 전에 해당 절만 읽으면 따로 분석하지 않고 착수할 수 있게 쓴다.
 
@@ -92,7 +92,7 @@ Limits:
 
 ## 2. 전역 비활성·퇴역 UI 기능 [결정]
 
-발표(프레젠테이션) 토글은 전역으로 꺼져 있고 없어질 수 있다(E2E 테스트는 2026-11-13에 제거됨). 사용자 홈(`#home-decisions`)과 작업 영역의 의사결정 스트림 UI(`#centertab-stream`, `#streamtabs`, `#streamwrap`) 및 레거시 `/dedup/*` UI(`#dedupbtn`, `#modal-dedup`)는 DM7(2026-12-05)에서 퇴역·제거되었다. 의사결정 스트림 백엔드(`src/claire/extract/decision.py`, `documents.meta["resolution_log"]`, `/resolution/decisions`, `/resolution/rollback`, `src/claire/ops/graph_bundle_review.py::_export_decisions_and_heatmaps`)와 히트맵 매트릭스 UI(`#matrixwrap`, `#matrix-table`)는 유지된다.
+발표(프레젠테이션) 토글은 전역으로 꺼져 있고 없어질 수 있다(E2E 테스트는 2026-11-13에 제거됨; [`PRESENTATION.md`](PRESENTATION.md)는 재설계를 위해 봉인됨). 사용자 홈(`#home-decisions`)과 작업 영역의 의사결정 스트림 UI(`#centertab-stream`, `#streamtabs`, `#streamwrap`) 및 레거시 `/dedup/*` UI(`#dedupbtn`, `#modal-dedup`)는 DM7(2026-12-05)에서 퇴역·제거되었고, 히트맵 매트릭스(`#matrixwrap`, `#matrix-table`, `documents.meta["heatmap_matrix"]`, `review_heatmaps`, `POST /document/matrix/purge`) 역시 `claire.db` v95(`src/claire/store/db.py::_migrate_v95_strip_heatmap_matrix`, [GRAPH_BUNDLE_REVIEW.md](GRAPH_BUNDLE_REVIEW.md) §3)에서 제거되었다. 의사결정 스트림 백엔드(`src/claire/extract/decision.py`, `documents.meta["resolution_log"]`, `/resolution/decisions`, `/resolution/rollback`, `review_decisions`를 내보내는 `src/claire/ops/graph_bundle_review.py::_export_decisions_and_heatmaps`)만 유지된다.
 
 ---
 
@@ -151,14 +151,14 @@ Limits:
    - (e) 에이전트 판단 요청(`J-A`): 요청 id에 질문 문장의 해시가 들어가므로, 앞 엔티티의 SAME 답이 공유 후보를 바꾸면 뒤 질문이 새 id로 다시 열린다. 후보를 공유하는 엔티티가 N개 이어지면 dry run이 약 N번까지 필요할 수 있고, 서버는 횟수를 제한하지 않는다. dry run은 시뮬레이션 동안 쓰기 잠금을 잡고 임베딩 프로바이더가 준비되어 있어야 한다(`PO8`). 임베딩 캐시 키에는 계정이 없어서, 같은 모델과 같은 프레임 글이면 다른 계정의 키로 계산한 벡터를 쓴다. 스키마 v83 단계가 실패하면 다음 `init_db`까지 dry run이 500을 낸다.
 6. 엔티티·명제 단위 세계관([`KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md`](../design/KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md))의 남은 제약:
    - (a) v85 이전에 적재한 문서는 모두 미판정이다. 서버는 판정을 스스로 시작하지 않는다(프로바이더 토큰을 쓰기 때문, 에이전트 결정 `AD8`). 판정 전에는 `real` 공유 KB 기여가 `worldview_unjudged`로 거부된다.
-   - (b) 판정 결과를 사용자가 단위 하나씩 고치는 기능은 없다. 판정이 틀리면 문서를 재생성한다(에이전트 결정 `AD9`, [`KNOWLEDGE_CLASSIFICATION_IDEAS.md`](../ideas/KNOWLEDGE_CLASSIFICATION_IDEAS.md)).
+   - (b) 초기 단위 세계관 설계의 `AD9` 보류는 `claire.db` v88([`WORLDVIEW_INTEGRITY_AND_CURATION_UX_DESIGN.md`](../design/WORLDVIEW_INTEGRITY_AND_CURATION_UX_DESIGN.md), [`EXTRACTION.md`](EXTRACTION.md) §10)에서 해결되어, `maintain` 역량(`owner` 범위)으로 `PATCH /api/v1/kbs/{kb}/entities/{entity_id}/worldview`·`PATCH /api/v1/kbs/{kb}/propositions/{proposition_id}/worldview`를 통해 단위별 `human_curated` 판정을 저장할 수 있다. 다만 문서 전체 재추출 시 `worldview_source = 'human_curated'`만 보존되며, 기존 추출 json에 남지 않은 수동 관찰은 별도로 유지되지 않는다.
    - (c) 병합 롤백(`POST /resolution/rollback`)은 엔티티의 세계관을 되돌리지 않는다. 롤백 페이로드에 이전 세계관이 없어서, 롤백한 문서가 처음 판정한 세계관이 남는다.
    - (d) 연합 전송 형식에는 단위 세계관이 없다(새 JSON-LD 용어는 소유자가 호스팅해야 한다, 에이전트 결정 `AD12`). 받은 문서의 단위는 받는 공유 KB의 지식 유형을 실효 세계관으로 갖는다. `claire:knowledgeType`을 선언하지 않은 제안은 거부한다.
    - (e) 판정 품질과 `extract-v15` 프롬프트는 실제 프로바이더로 측정하지 않았다.
 
 ### 4.3 판정 기록과 그래프 ([`GRAPH_BUNDLE_REVIEW.md`](GRAPH_BUNDLE_REVIEW.md), [`GRAPH_ENGINE.md`](GRAPH_ENGINE.md))
 
-1. 홈의 `#home-decisions` 카드와 작업 영역의 의사결정 스트림 UI(`#centertab-stream`, `#streamtabs`, `#streamwrap`)는 퇴역했다. 백엔드(`src/claire/extract/decision.py`, `documents.meta["resolution_log"]`, `/resolution/decisions`, `/resolution/rollback`, `src/claire/ops/graph_bundle_review.py::_export_decisions_and_heatmaps`)와 히트맵 매트릭스는 유지된다.
+1. 홈의 `#home-decisions` 카드와 작업 영역의 의사결정 스트림 UI(`#centertab-stream`, `#streamtabs`, `#streamwrap`)는 퇴역했고, 히트맵 매트릭스 UI 및 저장소(`#matrixwrap`, `#matrix-table`, `review_heatmaps`)도 `claire.db` v95에서 제거되었다([GRAPH_BUNDLE_REVIEW.md](GRAPH_BUNDLE_REVIEW.md) §3). 백엔드(`src/claire/extract/decision.py`, `documents.meta["resolution_log"]`, `/resolution/decisions`, `/resolution/rollback`, `review_decisions`를 내보내는 `src/claire/ops/graph_bundle_review.py::_export_decisions_and_heatmaps`)만 유지된다.
 2. `POST /resolution/rollback`(owner)은 동작하지만 UI 단추는 없다. 롤백 페이로드에는 관계 재연결과 흡수 엔티티 스냅샷이 없다. 레거시 근사 중복 병합(`merge_documents`·`/dedup/*`)은 제거되었고, 스키마 `v70` 기반의 비파괴 문서 병합·분리(`src/claire/store/document_merge.py`, `claire doc-merge`, `/api/v1/kbs/{kb}/document-merges/*`, `/moderation/kb/{n}?tab=merge`, `/settings/kb?tab=personal`, `/admin/graph`)로 대체되었다.
 3. 그래프 엔진 보류: 서버 측 좌표 캐시, 수천 노드에서 호버·라벨 후보의 공간 격자(GRAPH_ENGINE.md §13). 2.5D 고도 모드(`elevationMode`, `layers=1` 포털 서브그래프, Layer Stack Legend, Cross-Layer Card 및 Dive)는 구현되었으며 기본값 `elevationMode = false`를 유지한다(`GRAPH_ENGINE.md` §2.2).
 4. 별칭 교정([`ALIAS_CORRECTION_DESIGN.md`](../design/ALIAS_CORRECTION_DESIGN.md), AC1–AC8, 2026-12-01)은 구현되어 있다: 적재 때 별칭 제외와 진입 검사, 적재 뒤 Detect, 일괄 점검, 자동 교정, 중복 판정, `/admin/graph`, 교정 건 패널, CLI `claire alias-correction`. 일괄 점검 스위치의 초기값은 꺼짐이고 임계값과 실행 상한에는 값이 없다. 서버 관리자가 `/admin/graph`에서 정하기 전에는 Route가 모두 `unsure`이고 자동 교정이 없다. 제약:
@@ -194,7 +194,7 @@ Limits:
 3. robots `Disallow` 목록에 `/admin`, `/settings`, `/api`, `/@{username}/` 경로가 없다.
 4. sitemap 캐시는 문서를 숨겨도 지워지지 않고 TTL(기본 900초)을 기다린다. 한 테마의 오류와 공유 토큰 생성 중 `sqlite3.OperationalError`는 무시되어 일부만 담긴 sitemap이 정상처럼 보인다(C2).
 5. `KnowledgeBaseManager.get_kb(None)`은 관리자 기본 테마가 없으면 `is_personal` 테마나 테마 0으로 대체한다.
-6. MCP: `mcp_telemetry` records `client_id` attribution (`oauth:<id>` / `api:<id>` / `env:*`), and per-credential MCP call rate limits are not enforced (`API_AND_MCP_GUIDE.md`, `TELEMETRY.md`). Built-in OAuth 2.1 Authorization Server routes (`/oauth/*`, `/.well-known/oauth-authorization-server`, `/device`, `/api/me/oauth/grants`, `/api/v1/me/oauth/grants`) are active under `BO1`–`BO9`; legacy Rauthy Resource Server routes and `/api/me/mcp/clients` are retired. All 19 MCP tools (including `layer_list`, `bridge_list`, and `include_bridges` on `entity_get`/`graph_context`) read SQLite without calling an LLM (`API_AND_MCP_GUIDE.md` §3.2).
+6. MCP: `mcp_telemetry` records `client_id` attribution (`oauth:<id>` / `api:<id>` / `env:*`), and general MCP read/write tools do not enforce per-credential call rate limits, whereas agent extraction calls share per-grant sliding-hour limits across MCP, API v1, and the web API (`src/claire/api/extraction_rate_limit.py`: `120` stage, `1,200` read, `600` submit per grant; `240`/`2,400`/`1,200` per account; [EXTRACTION.md](EXTRACTION.md) §9, [TELEMETRY.md](TELEMETRY.md)). Built-in OAuth 2.1 Authorization Server routes (`/oauth/*`, `/.well-known/oauth-authorization-server`, `/device`, `/api/me/oauth/grants`, `/api/v1/me/oauth/grants`) are active under `BO1`–`BO9`; legacy Rauthy Resource Server routes and `/api/me/mcp/clients` are retired. Out of all 19 MCP tools (including `layer_list`, `bridge_list`, and `include_bridges` on `entity_get`/`graph_context`), 18 tools operate strictly on SQLite without calling any LLM or provider, while `extract_submit` calls the configured embedding provider (`embed_many`) as the sole precomputed-embedding provider exception (`AED7`, [API_AND_MCP_GUIDE.md](API_AND_MCP_GUIDE.md) §3.2).
 
 ### 4.7 운영, 텔레메트리, 데이터 ([`TELEMETRY.md`](TELEMETRY.md), [`OPERATIONS.md`](OPERATIONS.md), [`FEDERATION.md`](FEDERATION.md))
 
@@ -203,6 +203,6 @@ Limits:
 3. 프로바이더 텔레메트리(`provider_telemetry`)를 기록하는 코드가 없다. 유일한 기록자였던 `AntigravityProvider`는 `AE8`에서 삭제되었고(2026-11-21), 예전 행은 읽기 경로에 남는다. MCP 텔레메트리는 계속 기록된다.
 4. `cb-manuscript update`는 업데이트 전 백업을 자동으로 만들지 않는다. backup v1 manifest는 `claire.db` 하나만 검증한다.
 5. 데이터 저장 배치 DS-3(계정별 관리자 적재 한도)은 구현되지 않았다.
-6. 연합 FP4 보류 항목: D1(계정별 차단·숨김·신고), D2(계정별 발신 속도 한도), D4/RD12(외부 연결 계정), 피드 자동 적재 규칙.
+6. 연합 FP4 보류 항목: D2(계정별 발신 속도 한도), D4/RD12(외부 연결 계정), 피드 자동 적재 규칙(계정별 차단·숨김·신고 `D1`은 `FN7b`에서 구현됨, [FEDERATION.md](FEDERATION.md) 참조).
 7. Support Bundle의 MCP 추적 열(`kb_id`, `document_id`, `detail`)은 2026-11-24 이후의 `extract_*` 호출에만 있다. 그 전 호출은 `extraction_trail.json`의 `mcp_calls`에 없고 `MCP_TRAIL_ABSENT`로 보인다. 계정 범위 번들은 내 계정의 노트·문서만 추적한다: 멤버가 다른 계정의 공개 문서나 공유 지식 베이스 문서의 링크를 넣으면 번들을 만들지 않는다(404 `target_not_found`).
 8. 서버 서포트 번들의 만들기 경로가 둘이다: `/support/bundles` 화면이 쓰는 `POST /api/support/bundles` / 공개 API `POST /api/v1/support/bundles`와 레거시 별칭 `POST /support/bundle`(`Deprecation: true`, `Link: </api/v1/support/bundles>; rel="successor-version"`). 등록부는 서버 번들을 만든 관리자를 기록하지 않으므로 관리자 목록은 모든 서버 번들을 보인다.

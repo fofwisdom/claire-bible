@@ -777,6 +777,152 @@ class PropositionItem(SealedModel):
     worldview_disputed: bool = False
 
 
+class ContradictionWitnessEntity(SealedModel):
+    """Ordered entity node inside a contradiction witness path."""
+
+    id: str
+    name: str
+    type: str = ""
+
+
+class ContradictionWitnessPattern(SealedModel):
+    """Aggregated type-rule pattern for a disjoint_domain_range schema mismatch."""
+
+    predicate: str
+    source_type: str
+    target_type: str
+    reason_code: str
+    suggested_relation: str | None = None
+
+
+class ContradictionWitness(SealedModel):
+    """Structured witness metadata for a contradiction or schema mismatch group."""
+
+    nodes: list[ContradictionWitnessEntity] = Field(default_factory=list)
+    edges: list[str] = Field(default_factory=list)
+    pattern: ContradictionWitnessPattern | None = None
+
+
+class ContradictionAssertionItem(SealedModel):
+    """Hydrated assertion row inside a contradiction or schema mismatch group."""
+
+    prop_id: str
+    from_id: str
+    from_label: str
+    from_type: str = ""
+    predicate: str
+    to_id: str
+    to_label: str
+    to_type: str = ""
+    origin: str = "asserted"
+    rule_id: str | None = None
+    valid_from: str | None = None
+    valid_to: str | None = None
+    role: str = ""
+    step_order: int = 0
+    doc_ids: list[str] = Field(default_factory=list)
+    doc_id: str | None = None
+    doc_title: str = ""
+    quote: str = ""
+
+
+class ContradictionGroupItem(SealedModel):
+    """Schema v96 contradiction or schema mismatch group with witness and evidence."""
+
+    group_id: str
+    kb_id: int
+    category: Literal["conflict", "schema_mismatch"]
+    kind: str
+    severity: str
+    title: str
+    reason: str
+    resolution_hint: str
+    proposition_count: int
+    updated_at: float
+    witness: ContradictionWitness = Field(default_factory=ContradictionWitness)
+    witness_nodes: list[str] = Field(default_factory=list)
+    witness_edges: list[str] = Field(default_factory=list)
+    assertions: list[ContradictionAssertionItem] = Field(default_factory=list)
+
+
+class ContradictionSummary(SealedModel):
+    """Aggregate counts separating logical conflicts from schema mismatches."""
+
+    conflicts_count: int = 0
+    schema_mismatches_count: int = 0
+    schema_mismatch_rows_count: int = 0
+    total: int = 0
+
+
+class ContradictionListResponse(SealedModel):
+    """Response for `GET /api/v1/kbs/{kb}/contradictions`."""
+
+    kb_number: str | None
+    category: Literal["conflict", "schema_mismatch"] | None = None
+    conflicts_count: int = 0
+    schema_mismatches_count: int = 0
+    schema_mismatch_rows_count: int = 0
+    total: int = 0
+    limit: int = 100
+    offset: int = 0
+    groups: list[ContradictionGroupItem] = Field(default_factory=list)
+
+
+class ConsolidatedObservationVariant(SealedModel):
+    """Raw observation variant merged into a consolidated observation cluster."""
+
+    text: str
+    proposition_id: str | None = None
+    doc_ids: list[str] = Field(default_factory=list)
+    worldview: WorldviewLiteral | None = None
+
+
+class ConsolidatedObservationItem(SealedModel):
+    """Deduplicated/clustered observation entry with mention and document counts."""
+
+    canonical_text: str
+    mention_count: int
+    doc_count: int
+    doc_ids: list[str] = Field(default_factory=list)
+    worldview: WorldviewLiteral | None = None
+    worldview_disputed: bool = False
+    proposition_ids: list[str] = Field(default_factory=list)
+    variants: list[ConsolidatedObservationVariant] = Field(default_factory=list)
+
+
+class ConsolidatedRelationQuote(SealedModel):
+    """Source document quote supporting a consolidated relation row."""
+
+    document_id: str | None = None
+    doc_title: str = ""
+    quote: str = ""
+
+
+class ConsolidatedRelationItem(SealedModel):
+    """Adjacent relation grouped by (direction, relation, target_id) with aggregated evidence."""
+
+    id: str
+    name: str
+    type: str
+    relation: str
+    direction: Literal["in", "out"]
+    evidence_count: int
+    doc_count: int
+    doc_ids: list[str] = Field(default_factory=list)
+    origins: list[str] = Field(default_factory=list)
+    inferred: bool = False
+    provisional: bool = False
+    valid_from: str | None = None
+    valid_to: str | None = None
+    proposition_ids: list[str] = Field(default_factory=list)
+    quotes: list[ConsolidatedRelationQuote] = Field(default_factory=list)
+    contradiction_group_id: str | None = None
+    contradiction_kind: str | None = None
+    contradiction_category: Literal["conflict", "schema_mismatch"] | None = None
+    relation_worldview: WorldviewLiteral | None = None
+    worldview_disputed: bool = False
+
+
 class EntityRelationSummary(SealedModel):
     """Adjacent entity and relation descriptor for `GET /api/v1/kbs/{kb}/entities/{entity_id}`."""
 
@@ -790,6 +936,9 @@ class EntityRelationSummary(SealedModel):
     inferred: bool = False
     valid_from: str | None = None
     valid_to: str | None = None
+    contradiction_group_id: str | None = None
+    contradiction_kind: str | None = None
+    contradiction_category: Literal["conflict", "schema_mismatch"] | None = None
     relation_worldview: WorldviewLiteral | None = Field(default=None, description="Effective worldview of the relation in its knowledge base. Absent when it is not judged in a personal knowledge base.")
     worldview_source: WorldviewSourceLiteral | None = Field(default=None, description="Provenance of the relation's worldview judgement (`extracted`, `llm_judged`, or `human_curated`).")
     worldview_disputed: bool = False
@@ -858,6 +1007,10 @@ class EntityDetailResponse(SealedModel):
     permalink: str | None = None
     link_access: bool | None = None
     relations: list[EntityRelationSummary]
+    consolidated_observations: list[ConsolidatedObservationItem] = Field(default_factory=list)
+    consolidated_relations: list[ConsolidatedRelationItem] = Field(default_factory=list)
+    contradiction_summary: ContradictionSummary = Field(default_factory=ContradictionSummary)
+    contradictions: list[ContradictionGroupItem] = Field(default_factory=list)
     propositions: list[PropositionItem] = Field(default_factory=list)
     documents: list[EntitySourceDocument]
     bridges: list[EntityBridgeItem] | None = None

@@ -1,6 +1,6 @@
 # LLM·STT·VLM 프로바이더 구현 정본
 
-기준 커밋: P4 프로바이더 정책과 BYOK 구현 (2026-11-04), §3.1의 분류와 `AE8` 삭제: `AE8` 커밋 (2026-11-21) · 대상 독자: 프로바이더를 고치거나 추가하는 에이전트와 운영자 · 원칙: [`PRINCIPLES.md`](../PRINCIPLES.md) C2 · 설정값 목록: [`ENVIRONMENT_VARIABLES.md`](ENVIRONMENT_VARIABLES.md) · 설계 배경: [MULTI_ACCOUNT_NAMESPACE_AND_SINGLE_FQDN_DESIGN.md](../design/MULTI_ACCOUNT_NAMESPACE_AND_SINGLE_FQDN_DESIGN.md) §10, §11, §13.3 (Rev. 2.3) · 설계 원칙: [MULTI_PROVIDER_DESIGN.md](../design/MULTI_PROVIDER_DESIGN.md), [AGENT_DRIVEN_EXTRACTION_AND_EMBEDDING_DESIGN.md](../design/AGENT_DRIVEN_EXTRACTION_AND_EMBEDDING_DESIGN.md) · 텔레메트리: [TELEMETRY.md](TELEMETRY.md)
+기준 커밋: `HEAD e4aa3d10` (`claire.db` v95, `auth.db` v12; 이전 기준 P4 2026-11-04 및 `AE8` 2026-11-21) · 대상 독자: 프로바이더를 고치거나 추가하는 에이전트와 운영자 · 원칙: [`PRINCIPLES.md`](../PRINCIPLES.md) C2 · 설정값 목록: [`ENVIRONMENT_VARIABLES.md`](ENVIRONMENT_VARIABLES.md) · 설계 배경: [MULTI_ACCOUNT_NAMESPACE_AND_SINGLE_FQDN_DESIGN.md](../design/MULTI_ACCOUNT_NAMESPACE_AND_SINGLE_FQDN_DESIGN.md) §10, §11, §13.3 (Rev. 2.3) · 설계 원칙: [MULTI_PROVIDER_DESIGN.md](../design/MULTI_PROVIDER_DESIGN.md), [AGENT_DRIVEN_EXTRACTION_AND_EMBEDDING_DESIGN.md](../design/AGENT_DRIVEN_EXTRACTION_AND_EMBEDDING_DESIGN.md) · 텔레메트리: [TELEMETRY.md](TELEMETRY.md)
 
 이 문서는 **지금 코드가 어떤 프로바이더를 어떻게 분류·선택·격리하고 호출하는지**를 적는다. 줄 번호 대신 파일 경로와 함수·상수 이름을 기준점으로 삼는다.
 
@@ -39,7 +39,11 @@
 | `src/claire/extract/gemini_provider.py` | Gemini API, 자격 지문별 호출 락, 키 거부 판정 | `GeminiProvider`, `_call`, `_call_state`, `_CALL_LOCK`, `_LAST_CALL`, `_is_key_rejection`, `_is_retryable`, `_is_daily_quota` |
 | `src/claire/extract/classifier.py` | 저비용 분류용 프로바이더 선택 | `get_lowest_effort_provider`, `parse_effort_score` |
 | `src/claire/extract/transcript/factory.py` | STT 팩토리 | `get_transcript_provider`, `UnavailableTranscriptProvider` |
+| `src/claire/core/stt_models.py` | 허용 STT 모델 상수 및 검증 | `STT_MODELS`, `LIVE_STT_MODELS`, `INTERACTIONS_STT_MODELS`, `effective_stt_model` |
 | `src/claire/extract/vision/factory.py` | VLM 팩토리 | `get_vision_provider`, `UnavailableVisionProvider` |
+| `src/claire/accounts/provider_view.py` | 서버·계정별 프로바이더 상태 요약 뷰 | `describe_server_providers`, `describe_account_providers`, `media_language_order`, `account_has_api_provider` |
+| `src/claire/api/routes/providers_limits.py` | 관리자 `/providers*` 및 `/limits` Starlette 라우트 | `build_providers_limits_routes` |
+| `src/claire/api/accounts_routes/keys.py` | 계정 `/api/me/provider-keys*` BYOK 라우트 | `routes`, `ME_KEYS_PATH`, `ME_KEYS_VERIFY_PATH`, `_validate_byok_prefs` |
 
 ---
 
@@ -195,9 +199,9 @@
 
 ## 5A. Management surface
 
-Basis: commit d15ae8e0 (2026-11-16).
+Basis: `HEAD e4aa3d10` (prior basis commit `d15ae8e0`, 2026-11-16).
 
-- **[code] HTTP routes**: `GET`/`HEAD /providers`, `PATCH`/`POST /providers`, `POST /providers/test`, and `POST /providers/check` in `src/claire/api/server.py`. The route table in `src/claire/api/security.py` allows them only for `admin`, and `POST /providers/test` and `POST /providers/check` additionally require an admin browser cookie session and same-origin request (Bearer API tokens are rejected with 403).
+- **[code] HTTP routes**: `GET`/`HEAD /providers`, `PATCH`/`POST /providers`, `POST /providers/test`, and `POST /providers/check` in `src/claire/api/routes/providers_limits.py::build_providers_limits_routes` (mounted by `src/claire/api/server.py`). The route table in `src/claire/api/security.py::ROUTE_POLICY` allows them only for `admin`, and `POST /providers/test` and `POST /providers/check` additionally require an admin browser cookie session and same-origin request (Bearer API tokens are rejected with 403). Per-account BYOK key and model-preference routes (`GET`/`HEAD`/`PUT`/`PATCH`/`DELETE /api/me/provider-keys`, `POST /api/me/provider-keys/verify`) live in `src/claire/api/accounts_routes/keys.py::routes` and render on `/account/providers` (`src/claire/api/accounts_routes/console.py`, `src/bible/static/js/console_account.js`).
 - **[code] Secret masking**: `ProviderManager.get_settings_dict` returns an API key as `••••••••` when a key is set. `ProviderManager.update_config` keeps the stored key when the request sends the mask or an empty value. It clears the key only for an empty value with `clear_api_key`.
 - **[code] Connection test**: `ProviderManager.test_connection` checks an API key and model before or after a save. For Gemini, a masked key in the request means the stored key.
 - **[decision] Retirement of server host-CLI providers.** Previously, the administrator's personal CLI routes (`/api/me/personal-cli`, `/api/me/personal-cli/test`) were sealed with 404. Server-side `host-cli` providers (`AntigravityProvider`, `CodexProvider`) and unimplemented `openai` placeholders are retired and removed from the codebase; Antigravity, Claude, and ChatGPT/Codex (`CHATGPT_AGENT_CLIENT_DESIGN.md`) are supported solely as OAuth 2.1 `agent_client`s. Implementation unit `AE8` deleted the server CLI modules and `Settings` keys on 2026-11-21 ([`AGENT_DRIVEN_EXTRACTION_AND_EMBEDDING_DESIGN.md`](../design/AGENT_DRIVEN_EXTRACTION_AND_EMBEDDING_DESIGN.md)). `POST /providers/check` answers 400 for an active provider that is not `mock` or `gemini`.
@@ -224,6 +228,6 @@ Basis: commit d15ae8e0 (2026-11-16).
 ## 7. 알려진 한계와 미검증
 
 - **[코드] `gemini-embedding-2` Stage 2 멀티모달 임베딩**: Track B (`AE6a`–`AE6d`)로 `gemini-embedding-2`(`3072d`, `v2_prompt`) 텍스트 임베딩, `embedding_spaces` v39 스키마, Batch API Shadow Backfill 및 `AED7` Dual-Embed가 구현되었다. 이미지·PDF·오디오·영상 네이티브 멀티모달 임베딩(Stage 2)은 후속 범위다(`AED11`).
-- **[코드] BYOK 멤버 모델/effort 설정**: 현재 BYOK 멤버의 LLM 모델과 effort는 관리자 기본값을 상속받으며, 멤버별 세부 설정 UI는 후속 과제다.
+- **[코드] BYOK 멤버 모델/effort 설정**: `PUT /api/me/provider-keys` 및 `PATCH /api/me/provider-keys` (`src/claire/api/accounts_routes/keys.py`, `src/claire/store/provider_keys.py::set_key_model_prefs`)가 키별 `model`, `effort`, `feature_models` 저장·변경을 지원하며 `/account/providers` 콘솔(`src/bible/static/js/console_account.js`)에서 `<model>-<effort>` 모델 선택 UI를 제공한다. 다만 별도 `effort` 필드와 슬롯별 `feature_models` 세부 UI는 아직 콘솔에 없으며 API로만 설정한다(§3.2 "Model preferences of a key").
 - **[코드] 서버 등급 `none` 멤버 테마의 recover 루프**: 서버 등급이 `none`인 멤버의 테마에 적재 실패 문서가 남아 있을 경우, recover 재시도가 최대 시도 횟수까지 소모된 뒤 영구 실패로 마킹된다.
 - **[미검증]** 텔레그램 봇과 백그라운드 루프가 운영 환경에서 `unavailable`일 때 사용자에게 어떤 메시지를 보여 주는지는 확인하지 않았다. `raw_inbox` 오류 기록까지만 확인했다.

@@ -129,12 +129,12 @@ def test_api_matrix_purge_removed_and_extraction_status_exposed(tmp_path: Path):
     dbm.init_db(conn)
     dbm.insert_document(
         conn,
-        Document(id="doc_extracted", title="Extracted Doc", summary="Done", meta={}),
+        Document(id="doc_extracted", title="Extracted Doc", meta={}),
         extraction_status="extracted",
     )
     dbm.insert_document(
         conn,
-        Document(id="doc_pending", title="Pending Doc", summary="Waiting", meta={}),
+        Document(id="doc_pending", title="Pending Doc", meta={}),
         extraction_status="pending",
     )
     conn.close()

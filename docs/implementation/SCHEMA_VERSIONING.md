@@ -78,8 +78,9 @@ v13은 사용자 기능을 더하지 않은 version이다. v9의 테이블, 컬�
 | 92 | 직전 version (아래 "v92" 절) | 원격 정리본 FEP-22cd 번역(`remote_renditions.language`, `remote_renditions.translations_manifest_json`, `remote_rendition_translations`) |
 | 93 | 직전 version (아래 "v93" 절) | 공개 크롤링 및 사이트맵 기본 설정 시딩(`server_settings.public_crawling`) |
 | 94 | 직전 version (아래 "v94" 절) | 이전된 계정의 읽기 전용 잠금(`accounts.moved_locked`) |
-| 95 | 현재 version (아래 "v95" 절) | `documents.meta`에서 `"heatmap_matrix"` 키 제거(`resolution_log` 및 다른 키 보존, 테이블 삭제 없음) |
-| 96 이상 | 미래 version | 현재 코드가 변경하지 않고 거부 |
+| 95 | 직전 version (아래 "v95" 절) | `documents.meta`에서 `"heatmap_matrix"` 키 제거(`resolution_log` 및 다른 키 보존, 테이블 삭제 없음) |
+| 96 | 현재 version (아래 "v96" 절) | 모순 감사 그룹 및 구성원 테이블(`contradiction_groups`, `contradiction_group_members`)과 `kb_id` 인덱스 추가 |
+| 97 이상 | 미래 version | 현재 코드가 변경하지 않고 거부 |
 
 v12는 정본 DB에 진단 테이블을 추가해 관측성 저장소 분리 원칙(PRINCIPLES A4)을 위반했던 version이므로 영구 폐기한다(`RETIRED_SCHEMA_VERSIONS`).
 
@@ -929,8 +930,18 @@ Basis: [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](../design/FEDIFY_NATI
 
 Basis: removal of the Heatmap Matrix feature and its owner confirmation/purge lifecycle ([`GRAPH_BUNDLE_REVIEW.md`](GRAPH_BUNDLE_REVIEW.md) §3, [`WEBUI.md`](WEBUI.md) §8).
 
-- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` is `95`. `src/claire/store/db.py::_migrate_v95_strip_heatmap_matrix` runs idempotently at each `init_db` call (`PRINCIPLES.md` A3) and needs no operator action:
+- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` was `95` (now `96`; see "v96" below). `src/claire/store/db.py::_migrate_v95_strip_heatmap_matrix` runs idempotently at each `init_db` call (`PRINCIPLES.md` A3) and needs no operator action:
   - When `documents` exists, selects rows matching `WHERE meta LIKE '%"heatmap_matrix"%'`, parses JSON `meta`, removes `"heatmap_matrix"`, and writes back `documents.meta` while preserving `resolution_log` and all other keys.
   - Drops no tables and changes no columns.
 - **[test]** `tests/test_schema_v95_strip_heatmap_matrix.py`, `tests/test_schema_v94_fnu7.py`.
+
+## v96 (`contradiction_groups` and `contradiction_group_members`)
+
+Basis: separation of logical conflicts (`conflict`: `asymmetric_reciprocal`, `disjoint_relation`, `exclusive_temporal`, minimal-witness `acyclic_cycle`) from pattern-grouped type-rule mismatches (`schema_mismatch`: `disjoint_domain_range`), with persisted witness chains and resolution hints for the Contradiction Audit workspace (`GET /api/v1/kbs/{kb}/contradictions`).
+
+- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` is `96`. `src/claire/store/db.py::_migrate_v96_contradiction_groups` runs idempotently on every `init_db` call (`PRINCIPLES.md` A3) and adds:
+  - Table `contradiction_groups (group_id TEXT PRIMARY KEY, kb_id INTEGER NOT NULL, category TEXT NOT NULL CHECK (category IN ('conflict', 'schema_mismatch')), kind TEXT NOT NULL, severity TEXT NOT NULL, title TEXT NOT NULL, reason TEXT NOT NULL, witness_json TEXT NOT NULL, resolution_hint TEXT NOT NULL, proposition_count INTEGER NOT NULL, updated_at REAL NOT NULL)` and index `idx_contradiction_groups_kb(kb_id, category, kind)`.
+  - Table `contradiction_group_members (group_id TEXT NOT NULL, proposition_id TEXT NOT NULL, kb_id INTEGER NOT NULL, role TEXT NOT NULL DEFAULT '', step_order INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (group_id, proposition_id))` and indexes `idx_contradiction_group_members_kb(kb_id, group_id)` and `idx_contradiction_group_members_prop(kb_id, proposition_id)`.
+- **[code]** `src/claire/store/db.py::replace_kb_contradiction_groups` replaces persisted groups atomically for a single `kb_id` when `src/claire/store/inference.py::detect_and_tag_contradictions` runs (respecting `dry_run` and clearing stale rows for that `kb_id`). `propositions.contradiction_group_id` remains populated for backward compatibility, preferring `conflict` over `schema_mismatch`.
+- **[test]** `tests/test_tbox_inference_ingest.py`, `tests/test_tbox_api_mcp_queries.py`, `tests/test_tbox_resolver.py`, `tests/test_schema_v95_strip_heatmap_matrix.py`.
 

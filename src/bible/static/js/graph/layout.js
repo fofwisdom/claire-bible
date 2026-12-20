@@ -36,13 +36,297 @@
     pairSpacing: 36,
     defaultMorphMs: 360,
     pivotBowFactor: 0.1,
-    tetherRate: 10,
-    velDamp: 4.5,
-    maxSpeed: 1200,
+    tetherRate: 14,
+    velDamp: 2.5,
+    maxSpeed: 1400,
     maxRemoteNodes: MAX_REMOTE_NODES || 48,
     portalRadius: PORTAL_SATELLITE_RADIUS || 46,
     portalMaxSatellites: PORTAL_MAX_SATELLITES || 6,
+    // 00d13be9 star-constellation hierarchy & live physics defaults
+    hubShare: 0.6,
+    maxHubs: 32,
+    minHubDegree: 3,
+    maxDepth: 2,
+    linkLength: 62,
+    nestedLength: 30,
+    lengthJitter: 1,
+    starGrowth: 22,
+    packAspectX: 1.4,
+    packGap: 26,
+    starOverlap: 0.8,
+    collidePad: 3,
+    restitution: 0.6,
+    linkStiffness: 18,
+    linkDamp: 1,
+    homeStrength: 1.2,
+    packStiffness: 3.5,
+    separation: 7,
+    freeLength: 70,
+    centerGravity: 0.35,
+    orbitSpeed: 0.012,
+    hoverSlow: 0.2,
+    hoverConstrict: 0.2,
+    grabConstrict: 0.25,
+    grabResponse: 30,
+    releaseRelaxation: 3,
+    releaseDamping: 14,
+    throwScale: 1.25,
+    magnet: 1,
+    magnetRadius: 18,
+    cursorRepel: 2,
+    repelRadius: 200,
+    repelInner: 24,
+    repelGate: 24,
+    repelMaxSpeed: 1800,
+    repelCarry: 1.45,
+    repelShield: 1,
+    warmupSteps: 160,
+    warmupBudgetMs: 45,
   });
+
+  // 00d13be9 crisp node radius helper (3.0 - 9.0 px).
+  function starNodeRadius(degree) {
+    const d = Math.max(0, degree || 0);
+    if (d <= 1) return 3;
+    if (d === 2) return 3.5;
+    return Math.min(9, 3.5 + Math.sqrt(d) * 0.55);
+  }
+
+  // Build CSR adjacency over primary nodes/edges (excluding cross-layer bridges & remote edges).
+  function buildPrimaryCsr(model) {
+    const n = model.primaryCount;
+    const deg = new Int32Array(n);
+    const edgeList = model.edges || [];
+    for (let k = 0; k < edgeList.length; k++) {
+      const e = edgeList[k];
+      if (!e || e.isBridge || e.isRemoteEdge) continue;
+      const a = e.fromIdx;
+      const b = e.toIdx;
+      if (a < 0 || b < 0 || a >= n || b >= n || a === b) continue;
+      deg[a]++;
+      deg[b]++;
+    }
+    const adjStart = new Int32Array(n + 1);
+    for (let i = 0; i < n; i++) adjStart[i + 1] = adjStart[i] + deg[i];
+    const adjList = new Int32Array(adjStart[n]);
+    const cursor = new Int32Array(adjStart);
+    for (let k = 0; k < edgeList.length; k++) {
+      const e = edgeList[k];
+      if (!e || e.isBridge || e.isRemoteEdge) continue;
+      const a = e.fromIdx;
+      const b = e.toIdx;
+      if (a < 0 || b < 0 || a >= n || b >= n || a === b) continue;
+      adjList[cursor[a]++] = b;
+      adjList[cursor[b]++] = a;
+    }
+    return { adjStart, adjList, degree: deg };
+  }
+
+  // 00d13be9 spanning forest (multi-source BFS hubs, maxHubs=32, maxDepth=2, satellites grouped by entity type).
+  function buildStarHierarchy(topo, settings) {
+    const n = topo.ids.length;
+    const { eligible, adjStart, adjList } = topo;
+    const degree = new Int32Array(n);
+    let nEligible = 0;
+    for (let i = 0; i < n; i++) {
+      if (!eligible[i]) continue;
+      nEligible++;
+      for (let k = adjStart[i]; k < adjStart[i + 1]; k++) {
+        if (eligible[adjList[k]]) degree[i]++;
+      }
+    }
+    const tie = (i) => hash32(topo.ids[i], 11);
+    const byDegree = (a, b) => (degree[b] - degree[a]) || (tie(a) - tie(b));
+
+    const hubCount = clamp(Math.round(Math.sqrt(nEligible) * settings.hubShare), 1, settings.maxHubs);
+    const candidates = [];
+    for (let i = 0; i < n; i++) {
+      if (eligible[i] && degree[i] >= settings.minHubDegree) candidates.push(i);
+    }
+    candidates.sort(byDegree);
+    const hubs = candidates.slice(0, hubCount);
+
+    const parent = new Int32Array(n).fill(-1);
+    const depth = new Int32Array(n).fill(-1);
+    const order = [];
+    const roots = [];
+
+    const bfs = (seeds) => {
+      let frontier = seeds.slice();
+      for (let s = 0; s < frontier.length; s++) {
+        const r = frontier[s];
+        depth[r] = 0;
+        order.push(r);
+        roots.push(r);
+      }
+      while (frontier.length) {
+        frontier.sort(byDegree);
+        const nextFrontier = [];
+        for (let fi = 0; fi < frontier.length; fi++) {
+          const p = frontier[fi];
+          for (let k = adjStart[p]; k < adjStart[p + 1]; k++) {
+            const c = adjList[k];
+            if (!eligible[c] || depth[c] !== -1) continue;
+            depth[c] = depth[p] + 1;
+            parent[c] = p;
+            order.push(c);
+            nextFrontier.push(c);
+          }
+        }
+        frontier = nextFrontier;
+      }
+    };
+    bfs(hubs);
+
+    const rest = [];
+    for (let i = 0; i < n; i++) if (eligible[i] && depth[i] === -1) rest.push(i);
+    rest.sort(byDegree);
+    for (let i = 0; i < rest.length; i++) {
+      if (depth[rest[i]] === -1) bfs([rest[i]]);
+    }
+
+    // Fold chains deeper than maxDepth onto their depth-1 ancestor so one star never swallows the viewport.
+    for (let oi = 0; oi < order.length; oi++) {
+      const i = order[oi];
+      if (depth[i] <= settings.maxDepth) continue;
+      let a = parent[i];
+      while (a >= 0 && depth[a] >= settings.maxDepth) a = parent[a];
+      parent[i] = a;
+      depth[i] = a >= 0 ? depth[a] + 1 : 0;
+    }
+
+    // Group children by entity type so satellites form colored fan sectors.
+    const children = Array.from({ length: n }, () => []);
+    for (let oi = 0; oi < order.length; oi++) {
+      const i = order[oi];
+      if (parent[i] >= 0) children[parent[i]].push(i);
+    }
+    const groupOf = topo.group;
+    for (let i = 0; i < n; i++) {
+      const list = children[i];
+      if (list.length > 1) list.sort((a, b) => String(groupOf[a]).localeCompare(String(groupOf[b])) || byDegree(a, b));
+    }
+
+    const radius = topo.radius;
+    const tetherBase = new Float64Array(n);
+    const ext = new Float64Array(n);
+    for (let i = 0; i < n; i++) ext[i] = radius[i];
+    for (let k = order.length - 1; k >= 0; k--) {
+      const i = order[k];
+      const p = parent[i];
+      if (p < 0) continue;
+      const siblings = children[p].length;
+      const base = depth[i] === 1
+        ? settings.linkLength * Math.max(1, Math.sqrt(siblings / settings.starGrowth))
+        : settings.nestedLength * Math.max(1, Math.sqrt(siblings / 8));
+      const jitter = Math.pow(4, (hashSigned(topo.ids[i], 29) * settings.lengthJitter) / 3);
+      tetherBase[i] = base * jitter + (ext[i] - radius[i]) * 0.7 + radius[p] + radius[i];
+      ext[p] = Math.max(ext[p], tetherBase[i] + ext[i]);
+    }
+
+    const rootOf = new Int32Array(n).fill(-1);
+    for (let oi = 0; oi < order.length; oi++) {
+      const i = order[oi];
+      rootOf[i] = parent[i] < 0 ? i : rootOf[parent[i]];
+    }
+    const affinity = new Map();
+    for (let i = 0; i < n; i++) {
+      if (rootOf[i] < 0) continue;
+      for (let k = adjStart[i]; k < adjStart[i + 1]; k++) {
+        const j = adjList[k];
+        if (j <= i || rootOf[j] < 0 || rootOf[j] === rootOf[i]) continue;
+        const a = Math.min(rootOf[i], rootOf[j]);
+        const b = Math.max(rootOf[i], rootOf[j]);
+        const key = a * n + b;
+        affinity.set(key, (affinity.get(key) || 0) + 1);
+      }
+    }
+    const affOf = (a, b) => affinity.get(Math.min(a, b) * n + Math.max(a, b)) || 0;
+    const rootOrder = roots.slice().sort((a, b) => (ext[b] - ext[a]) || (tie(a) - tie(b)));
+    return { degree, parent, depth, order, roots, children, tetherBase, ext, rootOf, affOf, rootOrder };
+  }
+
+  // 00d13be9 affinity-guided star packing centered at origin.
+  function packStars(roots, radiusOf, affOf, idOf, s) {
+    const ax = s.packAspectX;
+    const gap = s.packGap;
+    const home = new Map();
+    const placed = [];
+    const pending = roots.slice();
+    while (pending.length) {
+      let pick = 0;
+      let bestAff = 0;
+      for (let k = 0; k < pending.length; k++) {
+        let a = 0;
+        for (let p = 0; p < placed.length; p++) a += affOf(pending[k], placed[p][0]);
+        if (a > bestAff) {
+          bestAff = a;
+          pick = k;
+        }
+      }
+      const r = pending.splice(pick, 1)[0];
+      const rad = radiusOf(r);
+      if (!placed.length) {
+        placed.push([r, 0, 0, rad]);
+        continue;
+      }
+      let bx = 0;
+      let by = 0;
+      let best = Infinity;
+      const turn = hashUnit(idOf(r), 7) * Math.PI * 2;
+      for (let pi = 0; pi < placed.length; pi++) {
+        const q = placed[pi];
+        const d = q[3] + rad + gap;
+        for (let t = 0; t < 24; t++) {
+          const ang = turn + (t / 24) * Math.PI * 2;
+          const x = q[1] + Math.cos(ang) * d;
+          const y = q[2] + Math.sin(ang) * d;
+          let clear = true;
+          let wsum = 0;
+          let wd = 0;
+          for (let oi = 0; oi < placed.length; oi++) {
+            const o = placed[oi];
+            const dd = Math.hypot(x - o[1], y - o[2]);
+            if (dd < o[3] + rad + gap - 1e-6) {
+              clear = false;
+              break;
+            }
+            const w = affOf(r, o[0]);
+            if (w) {
+              wsum += w;
+              wd += w * dd;
+            }
+          }
+          if (!clear) continue;
+          const score = Math.hypot(x / ax, y) + (wsum ? (0.6 * wd) / wsum : 0);
+          if (score < best) {
+            best = score;
+            bx = x;
+            by = y;
+          }
+        }
+      }
+      placed.push([r, bx, by, rad]);
+    }
+    let x0 = Infinity;
+    let x1 = -Infinity;
+    let y0 = Infinity;
+    let y1 = -Infinity;
+    for (let i = 0; i < placed.length; i++) {
+      const [, x, y, rad] = placed[i];
+      x0 = Math.min(x0, x - rad);
+      x1 = Math.max(x1, x + rad);
+      y0 = Math.min(y0, y - rad);
+      y1 = Math.max(y1, y + rad);
+    }
+    const cx = placed.length ? (x0 + x1) * 0.5 : 0;
+    const cy = placed.length ? (y0 + y1) * 0.5 : 0;
+    for (let i = 0; i < placed.length; i++) {
+      const [r, x, y] = placed[i];
+      home.set(r, [x - cx, y - cy]);
+    }
+    return home;
+  }
 
   // --- Uniform Spatial Grid for O(n) collision & AABB checks ---
   class SpatialGrid {
@@ -247,7 +531,45 @@
     const homeY = new Float64Array(n);
     const unitRects = new Map();
 
-    // Fast path: hydrate canonical server coordinates when ready & complete for primary nodes.
+    // Compute unit rects helper from final (x, y) coordinates so meta-graph and organic contours align with stars.
+    const computeUnitRectsFromCoords = (xs, ys) => {
+      const rects = new Map();
+      if (!intel || !Array.isArray(intel.units)) return rects;
+      for (let u = 0; u < intel.units.length; u++) {
+        const unit = intel.units[u];
+        let minX = Infinity;
+        let maxX = -Infinity;
+        let minY = Infinity;
+        let maxY = -Infinity;
+        let count = 0;
+        for (let m = 0; m < unit.members.length; m++) {
+          const idx = unit.members[m];
+          if (idx < 0 || idx >= primaryCount) continue;
+          const px = xs[idx];
+          const py = ys[idx];
+          if (!Number.isFinite(px) || !Number.isFinite(py)) continue;
+          if (px < minX) minX = px;
+          if (px > maxX) maxX = px;
+          if (py < minY) minY = py;
+          if (py > maxY) maxY = py;
+          count++;
+        }
+        if (count > 0) {
+          const cx = (minX + maxX) * 0.5;
+          const cy = (minY + maxY) * 0.5;
+          const rx = Math.max(44, (maxX - minX) * 0.5 + cfg.unitPadX);
+          const ry = Math.max(38, (maxY - minY) * 0.5 + cfg.unitPadY);
+          rects.set(unit.id, { cx, cy, rx, ry });
+          unit.cx = cx;
+          unit.cy = cy;
+          unit.rx = rx;
+          unit.ry = ry;
+        }
+      }
+      return rects;
+    };
+
+    // Fast path: preserve hydrated canonical server coordinates if present.
     if (intel && intel.hydratedFromServer && intel.serverLayoutCoords) {
       const sc = intel.serverLayoutCoords;
       let validCount = 0;
@@ -259,7 +581,6 @@
         }
       }
       if (validCount > 0) {
-        // Fill any missing primary nodes deterministically around origin without moving hydrated nodes.
         for (let i = 0; i < primaryCount; i++) {
           if (sc.valid[i]) continue;
           const ang = hashSigned(model.nodes[i].id, 3) * Math.PI;
@@ -277,164 +598,72 @@
       }
     }
 
-    // Client deterministic path: Unit-First Meta Layout (0.0% hull overlap) + Superellipse + HD11 Outer Orbits.
-    const units = (intel && Array.isArray(intel.units)) ? intel.units : [];
-    const packedUnits = [];
-
-    for (let u = 0; u < units.length; u++) {
-      const unit = units[u];
-      const packed = superellipsePack(unit.members, unit.anchorIdx, model, intel, cfg);
-      packedUnits.push({
-        unit,
-        items: packed.items,
-        hw: packed.rx,
-        hh: packed.ry,
-        cx: 0,
-        cy: 0,
-      });
+    // Default Option C star-constellation layout (00d13be9 buildHierarchy + packStars + HD11 outer orbits).
+    const { adjStart, adjList, degree } = buildPrimaryCsr(model);
+    const ids = new Array(primaryCount);
+    const group = new Array(primaryCount);
+    const radius = new Float32Array(primaryCount);
+    const eligible = new Uint8Array(primaryCount);
+    for (let i = 0; i < primaryCount; i++) {
+      const nd = model.nodes[i];
+      ids[i] = String(nd.id);
+      group[i] = nd.group || '';
+      radius[i] = starNodeRadius(nd.degree != null ? nd.degree : degree[i]);
+      const band = nd.orbitBand != null ? nd.orbitBand : -1;
+      eligible[i] = band >= 0 ? 0 : 1;
     }
 
-    // Build inter-unit affinity from intel.crossUnitEdges.
-    const affinity = new Map();
-    if (intel && Array.isArray(intel.crossUnitEdges)) {
-      for (let k = 0; k < intel.crossUnitEdges.length; k++) {
-        const ce = intel.crossUnitEdges[k];
-        const a = Math.min(ce.unitU, ce.unitV);
-        const b = Math.max(ce.unitU, ce.unitV);
-        const key = a + ':' + b;
-        affinity.set(key, (affinity.get(key) || 0) + ce.weight);
-      }
-    }
-    const affOf = (uIdA, uIdB) => {
-      const a = Math.min(uIdA, uIdB);
-      const b = Math.max(uIdA, uIdB);
-      return affinity.get(a + ':' + b) || 0;
-    };
+    // Compact small-graph star packing stays balanced in narrow dock viewports without altering medium/large graphs.
+    const starCfg = (primaryCount > 0 && primaryCount <= 60)
+      ? Object.assign({}, cfg, { packAspectX: Math.min(cfg.packAspectX, 1.0), orbitGap: Math.min(cfg.orbitGap, 44) })
+      : cfg;
+    const topo = { ids, group, radius, eligible, adjStart, adjList };
+    const h = buildStarHierarchy(topo, starCfg);
+    const bySize = h.rootOrder.slice().sort((a, b) => (h.ext[b] - h.ext[a]) || (hash32(ids[a], 11) - hash32(ids[b], 11)));
+    const packed = packStars(bySize, (r) => h.ext[r] * starCfg.starOverlap, h.affOf, (r) => ids[r], starCfg);
 
-    // Place units one by one using affinity-guided adaptive spiral + spatial AABB check + perimeter fallback.
-    const placed = [];
-    const pending = packedUnits.slice();
-    const unitGap = cfg.unitGap;
-    const goldenAngle = 2.399963229728653;
-
-    while (pending.length) {
-      let pickIdx = 0;
-      let bestAff = 0;
-      if (placed.length) {
-        for (let k = 0; k < pending.length; k++) {
-          let sum = 0;
-          for (let p = 0; p < placed.length; p++) sum += affOf(pending[k].unit.id, placed[p].unit.id);
-          if (sum > bestAff) {
-            bestAff = sum;
-            pickIdx = k;
-          }
-        }
-      }
-      const cur = pending.splice(pickIdx, 1)[0];
-      if (!placed.length) {
-        cur.cx = 0;
-        cur.cy = 0;
-        placed.push(cur);
-        continue;
-      }
-
-      // Affinity-weighted barycenter seed.
-      let seedX = 0;
-      let seedY = 0;
-      let wSum = 0;
-      for (let p = 0; p < placed.length; p++) {
-        const w = affOf(cur.unit.id, placed[p].unit.id);
-        if (w > 0) {
-          seedX += placed[p].cx * w;
-          seedY += placed[p].cy * w;
-          wSum += w;
-        }
-      }
-      if (wSum > 0) {
-        seedX /= wSum;
-        seedY /= wSum;
-      }
-
-      const step = Math.max(26, 0.32 * (cur.hw + cur.hh));
-      const baseTheta = hashUnit(String(cur.unit.anchorEntityId || cur.unit.id), 41) * Math.PI * 2;
-      let found = false;
-      let bx = seedX;
-      let by = seedY;
-
-      for (let t = 0; t < 360; t++) {
-        const rad = step * Math.sqrt(t + 1);
-        const ang = baseTheta + t * goldenAngle;
-        const cx = seedX + Math.cos(ang) * rad * 1.18;
-        const cy = seedY + Math.sin(ang) * rad;
-        let ok = true;
-        for (let p = 0; p < placed.length; p++) {
-          const o = placed[p];
-          if (rectsOverlap(cx, cy, cur.hw, cur.hh, o.cx, o.cy, o.hw, o.hh, unitGap)) {
-            ok = false;
-            break;
-          }
-        }
-        if (ok) {
-          bx = cx;
-          by = cy;
-          found = true;
-          break;
-        }
-      }
-
-      // Guaranteed perimeter fallback if spiral saturated -> strictly 0.0% overlap!
-      if (!found) {
-        let maxR = 0;
-        for (let p = 0; p < placed.length; p++) {
-          const o = placed[p];
-          maxR = Math.max(maxR, Math.hypot(o.cx, o.cy) + Math.hypot(o.hw, o.hh));
-        }
-        const safeR = maxR + Math.hypot(cur.hw, cur.hh) + unitGap + 12;
-        bx = Math.cos(baseTheta) * safeR;
-        by = Math.sin(baseTheta) * safeR;
-      }
-
-      cur.cx = bx;
-      cur.cy = by;
-      placed.push(cur);
-    }
-
-    // Center overall unit atlas at origin (0, 0).
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minY = Infinity;
-    let maxY = -Infinity;
-    for (let p = 0; p < placed.length; p++) {
-      const u = placed[p];
-      if (u.cx - u.hw < minX) minX = u.cx - u.hw;
-      if (u.cx + u.hw > maxX) maxX = u.cx + u.hw;
-      if (u.cy - u.hh < minY) minY = u.cy - u.hh;
-      if (u.cy + u.hh > maxY) maxY = u.cy + u.hh;
-    }
-    const shiftX = placed.length ? (minX + maxX) * 0.5 : 0;
-    const shiftY = placed.length ? (minY + maxY) * 0.5 : 0;
+    const starHomeX = new Float64Array(primaryCount);
+    const starHomeY = new Float64Array(primaryCount);
+    const homeAngle = new Float64Array(primaryCount);
     const placedFlag = new Uint8Array(primaryCount);
 
-    for (let p = 0; p < placed.length; p++) {
-      const u = placed[p];
-      u.cx -= shiftX;
-      u.cy -= shiftY;
-      unitRects.set(u.unit.id, { cx: u.cx, cy: u.cy, rx: u.hw, ry: u.hh });
-      if (u.unit) {
-        u.unit.cx = u.cx;
-        u.unit.cy = u.cy;
-        u.unit.rx = u.hw;
-        u.unit.ry = u.hh;
+    for (let i = 0; i < h.rootOrder.length; i++) {
+      const r = h.rootOrder[i];
+      const pt = packed.get(r);
+      const rx = pt ? pt[0] : 0;
+      const ry = pt ? pt[1] : 0;
+      starHomeX[r] = rx;
+      starHomeY[r] = ry;
+      homeX[r] = rx;
+      homeY[r] = ry;
+      homeAngle[r] = Math.atan2(ry, rx);
+      placedFlag[r] = 1;
+    }
+
+    for (let oi = 0; oi < h.order.length; oi++) {
+      const p = h.order[oi];
+      const kids = h.children[p];
+      if (!kids.length) continue;
+      const outward = homeAngle[p];
+      const nested = h.parent[p] >= 0;
+      let spread = Math.PI * 2;
+      if (nested) {
+        const need = (kids.length * (2 * 4 + cfg.collidePad)) / Math.max(1, h.tetherBase[kids[0]]);
+        spread = clamp(Math.max((Math.PI * 2) / 3, need), 0, Math.PI * 2);
       }
-      for (let i = 0; i < u.items.length; i++) {
-        const it = u.items[i];
-        homeX[it.idx] = u.cx + it.x;
-        homeY[it.idx] = u.cy + it.y;
-        placedFlag[it.idx] = 1;
+      for (let j = 0; j < kids.length; j++) {
+        const c = kids[j];
+        const ang = spread >= Math.PI * 2 - 1e-6
+          ? outward + (j / kids.length) * Math.PI * 2
+          : outward + (kids.length > 1 ? (j / (kids.length - 1) - 0.5) * spread : 0);
+        homeX[c] = homeX[p] + Math.cos(ang) * h.tetherBase[c];
+        homeY[c] = homeY[p] + Math.sin(ang) * h.tetherBase[c];
+        homeAngle[c] = ang;
+        placedFlag[c] = 1;
       }
     }
 
-    // HD11 Outer Orbits: band 0 (dyad pairs) and band 1 (isolated nodes) around unit atlas bounding box.
+    // HD11 outer orbits for pairs (band 0) and isolates (band 1) around star cluster bounding box.
     const pairNodes = [];
     const isoNodes = [];
     for (let i = 0; i < primaryCount; i++) {
@@ -444,32 +673,32 @@
       else isoNodes.push(i);
     }
 
-    let atlasRx = 0;
-    let atlasRy = 0;
-    for (let p = 0; p < placed.length; p++) {
-      const u = placed[p];
-      atlasRx = Math.max(atlasRx, Math.abs(u.cx) + u.hw);
-      atlasRy = Math.max(atlasRy, Math.abs(u.cy) + u.hh);
+    let rxBound = 0;
+    let ryBound = 0;
+    for (let i = 0; i < h.rootOrder.length; i++) {
+      const r = h.rootOrder[i];
+      rxBound = Math.max(rxBound, Math.abs(starHomeX[r]) + h.ext[r]);
+      ryBound = Math.max(ryBound, Math.abs(starHomeY[r]) + h.ext[r]);
     }
-    if (!placed.length) {
-      atlasRx = 40;
-      atlasRy = 40;
+    if (!h.rootOrder.length) {
+      rxBound = 40;
+      ryBound = 40;
     }
 
-    let a = atlasRx + cfg.orbitGap;
-    let b = atlasRy + cfg.orbitGap;
+    let a = rxBound + starCfg.orbitGap;
+    let b = ryBound + starCfg.orbitGap;
 
     if (pairNodes.length) {
-      const slotIndices = Array.from(new Set(pairNodes.map((i) => model.nodes[i].orbitIndex))).sort((x, y) => x - y);
+      const slotIndices = Array.from(new Set(pairNodes.map((i) => model.nodes[i].orbitIndex || 0))).sort((x, y) => x - y);
       const grow = Math.max(1, (slotIndices.length * cfg.pairSpacing) / Math.max(1, ellipsePerimeter(a, b)));
       a *= grow;
       b *= grow;
       const slotMap = new Map(slotIndices.map((v, k) => [v, k]));
       for (let k = 0; k < pairNodes.length; k++) {
         const i = pairNodes[k];
-        const slot = slotMap.get(model.nodes[i].orbitIndex) || 0;
+        const slot = slotMap.get(model.nodes[i].orbitIndex || 0) || 0;
         const ang = (2 * Math.PI * slot) / Math.max(1, slotIndices.length);
-        homeX[i] = Math.cos(ang) * a + model.nodes[i].orbitSide * 9;
+        homeX[i] = Math.cos(ang) * a + (model.nodes[i].orbitSide || 0) * 9;
         homeY[i] = Math.sin(ang) * b;
         placedFlag[i] = 1;
       }
@@ -477,7 +706,7 @@
       b += cfg.orbitBandGap;
     }
 
-    isoNodes.sort((p, q) => (model.nodes[p].orbitIndex - model.nodes[q].orbitIndex) || (hash32(model.nodes[p].id, 23) - hash32(model.nodes[q].id, 23)));
+    isoNodes.sort((p, q) => ((model.nodes[p].orbitIndex || 0) - (model.nodes[q].orbitIndex || 0)) || (hash32(ids[p], 23) - hash32(ids[q], 23)));
     for (let k = 0; k < isoNodes.length;) {
       const cap = Math.max(1, Math.floor(ellipsePerimeter(a, b) / cfg.orbitSpacing));
       const count = Math.min(cap, isoNodes.length - k);
@@ -493,7 +722,23 @@
       b += cfg.orbitRingGap;
     }
 
-    return { homeX, homeY, unitRects, hydratedFromServer: false };
+    // Any remaining unplaced eligible nodes get deterministic near-origin placement.
+    for (let i = 0; i < primaryCount; i++) {
+      if (placedFlag[i]) continue;
+      const ang = hashSigned(ids[i], 3) * Math.PI;
+      const rad = 40 + Math.abs(hashSigned(ids[i], 5)) * 80;
+      homeX[i] = Math.cos(ang) * rad;
+      homeY[i] = Math.sin(ang) * rad;
+    }
+
+    const rects = computeUnitRectsFromCoords(homeX, homeY);
+    return {
+      homeX,
+      homeY,
+      unitRects: rects,
+      hydratedFromServer: false,
+      star: { topo, h, starHomeX, starHomeY, homeAngle, radius },
+    };
   }
 
   // =========================================================================
@@ -1064,6 +1309,28 @@
       this.draggingIdx = -1;
       this.userMoved = new Uint8Array(0);
       this.strategyMeta = {};
+      // 00d13be9 live star-constellation physics state
+      this._star = null;
+      this._starGrid = new SpatialGrid();
+      this._starFx = new Float64Array(0);
+      this._starFy = new Float64Array(0);
+      this._starInvMass = new Float64Array(0);
+      this._starGrip = new Float32Array(0);
+      this._starHoverGrip = new Float32Array(0);
+      this._starRecovery = new Float32Array(0);
+      this._starTether = new Float64Array(0);
+      this._starOrbitSign = new Int8Array(0);
+      this._starHomeAngle = new Float64Array(0);
+      this._starHomeX = new Float64Array(0);
+      this._starHomeY = new Float64Array(0);
+      this._starVisExt = new Float64Array(0);
+      this._starMode = new Uint8Array(0);
+      this._starEffParent = new Int32Array(0);
+      this._starVisibleRoots = [];
+      this._starOrbitPhase = 0;
+      this._starCalm = 0;
+      this._starTime = 0;
+      this.starPhysicsActive = false;
     }
 
     // Set immutable model & intelligence -> computes frozen (homeX, homeY) ONCE (Astronomy Coordinate Freeze).
@@ -1091,6 +1358,14 @@
       this.progress = 1;
       this.meanSpeed = 0;
 
+      // Build star hierarchy & run bounded warmup so initial star positions settle crisply (even when hydrated).
+      if (model && model.primaryCount > 0) {
+        this._initStarState(model, atlas);
+      } else {
+        this._star = null;
+        this._starVisibleRoots = [];
+      }
+
       // Seed portal subgraphs immediately for any remote nodes using frozen homeX/homeY.
       if (model && model.remoteCount > 0) {
         const res = PortalSubgraphStrategy.buildGroups(model, null, this.settings);
@@ -1116,6 +1391,12 @@
       this.sceneSpec = sceneSpec;
       const stratName = (sceneSpec.layoutSpec && sceneSpec.layoutSpec.strategy) || sceneSpec.lens || 'map';
       const strategy = STRATEGIES[stratName] || MapLayoutStrategy;
+
+      // Determine whether live 00d13be9 star-constellation physics should run after any morph finishes.
+      const stratParams = (sceneSpec.layoutSpec && sceneSpec.layoutSpec.params) || {};
+      const isMetaMode = Boolean(sceneSpec.panelData && sceneSpec.panelData.metaSummary && sceneSpec.panelData.metaSummary.mapViewMode === 'meta');
+      const hasSearchMatches = Boolean(Array.isArray(stratParams.searchMatchIdxs) && stratParams.searchMatchIdxs.length > 0);
+      this.starPhysicsActive = Boolean(this._star && stratName === 'map' && !isMetaMode && !hasSearchMatches && !cfg.disableStarPhysics);
 
       // Snapshot current positions as morph start.
       this.startX.set(this.x);
@@ -1248,6 +1529,11 @@
         return { active: true, gliding: true, progress: rawT, meanSpeed: this.meanSpeed };
       }
 
+      // Live 00d13be9 star-constellation physics when active (atlas map view without search/meta override).
+      if (this.starPhysicsActive && this._star) {
+        return this._stepStarPhysics(dt, io || {});
+      }
+
       // Post-drag spring-back tether (only for nodes disturbed by drag/release).
       let activeDragMotion = false;
       let speedSum = 0;
@@ -1303,18 +1589,416 @@
     }
 
     release(idx, idleMs, cancelled) {
-      if (idx < 0 || idx >= this.model.primaryCount) return;
+      if (!this.model || idx < 0 || idx >= this.model.primaryCount) return;
       if (this.draggingIdx === idx) this.draggingIdx = -1;
+      const s = this.settings;
       const decay = Math.exp(-Math.max(0, (idleMs || 0) - 80) / 60);
-      const k = cancelled ? 0 : 0.7 * decay;
+      const useStarThrow = Boolean(this.starPhysicsActive && this._star);
+      const k = cancelled ? 0 : (useStarThrow ? s.throwScale : 0.7) * decay;
       this.vx[idx] *= k;
       this.vy[idx] *= k;
       const sp = Math.hypot(this.vx[idx], this.vy[idx]);
-      if (sp > this.settings.maxSpeed) {
-        this.vx[idx] *= this.settings.maxSpeed / sp;
-        this.vy[idx] *= this.settings.maxSpeed / sp;
+      if (sp > s.maxSpeed) {
+        this.vx[idx] *= s.maxSpeed / sp;
+        this.vy[idx] *= s.maxSpeed / sp;
+      }
+      if (useStarThrow) {
+        const h = this._star.h;
+        const root = h && h.rootOf[idx] >= 0 ? h.rootOf[idx] : idx;
+        if (root >= 0 && root < this._starRecovery.length) {
+          this._starRecovery[root] = Math.max(this._starRecovery[root], this._starGrip[idx] || 0.6);
+        }
+        const p = this._starEffParent[idx];
+        if (p >= 0) {
+          this._starHomeAngle[idx] = Math.atan2(this.y[idx] - this.y[p], this.x[idx] - this.x[p]) - this._starOrbitSign[idx] * this._starOrbitPhase;
+        }
       }
       this.userMoved[idx] = 1;
+    }
+
+    _initStarState(model, atlas) {
+      const pn = model.primaryCount;
+      const s = this.settings;
+      let star = atlas && atlas.star ? atlas.star : null;
+      if (!star) {
+        const { adjStart, adjList, degree } = buildPrimaryCsr(model);
+        const ids = new Array(pn);
+        const group = new Array(pn);
+        const radius = new Float32Array(pn);
+        const eligible = new Uint8Array(pn);
+        for (let i = 0; i < pn; i++) {
+          const nd = model.nodes[i];
+          ids[i] = String(nd.id);
+          group[i] = nd.group || '';
+          radius[i] = starNodeRadius(nd.degree != null ? nd.degree : degree[i]);
+          eligible[i] = (nd.orbitBand != null && nd.orbitBand >= 0) ? 0 : 1;
+        }
+        const topo = { ids, group, radius, eligible, adjStart, adjList };
+        const h = buildStarHierarchy(topo, s);
+        const starHomeX = new Float64Array(pn);
+        const starHomeY = new Float64Array(pn);
+        const homeAngle = new Float64Array(pn);
+        for (let i = 0; i < h.rootOrder.length; i++) {
+          const r = h.rootOrder[i];
+          starHomeX[r] = this.homeX[r];
+          starHomeY[r] = this.homeY[r];
+          homeAngle[r] = Math.atan2(this.homeY[r], this.homeX[r]);
+        }
+        for (let oi = 0; oi < h.order.length; oi++) {
+          const i = h.order[oi];
+          const p = h.parent[i];
+          if (p >= 0) homeAngle[i] = Math.atan2(this.homeY[i] - this.homeY[p], this.homeX[i] - this.homeX[p]);
+        }
+        star = { topo, h, starHomeX, starHomeY, homeAngle, radius };
+      }
+
+      this._star = star;
+      const h = star.h;
+      this._starFx = new Float64Array(pn);
+      this._starFy = new Float64Array(pn);
+      this._starInvMass = new Float64Array(pn);
+      this._starGrip = new Float32Array(pn);
+      this._starHoverGrip = new Float32Array(pn);
+      this._starRecovery = new Float32Array(pn);
+      this._starTether = new Float64Array(pn);
+      this._starOrbitSign = new Int8Array(pn).fill(1);
+      this._starHomeAngle = new Float64Array(star.homeAngle);
+      this._starHomeX = new Float64Array(star.starHomeX);
+      this._starHomeY = new Float64Array(star.starHomeY);
+      this._starVisExt = new Float64Array(h.ext);
+      this._starMode = new Uint8Array(pn);
+      this._starEffParent = new Int32Array(h.parent);
+      this._starOrbitPhase = 0;
+      this._starCalm = 0;
+      this._starTime = 0;
+
+      for (let i = 0; i < h.rootOrder.length; i++) {
+        this._starOrbitSign[h.rootOrder[i]] = i % 2 ? -1 : 1;
+      }
+      for (let oi = 0; oi < h.order.length; oi++) {
+        const i = h.order[oi];
+        if (h.parent[i] >= 0) this._starOrbitSign[i] = this._starOrbitSign[h.rootOf[i]];
+      }
+      for (let i = 0; i < pn; i++) {
+        this._starTether[i] = h.tetherBase[i];
+        this._starInvMass[i] = 1 / (1 + 0.5 * h.children[i].length);
+        const nd = model.nodes[i];
+        this._starMode[i] = (nd.orbitBand != null && nd.orbitBand >= 0) ? 2 : 1;
+      }
+      this._starVisibleRoots = h.rootOrder.filter((r) => this._starMode[r] === 1);
+
+      if (!atlas.hydratedFromServer && pn > 0 && pn <= 4500) {
+        const t0 = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
+        const io = { pointer: null, hovered: -1, dragging: -1, selected: false, ambient: false, scale: 1, reducedMotion: false };
+        for (let k = 0; k < s.warmupSteps; k++) {
+          this._stepStarPhysics(1 / 60, io, true);
+          const nowT = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
+          if (nowT - t0 > s.warmupBudgetMs) break;
+        }
+        this.vx.fill(0);
+        this.vy.fill(0);
+        this.homeX.set(this.x.subarray(0, pn));
+        this.homeY.set(this.y.subarray(0, pn));
+        this.startX.set(this.homeX);
+        this.startY.set(this.homeY);
+        this.targetX.set(this.homeX);
+        this.targetY.set(this.homeY);
+      }
+    }
+
+    _stepStarPhysics(dt, io, isWarmup) {
+      const star = this._star;
+      if (!star || !this.model) return { active: false, gliding: false, progress: 1, meanSpeed: 0 };
+      const pn = this.model.primaryCount;
+      const h = star.h;
+      const topo = star.topo;
+      const s = this.settings;
+      const x = this.x;
+      const y = this.y;
+      const vx = this.vx;
+      const vy = this.vy;
+      const fx = this._starFx;
+      const fy = this._starFy;
+      const mode = this._starMode;
+      const radius = star.radius;
+      const effParent = this._starEffParent;
+      const tether = this._starTether;
+      const visExt = this._starVisExt;
+      const grip = this._starGrip;
+      const hoverGrip = this._starHoverGrip;
+      const recovery = this._starRecovery;
+      const reduced = Boolean(io.reducedMotion);
+      const ambient = io.ambient !== false && !reduced;
+      const hovered = io.hovered != null ? io.hovered : -1;
+      const dragging = io.dragging != null ? io.dragging : this.draggingIdx;
+      const selected = Boolean(io.selected);
+
+      this._starTime += dt;
+      const calmTarget = selected || hovered >= 0 ? 1 : 0;
+      this._starCalm += (calmTarget - this._starCalm) * approach(10, dt);
+      const pace = ambient ? (selected ? 0 : 1 - (1 - s.hoverSlow) * this._starCalm) : 0;
+      this._starOrbitPhase += s.orbitSpeed * pace * dt;
+
+      fx.fill(0);
+      fy.fill(0);
+
+      // 1. Hover & grab constriction grips
+      for (let i = 0; i < pn; i++) {
+        const hasKids = h.children[i].length > 0;
+        const grabbed = i === dragging && hasKids;
+        grip[i] += ((grabbed ? 1 : 0) - grip[i]) * (grabbed ? Math.min(1, dt * s.grabResponse) : approach(s.releaseRelaxation, dt));
+        const isHov = i === hovered && hasKids;
+        hoverGrip[i] += ((isHov ? 1 : 0) - hoverGrip[i]) * approach(isHov ? 15 : s.releaseRelaxation, dt);
+        recovery[i] *= Math.exp(-s.releaseRelaxation * dt * 0.5);
+      }
+      for (let oi = 0; oi < h.order.length; oi++) {
+        const i = h.order[oi];
+        const p = effParent[i];
+        if (p < 0) continue;
+        const constrict = Math.max(grip[p] * s.grabConstrict, hoverGrip[p] * s.hoverConstrict);
+        const target = h.tetherBase[i] * (1 - constrict);
+        tether[i] += (target - tether[i]) * approach(12, dt);
+      }
+
+      // 2. Pack forces on star roots (return to packed home + mutual root separation)
+      const roots = this._starVisibleRoots;
+      for (let a = 0; a < roots.length; a++) {
+        const r = roots[a];
+        fx[r] += (this._starHomeX[r] - x[r]) * s.packStiffness;
+        fy[r] += (this._starHomeY[r] - y[r]) * s.packStiffness;
+      }
+      for (let a = 0; a < roots.length; a++) {
+        const i = roots[a];
+        for (let b = a + 1; b < roots.length; b++) {
+          const j = roots[b];
+          let dx = x[j] - x[i];
+          let dy = y[j] - y[i];
+          let d = Math.hypot(dx, dy);
+          if (d < 1e-3) {
+            dx = (a - b) * 0.01;
+            dy = 0.007;
+            d = Math.hypot(dx, dy);
+          }
+          const minSep = (visExt[i] + visExt[j]) * s.starOverlap + s.packGap;
+          if (d >= minSep) continue;
+          const push = s.separation * (minSep - d);
+          fx[i] -= (dx / d) * push;
+          fy[i] -= (dy / d) * push;
+          fx[j] += (dx / d) * push;
+          fy[j] += (dy / d) * push;
+        }
+      }
+
+      // 3. Critically damped tether springs + orbital home angle attraction
+      for (let oi = 0; oi < h.order.length; oi++) {
+        const i = h.order[oi];
+        const p = effParent[i];
+        if (p < 0 || mode[i] !== 1) continue;
+        const dx = x[i] - x[p];
+        const dy = y[i] - y[p];
+        const d = Math.hypot(dx, dy) || 1e-3;
+        const ux = dx / d;
+        const uy = dy / d;
+        const L = tether[i];
+        const k = s.linkStiffness * (dragging === i || dragging === p ? 2 : 1);
+        const relV = (vx[i] - vx[p]) * ux + (vy[i] - vy[p]) * uy;
+        const F = k * (d - L) + 2 * Math.sqrt(k) * s.linkDamp * relV;
+        fx[i] -= ux * F;
+        fy[i] -= uy * F;
+        if (mode[p] === 1 && p !== dragging) {
+          const back = F * 0.35 * this._starInvMass[p];
+          fx[p] += ux * back;
+          fy[p] += uy * back;
+        }
+        const ang = this._starHomeAngle[i] + this._starOrbitSign[i] * this._starOrbitPhase;
+        fx[i] += (x[p] + Math.cos(ang) * L - x[i]) * s.homeStrength;
+        fy[i] += (y[p] + Math.sin(ang) * L - y[i]) * s.homeStrength;
+      }
+
+      // 4. Free forces for nodes without a visible parent
+      for (let i = 0; i < pn; i++) {
+        if (mode[i] !== 1 || h.depth[i] === 0 || effParent[i] >= 0) continue;
+        fx[i] -= x[i] * s.centerGravity;
+        fy[i] -= y[i] * s.centerGravity;
+        for (let k = topo.adjStart[i]; k < topo.adjStart[i + 1]; k++) {
+          const j = topo.adjList[k];
+          if (mode[j] !== 1 && mode[j] !== 2) continue;
+          const dx = x[j] - x[i];
+          const dy = y[j] - y[i];
+          const d = Math.hypot(dx, dy) || 1e-3;
+          const F = 4 * (d - s.freeLength);
+          fx[i] += (dx / d) * F;
+          fy[i] += (dy / d) * F;
+        }
+      }
+
+      // 5. Cursor magnet + velocity repel wave (guarded by !reduced)
+      const ptr = io.pointer;
+      if (ptr && dragging < 0 && !isWarmup) {
+        const scale = io.scale || 1;
+        const magR = s.magnetRadius / scale;
+        for (let i = 0; i < pn; i++) {
+          if (mode[i] !== 1) continue;
+          const dx = ptr[0] - x[i];
+          const dy = ptr[1] - y[i];
+          const d = Math.hypot(dx, dy);
+          if (d >= magR) continue;
+          const u = Math.max(0, 1 - (d / magR) * (d / magR));
+          const f = (s.magnet * 900 * u * u) / Math.max(8 / scale, d);
+          fx[i] += dx * f;
+          fy[i] += dy * f;
+        }
+        const pv = io.pointerVel;
+        if (pv && hovered < 0 && !reduced) {
+          const speed = Math.hypot(pv[0], pv[1]);
+          if (speed > s.repelGate / scale) {
+            const sp = Math.min(speed, s.repelMaxSpeed / scale);
+            const ux = pv[0] / speed;
+            const uy = pv[1] / speed;
+            const outer = s.repelRadius / scale;
+            const inner = Math.max(s.repelInner, s.magnetRadius) / scale;
+            for (let i = 0; i < pn; i++) {
+              if (mode[i] !== 1) continue;
+              const dx = x[i] - ptr[0];
+              const dy = y[i] - ptr[1];
+              const d = Math.hypot(dx, dy);
+              if (d <= inner || d >= outer) continue;
+              const L = 1 - (d - inner) / (outer - inner);
+              const ahead = (dx * ux + dy * uy) / d;
+              const shield = 1 - s.repelShield * Math.max(0, ahead);
+              const k = L * L * s.cursorRepel * shield * Math.max(pace, 0.4) * (h.depth[i] === 0 ? 0.6 : 1);
+              fx[i] += (dx / d) * k * sp + ux * k * sp * s.repelCarry;
+              fy[i] += (dy / d) * k * sp + uy * k * sp * s.repelCarry;
+            }
+          }
+        }
+      }
+
+      // 6. Integrate velocities & positions
+      let sum = 0;
+      let count = 0;
+      const dragIdle = io.dragIdle || 0;
+      for (let i = 0; i < pn; i++) {
+        if (mode[i] !== 1) continue;
+        if (i === dragging) {
+          if (dragIdle > 0.08) {
+            const kd = Math.exp(-dt / 0.06);
+            vx[i] *= kd;
+            vy[i] *= kd;
+          }
+          continue;
+        }
+        const root = h.rootOf[i] >= 0 ? recovery[h.rootOf[i]] : 0;
+        const damp = Math.exp(-(s.velDamp + s.releaseDamping * root) * dt);
+        let nvx = (vx[i] + (Number.isFinite(fx[i]) ? fx[i] : 0) * dt) * damp;
+        let nvy = (vy[i] + (Number.isFinite(fy[i]) ? fy[i] : 0) * dt) * damp;
+        const sp = Math.hypot(nvx, nvy);
+        if (sp > s.maxSpeed) {
+          nvx *= s.maxSpeed / sp;
+          nvy *= s.maxSpeed / sp;
+        }
+        vx[i] = Number.isFinite(nvx) ? nvx : 0;
+        vy[i] = Number.isFinite(nvy) ? nvy : 0;
+        x[i] += vx[i] * dt;
+        y[i] += vy[i] * dt;
+        sum += Math.hypot(vx[i], vy[i]);
+        count++;
+      }
+      this.meanSpeed = count ? sum / count : 0;
+
+      // 7. Position-based tether projection (keeps star shape crisp)
+      const rate = approach(s.tetherRate, dt);
+      const maxStep = s.maxSpeed * dt;
+      for (let oi = 0; oi < h.order.length; oi++) {
+        const i = h.order[oi];
+        const p = effParent[i];
+        if (p < 0 || mode[i] !== 1 || i === dragging) continue;
+        const dx = x[i] - x[p];
+        const dy = y[i] - y[p];
+        const d = Math.hypot(dx, dy) || 1e-3;
+        const ux = dx / d;
+        const uy = dy / d;
+        const corr = clamp((tether[i] - d) * rate, -maxStep, maxStep);
+        x[i] += ux * corr;
+        y[i] += uy * corr;
+        const relV = (vx[i] - vx[p]) * ux + (vy[i] - vy[p]) * uy;
+        vx[i] -= ux * relV * rate;
+        vy[i] -= uy * relV * rate;
+      }
+
+      // 8. O(n) spatial grid collision resolution
+      let maxR = 0;
+      for (let i = 0; i < pn; i++) {
+        if (mode[i] === 1 || mode[i] === 2) {
+          if (radius[i] > maxR) maxR = radius[i];
+        }
+      }
+      const cell = Math.max(8, maxR * 2 + s.collidePad);
+      this._starGrid.build(x, y, pn, cell, (i) => mode[i] === 1 || mode[i] === 2);
+      const invMass = this._starInvMass;
+      for (let i = 0; i < pn; i++) {
+        if (mode[i] !== 1) continue;
+        this._starGrid.forNear(x[i], y[i], (j) => {
+          if (j === i || (mode[j] === 1 && j < i)) return;
+          let dx = x[j] - x[i];
+          let dy = y[j] - y[i];
+          let d = Math.hypot(dx, dy);
+          const minD = radius[i] + radius[j] + s.collidePad;
+          if (d >= minD) return;
+          if (d < 1e-3) {
+            dx = i % 2 ? 1 : -1;
+            dy = j % 2 ? 1 : -1;
+            d = Math.SQRT2;
+          }
+          const wi = i === dragging ? 0 : invMass[i];
+          const wj = mode[j] !== 1 || j === dragging ? 0 : invMass[j];
+          const wsum = wi + wj;
+          if (!wsum) return;
+          const ux = dx / d;
+          const uy = dy / d;
+          const overlap = minD - d;
+          x[i] -= (ux * overlap * wi) / wsum;
+          y[i] -= (uy * overlap * wi) / wsum;
+          x[j] += (ux * overlap * wj) / wsum;
+          y[j] += (uy * overlap * wj) / wsum;
+          const closing = (vx[j] - vx[i]) * ux + (vy[j] - vy[i]) * uy;
+          if (closing >= 0) return;
+          const imp = (-(1 + s.restitution) * closing) / wsum;
+          vx[i] -= ux * imp * wi;
+          vy[i] -= uy * imp * wi;
+          vx[j] += ux * imp * wj;
+          vy[j] += uy * imp * wj;
+        });
+      }
+
+      if (!isWarmup) {
+        if (this.sceneSpec && this.sceneSpec.elevationMode && this.portalGroups.length) {
+          PortalSubgraphStrategy.place(this.model, this.portalGroups, this.x, this.y, this.settings);
+        }
+        if (this.sceneSpec && Array.isArray(this.sceneSpec.contours) && this.sceneSpec.contours.length > 0) {
+          this.resolveContours();
+        }
+      }
+      return { active: ambient || this.meanSpeed > 0.12 || hovered >= 0 || dragging >= 0 || Boolean(ptr), gliding: false, starPhysics: true, progress: 1, meanSpeed: this.meanSpeed };
+    }
+
+    isStarRoot(idx) {
+      return Boolean(this._star && idx >= 0 && idx < this._star.h.depth.length && this._star.h.depth[idx] === 0);
+    }
+
+    starChildCount(idx) {
+      return this._star && idx >= 0 && idx < this._star.h.children.length ? this._star.h.children[idx].length : 0;
+    }
+
+    isStarHub(idx) {
+      return this.isStarRoot(idx) && this.starChildCount(idx) >= 3;
+    }
+
+    isStarTreeEdge(a, b) {
+      if (!this._star) return false;
+      const parent = this._star.h.parent;
+      if (a < 0 || b < 0 || a >= parent.length || b >= parent.length) return false;
+      return parent[b] === a || parent[a] === b;
     }
 
     // Resolve live world-space bounding boxes for sceneSpec.contours that reference memberIdxs.
@@ -2012,22 +2696,38 @@
       }
     }
 
-    // Build 5 evenly spaced upper-rim fallback candidates for collision-free badge anchoring.
-    const wideBandY = minY + h * 0.42;
-    const upperPts = [];
-    for (let i = 0; i < count; i++) {
-      if (pts[i * 2 + 1] <= wideBandY) upperPts.push([pts[i * 2], pts[i * 2 + 1]]);
-    }
-    upperPts.sort((a, b) => a[0] - b[0]);
+    // Build full-perimeter rim candidates (starting with upper rim crest) for collision-free badge anchoring.
+    const cxHull = (minX + maxX) * 0.5;
+    const cyHull = (minY + maxY) * 0.5;
     const crestCandidates = [[crestX, crestY]];
-    if (upperPts.length > 1) {
-      for (let k = 0; k < 5; k++) {
-        const ui = Math.round((k / 4) * (upperPts.length - 1));
-        const cand = upperPts[ui];
-        if (Math.hypot(cand[0] - crestX, cand[1] - crestY) > 6) {
-          crestCandidates.push([cand[0], cand[1]]);
+    const sectorCount = 12;
+    const sectorBest = new Array(sectorCount).fill(null);
+    for (let i = 0; i < count; i++) {
+      const px = pts[i * 2];
+      const py = pts[i * 2 + 1];
+      const dx = px - cxHull;
+      const dy = py - cyHull;
+      const dist = Math.hypot(dx, dy);
+      let ang = Math.atan2(dy, dx);
+      if (ang < 0) ang += Math.PI * 2;
+      const sector = Math.min(sectorCount - 1, Math.floor((ang / (Math.PI * 2)) * sectorCount));
+      if (!sectorBest[sector] || dist > sectorBest[sector].dist) {
+        sectorBest[sector] = { x: px, y: py, dist };
+      }
+    }
+    // Order fallback sectors clockwise starting from top (-PI/2) so top/side/bottom rim spots are tried cleanly.
+    const sectorOrder = [9, 8, 10, 7, 11, 6, 0, 5, 1, 4, 2, 3];
+    for (let si = 0; si < sectorOrder.length; si++) {
+      const cand = sectorBest[sectorOrder[si]];
+      if (!cand) continue;
+      let tooClose = false;
+      for (let ci = 0; ci < crestCandidates.length; ci++) {
+        if (Math.hypot(cand.x - crestCandidates[ci][0], cand.y - crestCandidates[ci][1]) <= 12) {
+          tooClose = true;
+          break;
         }
       }
+      if (!tooClose) crestCandidates.push([cand.x, cand.y]);
     }
 
     const triIndices = triangulateEarClip(pts, count);
@@ -2281,11 +2981,83 @@
     return _finalizeOrganicHull(convexRing, memberPts, 'convex_fallback');
   }
 
+  // Deterministic pairwise separation for compact meta-graph supernodes (<= 6 orbs) so badges and rims sit in open space.
+  function separateCompactMetaNodes(items, opts) {
+    if (!Array.isArray(items) || items.length < 2 || items.length > 6) return items;
+    const cfg = opts || {};
+    const gap = cfg.gap != null ? +cfg.gap : 96;
+    const passes = cfg.passes != null ? (cfg.passes | 0) : 24;
+    let meanX = 0;
+    let meanY = 0;
+    for (let i = 0; i < items.length; i++) {
+      meanX += items[i].ux;
+      meanY += items[i].uy;
+    }
+    meanX /= items.length;
+    meanY /= items.length;
+
+    for (let pass = 0; pass < passes; pass++) {
+      let moved = false;
+      for (let i = 0; i < items.length; i++) {
+        for (let j = i + 1; j < items.length; j++) {
+          const a = items[i];
+          const b = items[j];
+          let dx = b.ux - a.ux;
+          let dy = b.uy - a.uy;
+          let dist = Math.hypot(dx, dy);
+          const minDist = (a.orbR || 80) + (b.orbR || 80) + gap;
+          if (dist >= minDist) continue;
+          moved = true;
+          if (dist < 1e-3) {
+            const ang = ((i + j) * 2.39996) % (Math.PI * 2);
+            dx = Math.cos(ang);
+            dy = Math.sin(ang);
+            dist = 1;
+          } else if (Math.abs(dy) < Math.abs(dx) * 0.22 && items.length >= 3) {
+            // Gently stagger nearly collinear triples vertically so orbs form a balanced cluster with clear badge room.
+            const vSign = ((i + j) % 2 === 0) ? -1 : 1;
+            const ny = vSign * 0.35;
+            const len = Math.hypot(dx / dist, ny) || 1;
+            dx = (dx / dist) / len;
+            dy = ny / len;
+            dist = 1;
+          } else {
+            dx /= dist;
+            dy /= dist;
+          }
+          const push = (minDist - Math.hypot(b.ux - a.ux, b.uy - a.uy)) * 0.5 + 0.5;
+          a.ux -= dx * push;
+          a.uy -= dy * push;
+          b.ux += dx * push;
+          b.uy += dy * push;
+        }
+      }
+      if (!moved) break;
+    }
+
+    let nextMeanX = 0;
+    let nextMeanY = 0;
+    for (let i = 0; i < items.length; i++) {
+      nextMeanX += items[i].ux;
+      nextMeanY += items[i].uy;
+    }
+    nextMeanX /= items.length;
+    nextMeanY /= items.length;
+    const shiftX = meanX - nextMeanX;
+    const shiftY = meanY - nextMeanY;
+    for (let i = 0; i < items.length; i++) {
+      items[i].ux += shiftX;
+      items[i].uy += shiftY;
+    }
+    return items;
+  }
+
   CG.Layout = {
     LayoutEngine,
     SpatialGrid,
     LAYOUT_DEFAULTS,
     computeAtlasHomeLayout,
+    separateCompactMetaNodes,
     superellipsePack,
     aabbRelax,
     buildOrganicHull,

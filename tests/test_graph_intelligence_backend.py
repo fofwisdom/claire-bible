@@ -46,7 +46,6 @@ def _make_settings(tmp_path: Path) -> Settings:
     data_dir = tmp_path / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
     return Settings(
-        data_dir=data_dir,
         db_path=str(data_dir / "claire.db"),
         environment="development",
         fqdn="127.0.0.1:8765",

@@ -351,7 +351,7 @@ def test_public_directory_authenticated_user_navigation_e2e(tmp_path: Path):
 
     ws_res = client.get("/@alice/")
     assert ws_res.status_code == 200
-    assert "Knowledge graph" in ws_res.text
+    assert "Entities" in ws_res.text
     assert "Public directory" not in ws_res.text
 
     # Fixed workspace /@alice/read/doc1 opens directly, /@alice/?doc=doc1 no longer 308 redirects, and /silvercord/{token}/workspace opens the shared permalink workspace.
@@ -371,5 +371,5 @@ def test_public_directory_authenticated_user_navigation_e2e(tmp_path: Path):
     assert f"{permalink_url}/workspace" in permalink_res.text
     permalink_ws_res = client.get(f"{permalink_url}/workspace", follow_redirects=False)
     assert permalink_ws_res.status_code == 200
-    assert "Knowledge graph" in permalink_ws_res.text
+    assert "Entities" in permalink_ws_res.text
     assert '<meta name="claire-open-item" content="document:doc1"/>' in permalink_ws_res.text

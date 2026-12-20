@@ -1,11 +1,12 @@
 # External IdP Login (Keycloak, Authentik): Verified State and Completion Design
 
 - **Document Identifier**: `DESIGN-EXTERNAL-IDP-20261128`
-- **Status**: Ready for implementation (2026-11-28). Owner decisions XD1 to XD4 are locked (Section 8). Section 12 is the implementation specification. The measurements of XI7 differ from assumptions of XA6 and XA13 (Section 5.2); the owner gave principles on 2026-11-29 and Section 8.2 has the decisions. Implemented work units: XI1 to XI14 (XI2 with the auth.db version 8 schema of Section 12.1; XI7 is the development stack, the measured facts of Section 5.1, and `tests/test_idp_docker.py`). Sections 4 to 6 describe the code at the base commit, and Section 11 shows the flows after the work units; [`ACCOUNTS.md`](../implementation/ACCOUNTS.md) §10 describes the code now.
+- **Status**: Implemented (`XI1`–`XI14`, `XD1`–`XD4`; verified against `HEAD e4aa3d10`, `claire.db` `SCHEMA_VERSION = 95`, `auth.db` `AUTH_DB_SCHEMA_VERSION = 12`): `src/claire/api/accounts_routes/idp.py`, `idp_status.py`, `src/claire/api/oidc.py`, `src/claire/api/templates/idp_signup.html`, `tests/idp_stack.py`, `claire.db` `v58`, and `auth.db` `v8`–`v10`. Sections 4 to 6 describe the code at the base commit, Section 11 shows the target flows, and [`ACCOUNTS.md`](../implementation/ACCOUNTS.md) §10 describes current implemented behavior.
 - **Updated By**: [`BUILTIN_MCP_OAUTH21_AND_RAUTHY_RETIREMENT_DESIGN.md`](BUILTIN_MCP_OAUTH21_AND_RAUTHY_RETIREMENT_DESIGN.md) (`BO5`, 2026-12-01) removes `GitHubAdapter` (`type="github"`) and Google `hosted_domain` (`hd`), keeping pure standard OIDC (`type="oidc"`) and `tenant_id` (`tid`).
 - **Base commit**: `ca51365b`
 - **Related Documents**:
-  - [`ACCOUNTS.md`](../implementation/ACCOUNTS.md) §5.3, §8, §9, §10 (current behavior of accounts, step-up, auth.db, IdP login)
+  - [`ACCOUNTS.md`](../implementation/ACCOUNTS.md) §5.3, §5.9, §8, §9, §10 (current behavior of accounts, step-up, auth.db, IdP login)
+  - [`SCHEMA_VERSIONING.md`](../implementation/SCHEMA_VERSIONING.md) (`claire.db` `v58`, `auth.db` `v8`–`v10`)
   - [`MULTI_ACCOUNT_NAMESPACE_AND_SINGLE_FQDN_DESIGN.md`](MULTI_ACCOUNT_NAMESPACE_AND_SINGLE_FQDN_DESIGN.md) §8.8, §12, §13.3, D9 (origin of the IdP rules; that design is retired and gets no more implementation)
   - [`ACCOUNT_IDP_AND_FEDIFY_SIDECAR_INTEGRATION_DESIGN.md`](ACCOUNT_IDP_AND_FEDIFY_SIDECAR_INTEGRATION_DESIGN.md) principle 5 (no external identity data in federation)
   - [`IMPLEMENTATION_STATUS.md`](../implementation/IMPLEMENTATION_STATUS.md) (known limit: the login policy card of `/admin/idp` is a prototype)

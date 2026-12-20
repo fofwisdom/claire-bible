@@ -353,8 +353,10 @@ def test_fslider_vertical_left_of_zoomctl():
     zoomctl_pos = GRAPH_HTML.index('id="zoomctl"')
     reader_pos = GRAPH_HTML.index('id="reader"')
     detail_pos = GRAPH_HTML.index('id="detailpane"')
+    dock_pos = GRAPH_HTML.index('id="entity-dock"')
 
-    assert netwrap_pos < degctl_pos < zoomctl_pos < reader_pos < detail_pos
+    # #netwrap lives inside right-hand #entity-dock (after #reader and #detailpane), keeping #degctl before #zoomctl inside #netwrap.
+    assert reader_pos < detail_pos < dock_pos < netwrap_pos < degctl_pos < zoomctl_pos
 
     # 2. #degctl 내에 fmin과 fslider가 포함됨
     degctl_chunk = GRAPH_HTML[degctl_pos:zoomctl_pos]
@@ -363,8 +365,8 @@ def test_fslider_vertical_left_of_zoomctl():
     assert 'orient="vertical"' in degctl_chunk
     assert 'setDeg(this.value)' in degctl_chunk
 
-    # 3. 우측 사이드 패널(#detailpane) 내에는 fslider가 없음
-    detail_chunk = GRAPH_HTML[detail_pos:]
+    # 3. 문서 전용 우측 사이드 패널(#detailpane) 내에는 fslider가 없음
+    detail_chunk = GRAPH_HTML[detail_pos:dock_pos]
     assert 'id="fslider"' not in detail_chunk
 
     # 4. 수직 슬라이더 및 degctl 스타일 검증
@@ -752,13 +754,16 @@ def test_graph_engine_physics_and_rendering_backends():
     """선언적 SceneSpec 그래프 엔진: Unit-First 메타 레이아웃 + 3-파이프라인 WebGPU/Canvas2D 패리티 + 앱 연결 검증."""
     from claire_bible.web.pages import GRAPH_HTML
 
-    # 1. 선언적 SceneSpec 레이아웃(구 Simulation/buildHierarchy/packStars 제거)
+    # 1. Option C fused layout: star-constellation buildStarHierarchy/packStars + live physics + superellipse/AABB strategies
     assert "class LayoutEngine {" in GRAPH_HTML
+    assert "function buildStarHierarchy(" in GRAPH_HTML
+    assert "function packStars(" in GRAPH_HTML
     assert "function superellipsePack(" in GRAPH_HTML
     assert "function aabbRelax(" in GRAPH_HTML
+    assert "orbitSpeed: 0.012" in GRAPH_HTML
+    assert "showUnitContours: false" in GRAPH_HTML
     assert "class Simulation {" not in GRAPH_HTML
     assert "function buildHierarchy(" not in GRAPH_HTML
-    assert "function packStars(" not in GRAPH_HTML
     # 겹친 컨트롤은 카메라 맞춤·라벨 배치에서 피한다(렌즈/강도 툴바는 #gt-toolbar로 캔버스 상단에 고정 도킹)
     assert "fitAvoid: ['#degctl', '#zoomctl', '#trailbar', '#layerstack']" in GRAPH_HTML
     assert "gt-toolbar" in GRAPH_HTML
@@ -869,9 +874,9 @@ def test_adaptive_physics_and_visual_hierarchy_html_markers():
     assert "initialDeg = 2;" in GRAPH_HTML
     assert "curMinDeg = initialDeg;" in GRAPH_HTML
 
-    # 3. 노드 크기 위계(로그 차수 + 중요도 + 유닛 허브 가중)
+    # 3. 노드 크기 위계(00d13be9 별자리 크기 3.0~9.0px)
     assert "function nodeRadiusFor(model, intel, idx)" in GRAPH_HTML
-    assert "Math.log1p(Math.max(0, node.degree))" in GRAPH_HTML
+    assert "Math.min(9, 3.5 + Math.sqrt(d) * 0.55)" in GRAPH_HTML
 
 
 def test_progress_lists_no_double_bullets():

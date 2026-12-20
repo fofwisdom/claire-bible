@@ -196,10 +196,10 @@ def test_rule_contradiction_all_classes_backfill_clearing_and_kb_isolation(monke
         conn.execute("INSERT INTO relations (id, kb_id, type, source_id, target_id, confidence, props, sources, provisional, created_at) VALUES ('r-leg-2', 1, 'competes_with', 'm', 'n', 0.9, '{}', ?, 0, 1.0)", (json.dumps([d1.id]),))
         conn.execute("INSERT INTO relations (id, kb_id, type, source_id, target_id, confidence, props, sources, provisional, created_at) VALUES ('r-leg-dom', 1, 'authored_by', 'p_bad', 't_bad', 0.9, '{}', ?, 0, 1.0)", (json.dumps([d1.id]),))
 
-        # 2. Cross-subProperty multi-hop cycle in propositions: u1 uses u2, u2 implements u3, u3 part_of? No, u3 implements? Wait: u1 uses u2 -> u2 uses u3 -> u3 implements u1.
-        p_c1 = dbm.upsert_proposition(conn, kb_id=1, subject_entity_id="u1", predicate="uses", object_entity_id="u2", origin="asserted")
-        p_c2 = dbm.upsert_proposition(conn, kb_id=1, subject_entity_id="u2", predicate="uses", object_entity_id="u3", origin="asserted")
-        p_c3 = dbm.upsert_proposition(conn, kb_id=1, subject_entity_id="u3", predicate="implements", object_entity_id="u1", origin="asserted")
+        # 2. Multi-hop cycle in propositions on acyclic relation part_of: u1 -> u2 -> u3 -> u1.
+        p_c1 = dbm.upsert_proposition(conn, kb_id=1, subject_entity_id="u1", predicate="part_of", object_entity_id="u2", origin="asserted")
+        p_c2 = dbm.upsert_proposition(conn, kb_id=1, subject_entity_id="u2", predicate="part_of", object_entity_id="u3", origin="asserted")
+        p_c3 = dbm.upsert_proposition(conn, kb_id=1, subject_entity_id="u3", predicate="part_of", object_entity_id="u1", origin="asserted")
 
         # 3. Exclusive temporal relation test via custom TBox registry.
         custom_rels = dict(RELATIONS)
@@ -398,13 +398,13 @@ def test_client_extraction_tbox_homonyms_observations_temporal_and_atomic_cycle(
     finally:
         check_conn.close()
 
-    # 3. T3-04: Concept -> Tool compatible refinement + implements->uses cycle aborts atomically.
+    # 3. T3-04: Concept -> Tool compatible refinement + derived_from->improves cycle aborts atomically.
     p3 = _valid_ce_payload(
         entities=[
             {"name": "RefineCore", "type": "Concept", "worldview": "real", "aliases": [], "observations": ["Concept"]},
             {"name": "ProtocolSpec", "type": "Framework", "worldview": "real", "aliases": [], "observations": ["Spec"]},
         ],
-        relations=[{"source": "RefineCore", "target": "ProtocolSpec", "type": "uses", "worldview": "real"}],
+        relations=[{"source": "RefineCore", "target": "ProtocolSpec", "type": "derived_from", "worldview": "real"}],
     )
     assert ce.submit_client_extraction(world.settings.db_file, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc3_id, claim_token=tok3, expected_content_hash=hash3, payload=p3, kb_settings=world.settings, root_settings=world.settings)["ok"] is True
 
@@ -413,14 +413,14 @@ def test_client_extraction_tbox_homonyms_observations_temporal_and_atomic_cycle(
             {"name": "RefineCore", "type": "Tool", "worldview": "real", "aliases": [], "observations": ["Refined"]},
             {"name": "ProtocolSpec", "type": "Framework", "worldview": "real", "aliases": [], "observations": ["Spec"]},
         ],
-        relations=[{"source": "ProtocolSpec", "target": "RefineCore", "type": "implements", "worldview": "real"}],
+        relations=[{"source": "ProtocolSpec", "target": "RefineCore", "type": "improves", "worldview": "real"}],
     )
     res4 = ce.submit_client_extraction(world.settings.db_file, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc4_id, claim_token=tok4, expected_content_hash=hash4, payload=p4, kb_settings=world.settings, root_settings=world.settings)
-    # EXTRACTION_PATH_PARITY_DESIGN.md Section 14 (`PP2` verification 1): the relation gates predict the endpoint "RefineCore" with the KB-wide name lookup (the stored Concept fits the range of `implements`), thus the validation refuses the cycle as before `PP2`. The commit writes nothing.
+    # EXTRACTION_PATH_PARITY_DESIGN.md Section 14 (`PP2` verification 1): the relation gates predict the endpoint "RefineCore" with the KB-wide name lookup, thus the validation refuses the derived_from -> improves cycle. The commit writes nothing.
     assert res4["ok"] is False and any(e["code"] == "tbox_cycle_detected" for e in res4["errors"])
     cycle_check = dbm.connect_existing(world.settings.db_file, readonly=True)
     try:
-        assert cycle_check.execute("SELECT COUNT(*) FROM relations WHERE kb_id=? AND type='implements'", (world.alice_kb.id,)).fetchone()[0] == 0
+        assert cycle_check.execute("SELECT COUNT(*) FROM relations WHERE kb_id=? AND type='improves'", (world.alice_kb.id,)).fetchone()[0] == 0
         assert cycle_check.execute("SELECT extraction_status FROM documents WHERE id=?", (doc4_id,)).fetchone()[0] == "pending"
     finally:
         cycle_check.close()
@@ -464,7 +464,7 @@ def test_pipeline_ingest_mirrors_propositions_symmetry_acyclic_and_provenance() 
                     relations=[
                         ExtractedRelation(source="AlphaTool", target="BetaTool", type="integrates_with"),
                         ExtractedRelation(source="AlphaTool", target="BetaTool", type="related_to", proposed_type="synergy_link"),
-                        ExtractedRelation(source="AlphaTool", target="BetaTool", type="uses"),
+                        ExtractedRelation(source="AlphaTool", target="BetaTool", type="derived_from"),
                     ],
                     raw_response=json.dumps({"entities": [{"name": "AlphaTool", "type": "Tool", "observations": ["Alpha obs"]}, {"name": "BetaTool", "type": "Tool", "observations": ["Beta obs"]}]}),
                     model="mock-m33",
@@ -476,7 +476,7 @@ def test_pipeline_ingest_mirrors_propositions_symmetry_acyclic_and_provenance() 
                     ExtractedEntity(name="BetaTool", type="Tool", observations=["Beta doc2"]),
                     ExtractedEntity(name="AlphaTool", type="Tool", observations=["Alpha doc2"]),
                 ],
-                relations=[ExtractedRelation(source="BetaTool", target="AlphaTool", type="implements")],
+                relations=[ExtractedRelation(source="BetaTool", target="AlphaTool", type="improves")],
                 raw_response=json.dumps({"entities": []}),
                 model="mock-m33",
                 prompt_version="v1",
@@ -501,8 +501,8 @@ def test_pipeline_ingest_mirrors_propositions_symmetry_acyclic_and_provenance() 
         beta_props = dbm.list_entity_propositions(conn, beta.id, kb_id=1, direction="subject")
         assert any(p["predicate"] == "integrates_with" and p["origin"] == "rule_inferred" and p["rule_id"] == "RULE_SYMMETRY" for p in beta_props)
 
-        # Second doc tries BetaTool implements AlphaTool -> rejected by RULE_ACYCLIC (uses -> implements cycle).
-        doc2 = Document(id="doc-pipe-2", url="https://example.com/p2", title="P2", raw_text="BetaTool implements AlphaTool", content_hash="hp2")
+        # Second doc tries BetaTool improves AlphaTool -> rejected by RULE_ACYCLIC (derived_from -> improves cycle).
+        doc2 = Document(id="doc-pipe-2", url="https://example.com/p2", title="P2", raw_text="BetaTool improves AlphaTool", content_hash="hp2")
         rep2 = ingest("x", conn=conn, provider=_PipelineProvider(), vstore=vstore, prefetched=doc2, kb_id=1)
         assert rep2.relations_rejected >= 1
 
@@ -1195,11 +1195,11 @@ def test_gate_prediction_refuses_cross_document_cycle_in_dry_run_and_commit(tmp_
 
 
 def test_gate_prediction_refuses_cross_document_cycle_that_the_commit_drops_as_domain_violation(tmp_path: Path) -> None:
-    """EXTRACTION_PATH_PARITY_DESIGN.md Section 14 (`PP2` verification 1), e2e T2-F7-02: the stored SubA is a Tool; the payload gives SubA the type Concept. After the merge into the stored Tool, the commit store would drop `SubB implements SubA` with `tbox_domain_violation` (`D17`). The relation gates predict the stored SubA with the payload type, as before `PP2`, and refuse the cycle with `uses` in the dry run and in the commit validation."""
+    """EXTRACTION_PATH_PARITY_DESIGN.md Section 14 (`PP2` verification 1), e2e T2-F7-02: the stored SubA is a Tool; the payload gives SubA the type Concept. After the merge into the stored Tool, the commit store would drop `SubB improves SubA` if out of domain. The relation gates predict the stored SubA with the payload type and refuse the cycle with `derived_from` in dry run and commit validation."""
     world = _setup_world(tmp_path)
     stored = [Entity(id="ent-suba", type="Tool", name="SubA"), Entity(id="ent-subb", type="Framework", name="SubB")]
-    doc_id, token, content_hash = _seed_and_stage_for_gate_prediction(world, entities=stored, relations=[Relation(id="rel-suba-subb", type="uses", source_id="ent-suba", target_id="ent-subb")], text="SubB implements SubA.", title="SubPropertyCycle")
-    payload = _valid_ce_payload(entities=[{"name": "SubB", "type": "Framework", "worldview": "real", "aliases": [], "observations": ["Framework SubB."]}, {"name": "SubA", "type": "Concept", "worldview": "real", "aliases": [], "observations": ["Concept SubA."]}], relations=[{"source": "SubB", "target": "SubA", "type": "implements", "worldview": "real"}])
+    doc_id, token, content_hash = _seed_and_stage_for_gate_prediction(world, entities=stored, relations=[Relation(id="rel-suba-subb", type="derived_from", source_id="ent-suba", target_id="ent-subb")], text="SubB improves SubA.", title="SubPropertyCycle")
+    payload = _valid_ce_payload(entities=[{"name": "SubB", "type": "Framework", "worldview": "real", "aliases": [], "observations": ["Framework SubB."]}, {"name": "SubA", "type": "Concept", "worldview": "real", "aliases": [], "observations": ["Concept SubA."]}], relations=[{"source": "SubB", "target": "SubA", "type": "improves", "worldview": "real"}])
     dry_res, commit_res = _dry_run_and_commit(world, doc_id, token, content_hash, payload)
     for res in (dry_res, commit_res):
         assert res["ok"] is False and res["error"] == "validation_failed"

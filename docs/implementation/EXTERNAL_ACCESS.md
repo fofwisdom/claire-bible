@@ -299,7 +299,7 @@ Claire Bible은 시스템 소유자(Owner), 쓰기(Write), 읽기 전용(Readonl
   - 기여·신디케이션 2종: `contrib_candidates` (읽기), `contrib_submit` (`write` 스코프, `document_ids`, `theme`/`remote_kb`)
   - 클라이언트 주도 추출 6종(`AE5`, 개인 KB 전용 `CT4`): `extract_spec` (읽기), `extract_stage` (`write`, URL·텍스트·`content_base64` 파일), `extract_queue` (`write`), `extract_claim` (`write`, `claim_token`으로 임대 갱신·OAuth `client_id` 자동 추론), `extract_read` (`write`, 격리 서브에이전트 전용), `extract_submit` (`write`)
 
-### 공식 에이전트 마켓플레이스 (`fofwisdom/claire-agents` 및 OAuth 2.1, Option A `v0.0.23`)
+### 공식 에이전트 마켓플레이스 (`fofwisdom/claire-agents` 및 OAuth 2.1, Option A `v0.0.26`)
 
 원격 `/mcp` 서버는 클라이언트 전역 설정(`~/.gemini/config/mcp_config.json`의 `"claire"`, `claude mcp add --transport http --scope user claire <url>`, 또는 `codex mcp add claire --url "<url>"`)으로 1회 등록하고, 본체 저장소 `agent_clients/` 소스를 각 타깃의 `client.toml` `[adapter]` 선언과 `scripts/build_agent_marketplace.py` 적합성 게이트 및 GitHub Actions로 검증·동기화해 전용 공개 저장소(`fofwisdom/claire-agents`)로 `claire` 플러그인(`plugins/antigravity/claire/`, `plugins/claude/claire/`, `plugins/codex/claire/`)만 분리 배포한다 (플러그인 내부에 `mcp_config.json`을 두지 않아 업그레이드 시 사용자의 서버 URL을 덮어쓰지 않음; GitHub Releases `.zip`/`.tar.gz` 루트 접두사 `claire/` + `SHA256SUMS` + GUI 우선 설치 가이드 `docs/{antigravity,claude,chatgpt}.{ko,en}.md`, `.claude-plugin/marketplace.json`, `.agents/plugins/marketplace.json`). 모든 클라이언트는 통합 `claire` + 3개 하위 명령(`ingest`·`regenerate`·`query`) 체계를 공유하며, Antigravity와 Codex는 단일 라우터 스킬 `skills/claire/SKILL.md`(`claire ingest`/`claire regenerate`/`claire query`, Codex는 `$claire ...`)를, Claude는 `skills/{ingest,regenerate,query}/SKILL.md`(`/claire:ingest`, `/claire:regenerate`, `/claire:query`)와 `skills/extract-runner/SKILL.md`(`user-invocable: false`, `context: fork`, `agent: claire:extractor`) 및 `PreToolUse` 가드(`hooks/hooks.json`)를 사용한다. Codex 번들은 `.codex-plugin/plugin.json`(`interface.displayName` `Claire Bible`, 브랜드 아이콘 `assets/icon.png`·`assets/logo.png`), `skills/claire/SKILL.md`, `skills/claire/agents/openai.yaml`(스킬 표시 이름 `Claire Bible`과 아이콘 `skills/claire/assets/icon-small.svg`·`icon-large.png`), `skills/claire/references/extractor.md`, `agents/claire-extractor.md`, `agents/claire-extractor.toml`(`features.shell_tool = false`), `rules/AGENTS.md`, `README.md`를 포함한다. Codex 플러그인으로 설치되는 것은 `skills/`뿐이다: 스킬은 `claire` MCP 도구가 없으면 Codex 설정의 서버 추가 절차(**Settings -> MCP servers -> Add server** -> **Restart** -> **Authenticate**)를 안내하고, 추출 서브에이전트를 `references/extractor.md`로 띄운다. `agents/claire-extractor.toml`과 `rules/AGENTS.md`는 이용자가 직접 넣는 선택 보강이다(Codex는 사용자 정의 에이전트 파일의 `sandbox_mode`를 적용하지 않는다).  ChatGPT 웹·데스크톱 일반 채팅은 격리 에이전트가 없어 `readonly` 커스텀 커넥터만 안내한다. `/account/mcp`는 Claude용 빠른 설정 문구(`#pref-mcp-claude-prompt`), 가이드 링크(`#pref-mcp-claude-guide`), 터미널 명령(`#pref-mcp-claude-setup`)과 ChatGPT (Codex)용 서버 연결 주소(`#pref-mcp-chatgpt-url`, Codex 설정의 서버 추가 절차 설명 포함), 가이드 링크(`#pref-mcp-chatgpt-guide`), 터미널 명령(`#pref-mcp-chatgpt-setup`)을 제공한다(공통 사양: [`AGENT_CLIENT_COMMON_SPEC.md`](../design/AGENT_CLIENT_COMMON_SPEC.md), Claude 설계: [`CLAUDE_AGENT_CLIENT_DESIGN.md`](../design/CLAUDE_AGENT_CLIENT_DESIGN.md), ChatGPT/Codex 설계: [`CHATGPT_AGENT_CLIENT_DESIGN.md`](../design/CHATGPT_AGENT_CLIENT_DESIGN.md)). `/account/mcp`에서는 Antigravity 채팅창에 바로 붙여넣을 수 있는 빠른 설치 문구(`#pref-mcp-antigravity-prompt`), 현재 로케일에 맞춘 설치 가이드 링크(`#pref-mcp-antigravity-guide`), 그리고 직접 설치용 `mcp_config.json` 내려받기 버튼(`#pref-mcp-download-mcp-config`)을 제공한다. 로그인은 Antigravity의 `Customizations -> Installed -> MCP Servers -> claire`에서 수행하며, 첫 MCP 도구 실행 시 뜨는 `Allow using this MCP tool?` 창 안내도 포함한다. Antigravity 번들은 `plugin.json`(`suggestedPrompts` 최대 3개), `rules/AGENTS.md`, `agents/claire-extractor.md`, `skills/claire/SKILL.md`, `assets/logo.svg`, `README.md`를, Claude 번들은 `.claude-plugin/plugin.json` (`displayName` `Claire Bible`, 브랜드 아이콘 `assets/icon.png` 512x512 PNG), `agents/extractor.md` (`tools` 없음, `disallowedTools`로 내장 도구 차단), `skills/ingest/SKILL.md` (`/claire:ingest`), `skills/regenerate/SKILL.md` (`/claire:regenerate`), `skills/query/SKILL.md` (`/claire:query`), `skills/extract-runner/SKILL.md` (내부 포크 러너), `hooks/hooks.json` (fail-closed `PreToolUse` 가드 2개: `extract_read` 격리 및 추출 도구 8종 허용 목록; 도구 기반 서버 탐색으로 서버 이름 무관 동작), `README.md`를 포함하며 비밀키는 포함하지 않는다:
 
@@ -331,14 +331,14 @@ Claire Bible은 시스템 소유자(Owner), 쓰기(Write), 읽기 전용(Readonl
 
 시스템 상태, 프로바이더 텔레메트리, 인박스 실패 내역 및 특정 문서 추적 정보를 zstd 압축 아카이브(`.tar.zst`)로 안전하게 제공하는 엔드포인트이다.
 
-- **생성 엔드포인트**: `POST /support/bundle`
-  - **인증**: `Authorization: Bearer <OWNER_TOKEN>` (owner 전용)
-  - **본문**: `{"days": 1, "target": "<optional_share_url_or_doc_id>"}`
-  - **응답**: `{"bundle_id": "...", "token": "...", "expires_at": "...", "download_url": "..."}`
+- **생성 엔드포인트**: `POST /api/v1/support/bundles` (공개 v1 REST API, `201 Created`, `src/claire/api/v1/support.py::build_support_handlers`) 및 `POST /api/support/bundles` (콘솔 `/support/bundles` WebUI BFF, `200 OK`; 옛 `POST /support/bundle`은 `AR10`에서 퇴역·제거된 구 별칭으로 `404`를 반환한다)
+  - **인증**: 내장 OAuth 2.1 `owner` Bearer 토큰(`Authorization: Bearer <OAUTH_ACCESS_TOKEN>`) 또는 Same-Origin 세션 쿠키(`ER1`–`ER9`, `BO1`; `scope: "server"`는 서버 관리자 전용)
+  - **본문**: `{"scope": "account", "days": 1, "target": "<optional_share_url_or_doc_id>"}`
+  - **응답**: `{"bundle": {"bundle_id": "...", "scope": "account", "link": "...", "days_covered": 1, "expires_at": "..."}}`
 - **다운로드 엔드포인트**: `GET /support/bundle/<token>`
-  - **인증**: `public` (추측 불가능한 6시간 보안 토큰 쿼리 파라미터 기반)
+  - **인증**: `public` (추측 불가능한 6시간 보안 토큰 기반)
   - **응답 헤더**: `Content-Type: application/zstd`, `Content-Disposition: attachment; filename="..."`
-  - **수명주기**: 생성 후 6시간이 지나면 파일 및 레코드가 자동 파기되며 `410 Gone`을 반환한다. 자세한 내용은 [TELEMETRY.md](TELEMETRY.md) §3.5를 참고한다.
+  - **수명주기**: 생성 후 6시간이 지나면 파일 및 레코드가 자동 파기되며 `410 Gone`을 반환한다. 자세한 내용은 [TELEMETRY.md](TELEMETRY.md) §3.5 및 [API_AND_MCP_GUIDE.md](API_AND_MCP_GUIDE.md) §2.4를 참고한다.
 
 ## 서브도메인 역할 호스트
 

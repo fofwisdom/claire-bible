@@ -1,11 +1,11 @@
 # Unified Document View Across Workspace, Silvercord, and Syndication (`UNIFIED_DOCUMENT_VIEW_DESIGN`)
 
 - **Document Identifier**: `DESIGN-UNIFIED-DOC-VIEW-20261203`
-- **Status**: Approved / Implementing (`DQ1=A`, `DQ2=A`, `DQ3=A`, `DQ4=B`, `DQ5=A`)
+- **Status**: Implemented (`DQ1=A`, `DQ2=A`, `DQ3=A`, `DQ4=B`, `DQ5=A`; verified against `HEAD e4aa3d10`, `SCHEMA_VERSION = 95`): `src/bible/static/css/doc_view.css` and `src/bible/static/js/doc_view.js` (`ClaireDocView`) are unified across Workspace (`src/bible/templates/index.html`), Silvercord (`src/bible/templates/share.html`), and Syndication (`src/bible/templates/syndication.html`), and `src/claire/api/usercontent.py::create_usercontent_app` serves sandboxed document bodies with `doc_view.css` and `.doc-content`.
 - **Date**: 2026-12-03
 - **Base commit**: `56f9049a`
 - **Visual prototype**: [`prototypes/unified_document_view_prototype.html`](prototypes/unified_document_view_prototype.html)
-- **Related**: [`SILVERCORD_RENDERING_DESIGN.md`](SILVERCORD_RENDERING_DESIGN.md), [`DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md`](DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md), [`HOME_OVERVIEW_AND_CONTEXT_PANEL_DESIGN.md`](HOME_OVERVIEW_AND_CONTEXT_PANEL_DESIGN.md), [`FEDERATION_REMOTE_READING_DESIGN.md`](FEDERATION_REMOTE_READING_DESIGN.md), [`ASCIIDOC_ENHANCEMENT_DESIGN.md`](ASCIIDOC_ENHANCEMENT_DESIGN.md), [`../implementation/WEBUI.md`](../implementation/WEBUI.md), [`../implementation/GLOSSARY.md`](../implementation/GLOSSARY.md)
+- **Related**: [`SILVERCORD_RENDERING_DESIGN.md`](SILVERCORD_RENDERING_DESIGN.md), [`DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md`](DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md), [`HOME_OVERVIEW_AND_CONTEXT_PANEL_DESIGN.md`](HOME_OVERVIEW_AND_CONTEXT_PANEL_DESIGN.md), [`FEDERATION_REMOTE_READING_DESIGN.md`](FEDERATION_REMOTE_READING_DESIGN.md), [`ASCIIDOC_ENHANCEMENT_DESIGN.md`](ASCIIDOC_ENHANCEMENT_DESIGN.md), [`../implementation/DOCUMENT_FORMAT.md`](../implementation/DOCUMENT_FORMAT.md) (§3.2), [`../implementation/PERMALINKS.md`](../implementation/PERMALINKS.md) (§3), [`../implementation/FEDERATION.md`](../implementation/FEDERATION.md), [`../implementation/WEBUI.md`](../implementation/WEBUI.md) (§6, §12), [`../implementation/GLOSSARY.md`](../implementation/GLOSSARY.md)
 
 ## 1. Owner request and goal
 

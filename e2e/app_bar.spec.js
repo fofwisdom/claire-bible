@@ -170,15 +170,14 @@ test('all pages share one unified app bar, center tabs, right-to-left icons, ham
     await page.keyboard.press('Escape');
     await expect(page.locator('#cmdpalette')).toBeHidden();
 
-    // Hamburger menu exposes the theme toggle and the common bottom section from top to bottom: syndication -> moderation -> console -> sign-out.
+    // Hamburger menu exposes the theme toggle and the common bottom section from top to bottom: syndication -> console -> sign-out.
     await page.locator('#hamburger-btn').click();
     await expect(page.locator('#pop-hamburger-menu')).toBeVisible();
     await expect(page.locator('#pop-hamburger-menu #themebtn')).toBeVisible();
     await expect(page.locator('#menusyndlink')).toBeVisible();
-    await expect(page.locator('#moderationlinkbtn')).toBeVisible();
     await expect(page.locator('#consolelinkbtn')).toBeVisible();
     await expect(page.locator('#menu-logout-form')).toBeVisible();
-    const menuBottomOrder = await page.evaluate(() => ['#menusyndlink', '#moderationlinkbtn', '#consolelinkbtn', '#menu-logout-form'].map((sel) => Math.round(document.querySelector(sel).getBoundingClientRect().top)));
+    const menuBottomOrder = await page.evaluate(() => ['#menusyndlink', '#consolelinkbtn', '#menu-logout-form'].map((sel) => Math.round(document.querySelector(sel).getBoundingClientRect().top)));
     for (let i = 1; i < menuBottomOrder.length; i += 1) {
       expect(menuBottomOrder[i], `${target.name} menu order`).toBeGreaterThan(menuBottomOrder[i - 1]);
     }

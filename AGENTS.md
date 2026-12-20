@@ -26,3 +26,9 @@ When you read, use each folder for its purpose. When you write, keep each folder
 ## Extraction paths
 
 - A change to the extraction schema or the extraction store changes the reference for both the API path and the agent client path, and must keep `tests/test_extraction_path_parity.py` passing.
+
+## API and MCP parity
+
+- New or changed public `/api/v1/*` capabilities MUST evaluate MCP parity (`src/claire/api/mcp_tools.py::_MCP_TOOL_SPECS`) against the inclusion and exclusion policy in `docs/PRINCIPLES.md` (`B5`) and `docs/implementation/API_AND_MCP_GUIDE.md`: deterministic `readonly` and `write` knowledge, graph, contribution, and extraction capabilities mirror across both surfaces unless excluded by `CT4`, the `owner`/`admin`-only boundary, the WebUI BFF or Mastodon API boundary, or the server-LLM prohibition.
+- Changes to shared query, extraction, bridge, or worldview contracts MUST keep `tests/test_extraction_path_parity.py`, `tests/test_tbox_api_mcp_queries.py`, `tests/test_cross_layer_api_mcp.py`, and `tests/test_worldview_api_mcp.py` passing.
+- Any change to `src/claire/api/mcp_tools.py::_MCP_TOOL_SPECS` MUST update `src/claire/api/v1/openapi.py::MCP_DESCRIPTION`, regenerate `docs/implementation/openapi.yaml`, and synchronize `docs/implementation/API_AND_MCP_GUIDE.md` and `docs/implementation/API_HTTP_CONTRACT.md`.

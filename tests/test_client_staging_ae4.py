@@ -242,6 +242,7 @@ def test_recover_and_retry_never_run_provider_for_client_inbox_with_document_id(
     assert staged.staged is True
     assert staged.document_id
     doc_id = str(staged.document_id)
+    assert staged.inbox_id is not None
     iid = int(staged.inbox_id)
 
     conn = dbm.connect_existing(env.db_file)

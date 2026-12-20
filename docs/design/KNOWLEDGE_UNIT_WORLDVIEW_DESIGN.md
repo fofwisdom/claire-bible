@@ -1,6 +1,7 @@
 # Worldview of Entities and Propositions
 
-- **Status**: Decided by the owner on 2026-12-13 (Section 2). All other choices in this document are agent decisions (`AD`, Section 20); the owner did not review them. Work units `UW0` to `UW9` (Section 19).
+- **Status**: Implemented (owner decisions `OD1`–`OD6` locked 2026-12-13, Section 2; work units `UW0` to `UW9` complete, Section 19; verified against `HEAD e4aa3d10`, `SCHEMA_VERSION = 95`): `claire.db` `v85`–`v87`, `src/claire/collaboration/worldview.py`, `extract-v16`, `agent-extract-v4`, `worldview-judge-v2`, `tbox-v2`. All other choices in this document are agent decisions (`AD`, Section 20); `AD9` is superseded by [`WORLDVIEW_INTEGRITY_AND_CURATION_UX_DESIGN.md`](WORLDVIEW_INTEGRITY_AND_CURATION_UX_DESIGN.md) (`claire.db` `v88`).
+- **Implementation**: [`EXTRACTION.md`](../implementation/EXTRACTION.md) (§10), [`THEMES.md`](../implementation/THEMES.md), [`API_HTTP_CONTRACT.md`](../implementation/API_HTTP_CONTRACT.md), [`API_AND_MCP_GUIDE.md`](../implementation/API_AND_MCP_GUIDE.md), [`SCHEMA_VERSIONING.md`](../implementation/SCHEMA_VERSIONING.md) (`v85`–`v87`), [`GLOSSARY.md`](../implementation/GLOSSARY.md).
 - **Date**: 2026-12-13
 - **Owner request** (2026-12-13, in order):
   1. "'혼합' 개념은 어디서 만들어졌죠? 어디서부터가 어디까지가 혼합인데 혼합이라는 거죠?"

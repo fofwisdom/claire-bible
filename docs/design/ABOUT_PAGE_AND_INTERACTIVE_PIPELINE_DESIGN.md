@@ -1,6 +1,7 @@
 # Public `/about` Page and Shared Interactive Pipeline Design
 
-Status: Design proposal (not implemented in `src/`).
+- **Status**: Implemented (verified against `HEAD e4aa3d10`, `SCHEMA_VERSION = 95`): `/about` (`GET`/`HEAD` in `src/claire/api/routes/public_about.py`, `src/claire/api/templates/public_about.html`) and `/support/pipeline` (`src/claire/api/accounts_routes/pipeline.py`) share the Proposal 4 interactive component (`src/bible/static/js/pipeline_flow.js`, `src/bible/static/css/pipeline_flow.css`).
+- **Implementation**: [`PUBLIC_SITE.md`](../implementation/PUBLIC_SITE.md) (§1, §7), [`WEBUI.md`](../implementation/WEBUI.md) (§1, §11), [`ACCOUNTS.md`](../implementation/ACCOUNTS.md) (§5.9).
 
 ## 1. Goals and Problem Statement
 

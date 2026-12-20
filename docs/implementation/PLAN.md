@@ -1,6 +1,6 @@
 # Claire Bible — 공개 아키텍처 개요
 
-기준 커밋: `337c0b39` 작업 트리 (2026-12-02; 처음 기준 `d15ae8e0`, 2026-11-16). §2 저장소 스키마 버전·추출·온톨로지, §3 중복·병합 정책, §4 익명 접근 정책을 현재 코드와 대조했다. 나머지 절은 대조하지 않았다.
+기준 커밋: `e4aa3d10` (2026-12-19; `claire.db` v95, `client.db` v26, `auth.db` v12). §2 저장소 스키마 버전·추출·온톨로지, §3 중복·병합 정책, §4 인증 및 외부 접속 경계를 현재 코드와 대조했다. 나머지 절은 대조하지 않았다.
 
 관련 문서: [GOALS.md](../GOALS.md), [sample.md](../../sample.md), [외부 접속 설계](EXTERNAL_ACCESS.md)
 
@@ -55,7 +55,7 @@ Fetcher는 URL, canonical URL, 제목, 작성자, 시각, 원문, 소스 종류�
 - FTS5와 벡터 유사도를 RRF로 결합하고 그래프 이웃으로 검색 문맥을 확장한다.
 - HTTP 검색은 owner·readonly에서 hybrid를 사용하고, 익명에서는 provider와 vector store를 참조하지 않는 FTS 전용 모드로 강제한다. 익명 summary는 항상 끄고 결과는 최대 20개로 제한한다.
 - [코드] 벡터 검색은 저장된 임베딩의 brute-force cosine 검색만 구현되어 있다. `make_vector_store`는 sqlite-vec를 탐지만 하고 항상 brute-force 저장소를 쓴다.
-- 단일 SQLite DB(`data/claire.db`, 스키마 v67, `SCHEMA_VERSIONING.md` 참고)에 모든 지식 베이스가 저장되며, `kb_id` 기반으로 데이터가 논리적으로 격리된다.
+- 단일 SQLite DB(`data/claire.db`, 스키마 v95, [SCHEMA_VERSIONING.md](SCHEMA_VERSIONING.md) 참고)에 모든 지식 베이스가 저장되며 `kb_id` 기반으로 논리적으로 격리된다. 계정·웹 인증·외부 IdP 상태는 `data/auth/auth.db`(스키마 v12), 연합 클라이언트·원격 읽기는 `client.db`(스키마 v26)에 분리 저장한다.
 - 과거 지원되던 Obsidian Vault 동기화 서브시스템은 영구 제거되었으며, SQLite DB의 `raw_text` 및 사전 컴파일된 `detail_html`이 단일 정본 역할을 수행한다.
 
 ### 백그라운드 작업
@@ -68,7 +68,7 @@ Fetcher는 URL, canonical URL, 제목, 작성자, 시각, 원문, 소스 종류�
 
 1. 동일 canonical URL은 기존 문서를 갱신한다.
 2. 동일 콘텐츠 해시는 중복 문서 생성을 막는다.
-3. 링크 확장 결과가 부모와 같은 주제라고 판정되면 출처와 원문을 보존한 채 부모 문서에 합칠 수 있다.
+3. 링크 확장(`EXPANSION.md`)의 동일 주제 출처 판정(`same_subject_merge`)은 현재 `"off"`(기본값) 또는 `"shadow"`(`same_subject_shadow` 기록) 모드만 동작하며 부모 문서로 병합하지 않는다. 중복·합본 문서 병합과 분리는 비파괴 문서 병합·분리(`DM1`–`DM8`, `claire.db` v70, `src/claire/store/document_merge.py`, [DATA_LIFECYCLE.md](DATA_LIFECYCLE.md) §5)가 담당하며 원문과 멤버 문서를 보존한다.
 4. 병합 실패 시 원래 문서 스냅샷으로 복원한다.
 5. [코드] 수집기는 저장 원문을 `CLAIRE_RAW_CHAR_BUDGET`(PDF는 `CLAIRE_PDF_MAX_EXTRACT_CHARS`) 상한으로 자르고, 절단 사실(`raw_truncated`, `orig_chars`, `raw_chars`)을 문서 메타데이터에 기록한다. `--full-content` 요청은 자르지 않는다. 모델 입력에는 별도 상한을 적용한다. 동일 주제 출처 병합은 합친 원문을 자르지 않는다.
 6. 데이터 수명주기는 `.env`(`CLAIRE_DATA_LIFECYCLE`, `CLAIRE_ALLOW_PURGE`)에서 purgeable(기본값)과 append-only를 선택할 수 있다. 폐기된 레거시/오염 문서는 툼스톤(`purged_tombstones`) 등록 및 DB·디스크·그래프 연쇄 소각(`claire purge`)으로 완전히 배제할 수 있다.
@@ -79,8 +79,8 @@ Fetcher는 URL, canonical URL, 제목, 작성자, 시각, 원문, 소스 종류�
 ## 4. 인증과 외부 접속
 
 - API는 기본적으로 `127.0.0.1`에만 공개한다.
-- 쓰기·모델 비용 발생 경로는 owner bearer 또는 owner 세션을 요구한다.
-- 읽기 전용 토큰과 읽기 전용 세션은 쓰기 경로를 통과할 수 없다.
+- 쓰기·모델 비용 발생 경로는 작업 범위에 따라 `owner` 세션·토큰 또는 OAuth 2.1 `write` 범위 토큰을 요구한다(`src/claire/api/security.py::ROUTE_POLICY`, `src/claire/api/oauth.py`). `write` 범위 OAuth 2.1 토큰은 `/mcp`의 `extract_submit`·`contrib_submit`과 `/api/v1/*`의 `write` 경로(개인 KB 적재·세계관 판정·기여·에이전트 추출 커밋 등)를 호출할 수 있으며(에이전트 클라이언트 토큰의 서버 측 LLM 추출 경로 호출은 `403 agent_client_provider_refused`로 차단), 계정 관리·관리자·큐레이션·파괴적 수명주기 경로는 `owner` 범위를 요구한다.
+- `readonly` 토큰과 읽기 전용 세션은 쓰기 경로를 통과할 수 없다.
 - 익명 읽기 허용 여부는 전역 환경변수(`CLAIRE_ANONYMOUS_READONLY`는 스키마 v48에서 퇴역)가 아니라 지식베이스별 `knowledge_bases.is_public`과 계정 `profile_public`(네트워크 모드)으로 제어한다. 비공개 지식베이스와 숨김 문서(`hidden=1`)는 익명 읽기 계층에서 제외되며 미인증·권한 부족 요청은 존재 은닉을 위해 `404`를 반환한다.
 - 익명 읽기는 owner 쓰기를 비활성화하지 않는다.
 - 보장 경계는 API 기동이 끝난 뒤의 익명 HTTP 요청이다. 이 요청은 영속 데이터를 변경하거나 provider 비용을 유발하지 않는다. API 시작 migration과 별도 worker, Telegram bot, CLI의 쓰기는 이 보장 범위 밖이다.

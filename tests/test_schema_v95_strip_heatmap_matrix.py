@@ -54,7 +54,7 @@ def test_schema_v95_strips_heatmap_matrix_and_preserves_other_meta(tmp_path: Pat
         conn = dbm.connect(db_file)
         try:
             dbm.init_db(conn)
-            assert dbm.stored_schema_version(conn) == dbm.SCHEMA_VERSION == 95
+            assert dbm.stored_schema_version(conn) == dbm.SCHEMA_VERSION >= 95
             legacy_meta = json.loads(conn.execute("SELECT meta FROM documents WHERE id='doc_legacy'").fetchone()["meta"])
             assert "heatmap_matrix" not in legacy_meta
             assert legacy_meta["resolution_log"] == [{"entity": "A", "decision": "MERGE", "candidate": "B"}]

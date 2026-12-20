@@ -1,7 +1,8 @@
 # Worldview Integrity, Human Curation UX, and Wikidata Authority Verification
 
 - **Document Identifier**: `DESIGN-WORLDVIEW-INTEGRITY-CURATION-20261214`
-- **Status**: Proposed (`SCHEMA_VERSION = 87 -> 88`, `extract-v16`, `worldview-judge-v2`, `agent-extract-v4` preserved). Supersedes `AD9` of [`KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md`](KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md) (no manual unit correction).
+- **Status**: Implemented (`claire.db` `v88`, `extract-v16`, `worldview-judge-v2`, `agent-extract-v4`; verified against `HEAD e4aa3d10`, `SCHEMA_VERSION = 95`): `worldview_source`, `worldview_disputed`, `src/claire/collaboration/worldview.py::set_entity_worldview` and `set_proposition_worldview`, `PATCH .../worldview`, `src/claire/ontology/wikidata.py::export_quickstatements` (`GET .../wikidata-export`), and `src/claire/collaboration/reputation.py::Reputation.worldview_rejections`. Supersedes `AD9` of [`KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md`](KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md).
+- **Implementation**: [`EXTRACTION.md`](../implementation/EXTRACTION.md) (§10), [`THEMES.md`](../implementation/THEMES.md), [`API_HTTP_CONTRACT.md`](../implementation/API_HTTP_CONTRACT.md), [`API_AND_MCP_GUIDE.md`](../implementation/API_AND_MCP_GUIDE.md), [`SCHEMA_VERSIONING.md`](../implementation/SCHEMA_VERSIONING.md) (`v88`), [`COMMANDS.md`](../implementation/COMMANDS.md), [`WEBUI.md`](../implementation/WEBUI.md).
 - **Date**: 2026-12-14
 - **Principles**: [`PRINCIPLES.md`](../PRINCIPLES.md) (`A1`–`A4`, `B1`–`B4`, `C1`–`C4`, `F1`–`F3`, `G1`–`G2`) and [`GOALS.md`](../GOALS.md).
 - **Related Documents**:

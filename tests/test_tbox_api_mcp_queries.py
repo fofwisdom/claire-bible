@@ -1039,3 +1039,173 @@ def test_tier5_entity_search_near_ids_excludes_hidden_only_edges(tmp_path: Path)
         assert [item["id"] for item in owner_res["hits"]] == ["e2"]
     finally:
         conn.close()
+
+
+def test_schema_v96_contradictions_minimal_cycles_pattern_grouping_and_consolidation(tmp_path: Path) -> None:
+    """Verify Schema v96 contradiction persistence, uses SCC exclusion, minimal witness cycles, schema mismatch grouping, list_contradiction_groups, and node_detail consolidation."""
+    from claire.store import inference as tbox_inference
+    from claire.store.queries import list_contradiction_groups
+
+    conn = dbm.connect(tmp_path / "v96_contra.db")
+    try:
+        dbm.init_db(conn)
+        assert dbm.stored_schema_version(conn) == 96
+        # Re-running init_db is idempotent.
+        dbm.init_db(conn)
+        assert dbm.stored_schema_version(conn) == 96
+
+        d1 = Document(id="d1", url="https://docs.research.example/1", title="Doc One", raw_text="alpha beta", source_type="web", content_hash="hv96d1")
+        d2 = Document(id="d2", url="https://docs.research.example/2", title="Doc Two", raw_text="beta gamma", source_type="web", content_hash="hv96d2")
+        dh = Document(id="dh", url="https://docs.research.example/h", title="Doc Hidden", raw_text="hidden", source_type="web", content_hash="hv96dh")
+        for d in (d1, d2, dh):
+            dbm.insert_document(conn, d, kb_id=0)
+        dbm.set_document_hidden(conn, dh.id, True, kb_id=0)
+
+        # 1. Legitimate uses + implements loop (should produce ZERO acyclic_cycle conflicts).
+        for idx in range(5):
+            dbm.upsert_entity(conn, Entity(id=f"tool_{idx}", type="Tool", name=f"Tool {idx}", sources=[d1.id]), kb_id=0)
+        for idx in range(5):
+            nxt = (idx + 1) % 5
+            pred = "implements" if idx == 4 else "uses"
+            dbm.upsert_relation(conn, Relation(id=f"r_use_{idx}", type=pred, source_id=f"tool_{idx}", target_id=f"tool_{nxt}", sources=[d1.id]), kb_id=0, origin="asserted", evidence=[{"document_id": d1.id, "quote": f"link {idx}"}])
+
+        # 2. Multi-node part_of SCC with two overlapping 3-cycles (must emit minimal witness cycles, NOT one SCC dump).
+        for nid in ("c_a", "c_b", "c_c", "c_d"):
+            dbm.upsert_entity(conn, Entity(id=nid, type="Concept", name=f"Node {nid.upper()}", sources=[d1.id, d2.id]), kb_id=0)
+        for rid, s, t in (
+            ("r_p1", "c_a", "c_b"),
+            ("r_p2", "c_b", "c_c"),
+            ("r_p3", "c_c", "c_a"),
+            ("r_p4", "c_b", "c_d"),
+            ("r_p5", "c_d", "c_a"),
+        ):
+            dbm.upsert_relation(conn, Relation(id=rid, type="part_of", source_id=s, target_id=t, sources=[d1.id]), kb_id=0, origin="asserted", evidence=[{"document_id": d1.id, "quote": f"{s} part_of {t}"}])
+
+        # 3. Multiple Person part_of Org rows fold into ONE schema_mismatch pattern group with member_of hint.
+        dbm.upsert_entity(conn, Entity(id="org_1", type="Org", name="Nordic Lab", sources=[d1.id]), kb_id=0)
+        dbm.upsert_entity(conn, Entity(id="org_2", type="Org", name="Alpine Lab", sources=[d1.id]), kb_id=0)
+        for pid, pname, oid in (("per_1", "Minjun", "org_1"), ("per_2", "Jisoo", "org_1"), ("per_3", "Sora", "org_2")):
+            dbm.upsert_entity(conn, Entity(id=pid, type="Person", name=pname, sources=[d1.id]), kb_id=0)
+            dbm.upsert_relation(conn, Relation(id=f"r_po_{pid}", type="part_of", source_id=pid, target_id=oid, sources=[d1.id]), kb_id=0, origin="asserted", evidence=[{"document_id": d1.id, "quote": f"{pname} part of {oid}"}])
+
+        # 4. Hidden-only conflict pair should be excluded when include_hidden=False.
+        dbm.upsert_entity(conn, Entity(id="h_a", type="Org", name="Hidden A", sources=[d1.id, dh.id]), kb_id=0)
+        dbm.upsert_entity(conn, Entity(id="h_b", type="Org", name="Hidden B", sources=[d1.id, dh.id]), kb_id=0)
+        dbm.upsert_relation(conn, Relation(id="r_h1", type="part_of", source_id="h_a", target_id="h_b", sources=[dh.id]), kb_id=0, origin="asserted", evidence=[{"document_id": dh.id, "quote": "hidden part_of"}])
+        dbm.upsert_relation(conn, Relation(id="r_h2", type="competes_with", source_id="h_a", target_id="h_b", sources=[dh.id]), kb_id=0, origin="asserted", evidence=[{"document_id": dh.id, "quote": "hidden competes_with"}])
+
+        # 5. Observations with exact fold + near-duplicate (>= 0.60 token/3-gram similarity) on c_a.
+        obs_rows = [
+            "Fast local query engine for graph nodes",
+            "Fast local query engine for graph nodes!",
+            "Fast local query engine for graph nodes today",
+            "Supports deterministic community clustering",
+        ]
+        ent_ca = dbm.get_entity(conn, "c_a", kb_id=0)
+        assert ent_ca is not None
+        ent_ca.observations = obs_rows
+        dbm.upsert_entity(conn, ent_ca, kb_id=0)
+        for idx, text in enumerate(obs_rows):
+            did = d1.id if idx < 2 else d2.id
+            obs_prop = dbm.upsert_proposition(conn, kb_id=0, subject_entity_id="c_a", predicate="observation", object_entity_id=None, literal_text=text, origin="asserted", commit=False)
+            dbm.add_proposition_evidence(conn, proposition_id=str(obs_prop["id"]), kb_id=0, document_id=did, quote=text, commit=False)
+        conn.commit()
+
+        # Dry run must not persist contradiction_groups rows.
+        tbox_inference.detect_and_tag_contradictions(conn, kb_id=0, dry_run=True, commit=False)
+        assert conn.execute("SELECT COUNT(*) FROM contradiction_groups WHERE kb_id=0").fetchone()[0] == 0
+
+        records, tagged, _ = tbox_inference.detect_and_tag_contradictions(conn, kb_id=0, dry_run=False, commit=True)
+        assert tagged > 0
+        assert any(r.category == "conflict" and r.kind == "acyclic_cycle" for r in records)
+        assert any(r.category == "schema_mismatch" and r.kind == "disjoint_domain_range" for r in records)
+
+        # Ensure uses+implements loop produced zero conflicts.
+        for r in records:
+            if r.kind == "acyclic_cycle":
+                nodes = [n["id"] for n in r.witness.get("nodes", [])]
+                assert not any(nid.startswith("tool_") for nid in nodes)
+                assert len(r.witness.get("edges", [])) <= 8
+
+        all_res = list_contradiction_groups(conn, kb_id=0, include_hidden=True)
+        assert all_res["schema_mismatches_count"] == 1
+        assert all_res["schema_mismatch_rows_count"] == 3
+        schema_grp = [g for g in all_res["groups"] if g["category"] == "schema_mismatch"][0]
+        assert schema_grp["witness"]["pattern"]["suggested_relation"] == "member_of"
+        assert schema_grp["proposition_count"] == 3
+
+        # Hidden conflict filtered out when include_hidden=False.
+        pub_res = list_contradiction_groups(conn, kb_id=0, include_hidden=False)
+        assert pub_res["conflicts_count"] == all_res["conflicts_count"] - 1
+
+        # Category filter returns only requested category.
+        only_schema = list_contradiction_groups(conn, kb_id=0, category="schema_mismatch", include_hidden=True)
+        assert len(only_schema["groups"]) == 1
+        assert only_schema["conflicts_count"] == all_res["conflicts_count"]
+
+        # node_detail exposes consolidated_observations, consolidated_relations, contradiction_summary, contradictions, and contradiction_kind on neighbors.
+        nd = node_detail(conn, "c_a", kb_id=0, include_hidden=True)
+        assert nd is not None
+        assert len(nd["consolidated_observations"]) == 2
+        top_obs = nd["consolidated_observations"][0]
+        assert top_obs["mention_count"] == 3
+        assert top_obs["doc_count"] == 2
+        assert len(top_obs["variants"]) == 3
+        assert nd["contradiction_summary"]["conflicts_count"] >= 1
+        assert len(nd["contradictions"]) >= 1
+        assert any(n["contradiction_kind"] == "acyclic_cycle" for n in nd["neighbors"])
+        assert any(r["evidence_count"] >= 1 and r["contradiction_category"] == "conflict" for r in nd["consolidated_relations"])
+    finally:
+        conn.close()
+
+
+def test_v1_contradictions_endpoint_and_entity_detail_contract(tmp_path: Path) -> None:
+    """Verify GET /api/v1/kbs/{kb}/contradictions and EntityDetailResponse expose Schema v96 fields."""
+    from claire.store import inference as tbox_inference
+
+    s = _make_settings(tmp_path)
+    conn = dbm.connect(s.db_file)
+    try:
+        dbm.init_db(conn)
+    finally:
+        conn.close()
+    prepare_auth_db(s.data_dir)
+    prepare_client_db(s.db_file)
+
+    mgr = KnowledgeBaseManager(s)
+    conn = dbm.connect_existing(s.db_file)
+    try:
+        acct_store = accounts_store.AccountStore(conn)
+        acct_store.complete_setup(1, username="adminuser", display_name="Admin")
+        admin = acct_store.admin()
+        shared_kb = mgr.define_kb("SchemaV96KB", description="Schema v96", knowledge_type="real", is_public=True, account_id=admin.id)
+        doc = Document(id="dv1", url="https://docs.research.example/v1", title="V1 Doc", raw_text="test", source_type="web", content_hash="hv1api")
+        dbm.insert_document(conn, doc, kb_id=shared_kb.id)
+        dbm.upsert_entity(conn, Entity(id="p1", type="Person", name="Alice", observations=["Builds tools", "Builds tools."], sources=[doc.id]), kb_id=shared_kb.id)
+        dbm.upsert_entity(conn, Entity(id="o1", type="Org", name="Acme Lab", sources=[doc.id]), kb_id=shared_kb.id)
+        dbm.upsert_relation(conn, Relation(id="r_v1", type="part_of", source_id="p1", target_id="o1", sources=[doc.id]), kb_id=shared_kb.id, origin="asserted", evidence=[{"document_id": doc.id, "quote": "Alice part of Acme Lab"}])
+        tbox_inference.detect_and_tag_contradictions(conn, kb_id=shared_kb.id, dry_run=False, commit=True)
+        conn.commit()
+    finally:
+        conn.close()
+
+    admin_read = issue_oauth_token(s, account_id=1, scope="readonly", client_id="tbox-v96-client")
+    kb_num = ids.format_public_id(int(shared_kb.number or 0))
+    app = server.create_app(s, SimpleNamespace(provider=MockProvider()))
+    with TestClient(app, base_url=PUBLIC_URL) as client:
+        headers = {"Authorization": f"Bearer {admin_read}"}
+        res = client.get(f"/api/v1/kbs/{kb_num}/contradictions?category=schema_mismatch", headers=headers)
+        assert res.status_code == 200
+        body = res.json()
+        assert body["schema_mismatches_count"] == 1
+        assert body["schema_mismatch_rows_count"] == 1
+        assert body["groups"][0]["witness"]["pattern"]["suggested_relation"] == "member_of"
+
+        ent_res = client.get(f"/api/v1/kbs/{kb_num}/entities/p1", headers=headers)
+        assert ent_res.status_code == 200
+        ent = ent_res.json()
+        assert ent["contradiction_summary"]["schema_mismatches_count"] == 1
+        assert ent["relations"][0]["contradiction_kind"] == "disjoint_domain_range"
+        assert ent["relations"][0]["contradiction_category"] == "schema_mismatch"
+        assert ent["consolidated_observations"][0]["mention_count"] == 2
+        assert len(ent["consolidated_relations"]) == 1

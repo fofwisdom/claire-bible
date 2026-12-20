@@ -25,12 +25,12 @@ test('the workspace shows English text for an English browser', async ({ page })
 
   await expect(page.locator('html')).toHaveAttribute('lang', 'en');
   await expect(page).toHaveTitle('Claire Bible — Home');
-  await expect(page.locator('#centertab-reader .btn-label')).toHaveText('Text');
+  await expect(page.locator('#centertab-reader .btn-label')).toHaveText('Documents');
   await expect(page.locator('#authstate')).toHaveCount(0);
   await expect(page.locator('#palettetrigger .palette-trigger-label')).toHaveText('Search · Go · Commands');
 
   // The application bar, hamburger menu, ingest menu, and view controls: no Korean text (the name of the personal knowledge base is interface text, 2026-12-04).
-  const texts = await controlTexts(page, '#centerhead, .appbar-end, #pop-hamburger-menu, #pop-ingest-menu, #listswitch');
+  const texts = await controlTexts(page, '#centerhead, .appbar-end, #pop-hamburger-menu, #pop-ingest-menu, #entws-topbar');
   expect(texts.length).toBeGreaterThan(20);
   for (const text of texts) {
     expect(HANGUL.test(text), text.slice(0, 80)).toBe(false);

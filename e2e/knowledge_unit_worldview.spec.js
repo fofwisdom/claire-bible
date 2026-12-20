@@ -151,10 +151,10 @@ test.describe.serial('Worldview of entities and propositions: marks, statement c
     // Workspace entity list, entity inspector, and document panel render zero worldview badges, toggles, or statement counts.
     await expect(page.locator(`#entlist .entitem[data-ent-id="${state.ids.london}"]`)).toBeVisible();
     await page.evaluate((id) => window.showNodeInList(id), state.ids.london);
-    await expect(page.locator('#panel h2')).toContainText('London');
-    await expect(page.locator('#entlist [data-worldview], #panel [data-worldview], #entbody [data-worldview]')).toHaveCount(0);
-    await expect(page.locator('#panel [data-wv-curate-id], #entbody [data-wv-curate-id]')).toHaveCount(0);
-    await expect(page.locator('#entbody [data-worldview-mark]')).toHaveCount(0);
+    await expect(page.locator('#entws-body h1.entws-hero-title')).toContainText('London');
+    await expect(page.locator('#entlist [data-worldview], #entws-body [data-worldview]')).toHaveCount(0);
+    await expect(page.locator('#entws-body [data-wv-curate-id]')).toHaveCount(0);
+    await expect(page.locator('#entws-body [data-worldview-mark]')).toHaveCount(0);
 
     await page.evaluate((id) => window.selectDoc(id), state.docA);
     await expect(page.locator('#panel .ctx-doc-head h2')).toContainText('Holmes in London');

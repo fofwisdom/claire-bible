@@ -1,12 +1,13 @@
 # 설정 및 관리 콘솔 레이아웃 개편 설계 (`CONSOLE_LAYOUT_DESIGN`)
 
-- 문서 상태: Google 현대 웹 아키텍처 기준 개편 확정 및 콘솔 셸 구현 완료 (공유 지식베이스 및 [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) `FN7` 프로필·계정 차단·신고 대기열 섹션은 후속 구현)
+- 문서 상태: 구현 완료 (`HEAD e4aa3d10`, `SCHEMA_VERSION = 95` 기준 검증): Google 현대 웹 아키텍처 기준 개편과 콘솔 셸(`src/claire/api/templates/console_shell.html`, `src/claire/api/accounts_routes/console_ui.py`, `console.py`, `src/bible/static/js/console_ui.js`, `src/bible/static/css/console_ui.css`) 및 후속이었던 공유 지식베이스(`/settings/kb`, `/moderation/kb/{number}`)와 [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md) `FN7` 프로필·계정 차단·신고 대기열 섹션(`federation_profile.py`, `federation_moderation.py`)까지 모두 구현됨.
 - 시각 참조 프로토타입:
   - 모던 웹 개선판 (채택): [`prototypes/console_modern_prototype.html`](prototypes/console_modern_prototype.html)
 - 관련 문서:
   - [`ADMIN_AND_SETTINGS_PATH_SEPARATION_DESIGN.md`](ADMIN_AND_SETTINGS_PATH_SEPARATION_DESIGN.md)
-  - [`../implementation/ACCOUNTS.md`](../implementation/ACCOUNTS.md) §5.9
-  - [`../implementation/WEBUI.md`](../implementation/WEBUI.md) §2, §7
+  - [`../implementation/ACCOUNTS.md`](../implementation/ACCOUNTS.md) §5.9–§5.10
+  - [`../implementation/WEBUI.md`](../implementation/WEBUI.md) §2, §11
+  - [`../implementation/API_HTTP_CONTRACT.md`](../implementation/API_HTTP_CONTRACT.md) §2.2
 
 ---
 
