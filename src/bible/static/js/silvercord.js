@@ -76,6 +76,12 @@
     return "";
   }
 
+  function syncColorSchemeMeta(theme) {
+    var meta = document.querySelector('meta[name="color-scheme"]');
+    if (!meta) return;
+    meta.setAttribute("content", theme === "dark" ? "dark" : theme === "light" ? "light" : "light dark");
+  }
+
   function applyStoredTheme() {
     var theme = "light";
     try {
@@ -87,6 +93,7 @@
       }
     } catch (_) {}
     document.documentElement.setAttribute("data-theme", theme);
+    syncColorSchemeMeta(theme);
     return theme;
   }
 
@@ -101,6 +108,7 @@
     var cur = document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
     var next = cur === "dark" ? "light" : "dark";
     document.documentElement.setAttribute("data-theme", next);
+    syncColorSchemeMeta(next);
     try { localStorage.setItem("claireTheme", next); } catch (_) {}
     syncThemeButton(next);
   }

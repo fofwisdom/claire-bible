@@ -1049,10 +1049,10 @@ def test_schema_v96_contradictions_minimal_cycles_pattern_grouping_and_consolida
     conn = dbm.connect(tmp_path / "v96_contra.db")
     try:
         dbm.init_db(conn)
-        assert dbm.stored_schema_version(conn) == 96
+        assert dbm.stored_schema_version(conn) == dbm.SCHEMA_VERSION >= 96
         # Re-running init_db is idempotent.
         dbm.init_db(conn)
-        assert dbm.stored_schema_version(conn) == 96
+        assert dbm.stored_schema_version(conn) == dbm.SCHEMA_VERSION >= 96
 
         d1 = Document(id="d1", url="https://docs.research.example/1", title="Doc One", raw_text="alpha beta", source_type="web", content_hash="hv96d1")
         d2 = Document(id="d2", url="https://docs.research.example/2", title="Doc Two", raw_text="beta gamma", source_type="web", content_hash="hv96d2")

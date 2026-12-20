@@ -522,6 +522,44 @@
     return Math.PI * (3 * (a + b) - Math.sqrt(Math.max(1, (3 * a + b) * (a + 3 * b))));
   }
 
+  // Compute unit rects from final (x, y) coordinates so meta-graph and organic contours align with stars.
+  function computeUnitRectsFromCoords(intel, xs, ys, primaryCount, cfg) {
+    const rects = new Map();
+    if (!intel || !Array.isArray(intel.units)) return rects;
+    for (let u = 0; u < intel.units.length; u++) {
+      const unit = intel.units[u];
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      let count = 0;
+      for (let m = 0; m < unit.members.length; m++) {
+        const idx = unit.members[m];
+        if (idx < 0 || idx >= primaryCount) continue;
+        const px = xs[idx];
+        const py = ys[idx];
+        if (!Number.isFinite(px) || !Number.isFinite(py)) continue;
+        if (px < minX) minX = px;
+        if (px > maxX) maxX = px;
+        if (py < minY) minY = py;
+        if (py > maxY) maxY = py;
+        count++;
+      }
+      if (count > 0) {
+        const cx = (minX + maxX) * 0.5;
+        const cy = (minY + maxY) * 0.5;
+        const rx = Math.max(44, (maxX - minX) * 0.5 + cfg.unitPadX);
+        const ry = Math.max(38, (maxY - minY) * 0.5 + cfg.unitPadY);
+        rects.set(unit.id, { cx, cy, rx, ry });
+        unit.cx = cx;
+        unit.cy = cy;
+        unit.rx = rx;
+        unit.ry = ry;
+      }
+    }
+    return rects;
+  }
+
   // --- Canonical Frozen Atlas Coordinates (homeX, homeY) ---
   function computeAtlasHomeLayout(model, intel, opts) {
     const cfg = Object.assign({}, LAYOUT_DEFAULTS, opts || {});
@@ -529,76 +567,8 @@
     const primaryCount = model.primaryCount;
     const homeX = new Float64Array(n);
     const homeY = new Float64Array(n);
-    const unitRects = new Map();
 
-    // Compute unit rects helper from final (x, y) coordinates so meta-graph and organic contours align with stars.
-    const computeUnitRectsFromCoords = (xs, ys) => {
-      const rects = new Map();
-      if (!intel || !Array.isArray(intel.units)) return rects;
-      for (let u = 0; u < intel.units.length; u++) {
-        const unit = intel.units[u];
-        let minX = Infinity;
-        let maxX = -Infinity;
-        let minY = Infinity;
-        let maxY = -Infinity;
-        let count = 0;
-        for (let m = 0; m < unit.members.length; m++) {
-          const idx = unit.members[m];
-          if (idx < 0 || idx >= primaryCount) continue;
-          const px = xs[idx];
-          const py = ys[idx];
-          if (!Number.isFinite(px) || !Number.isFinite(py)) continue;
-          if (px < minX) minX = px;
-          if (px > maxX) maxX = px;
-          if (py < minY) minY = py;
-          if (py > maxY) maxY = py;
-          count++;
-        }
-        if (count > 0) {
-          const cx = (minX + maxX) * 0.5;
-          const cy = (minY + maxY) * 0.5;
-          const rx = Math.max(44, (maxX - minX) * 0.5 + cfg.unitPadX);
-          const ry = Math.max(38, (maxY - minY) * 0.5 + cfg.unitPadY);
-          rects.set(unit.id, { cx, cy, rx, ry });
-          unit.cx = cx;
-          unit.cy = cy;
-          unit.rx = rx;
-          unit.ry = ry;
-        }
-      }
-      return rects;
-    };
-
-    // Fast path: preserve hydrated canonical server coordinates if present.
-    if (intel && intel.hydratedFromServer && intel.serverLayoutCoords) {
-      const sc = intel.serverLayoutCoords;
-      let validCount = 0;
-      for (let i = 0; i < primaryCount; i++) {
-        if (sc.valid[i]) {
-          homeX[i] = sc.x[i];
-          homeY[i] = sc.y[i];
-          validCount++;
-        }
-      }
-      if (validCount > 0) {
-        for (let i = 0; i < primaryCount; i++) {
-          if (sc.valid[i]) continue;
-          const ang = hashSigned(model.nodes[i].id, 3) * Math.PI;
-          const r = 80 + hashUnit(model.nodes[i].id, 5) * 140;
-          homeX[i] = Math.cos(ang) * r;
-          homeY[i] = Math.sin(ang) * r;
-        }
-        if (Array.isArray(intel.units)) {
-          for (let k = 0; k < intel.units.length; k++) {
-            const u = intel.units[k];
-            unitRects.set(u.id, { cx: u.cx || 0, cy: u.cy || 0, rx: u.rx || 80, ry: u.ry || 80 });
-          }
-        }
-        return { homeX, homeY, unitRects, hydratedFromServer: true };
-      }
-    }
-
-    // Default Option C star-constellation layout (00d13be9 buildHierarchy + packStars + HD11 outer orbits).
+    // Always build Option C star-constellation layout (00d13be9 buildHierarchy + packStars + HD11 outer orbits), keeping server-hydrated intelligence intact.
     const { adjStart, adjList, degree } = buildPrimaryCsr(model);
     const ids = new Array(primaryCount);
     const group = new Array(primaryCount);
@@ -731,7 +701,7 @@
       homeY[i] = Math.sin(ang) * rad;
     }
 
-    const rects = computeUnitRectsFromCoords(homeX, homeY);
+    const rects = computeUnitRectsFromCoords(intel, homeX, homeY, primaryCount, cfg);
     return {
       homeX,
       homeY,
@@ -1703,6 +1673,7 @@
         this.startY.set(this.homeY);
         this.targetX.set(this.homeX);
         this.targetY.set(this.homeY);
+        this.unitRects = computeUnitRectsFromCoords(this.intel, this.homeX, this.homeY, pn, s);
       }
     }
 

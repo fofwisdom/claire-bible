@@ -30,6 +30,7 @@ __all__ = [
     "_shared_html_for",
     "_syndication_html_for",
     "localize_page",
+    "reload_ui_theme_bundles",
     "render_graph_html",
     "render_syndication_html",
     "shared_html",
@@ -55,6 +56,21 @@ def _syndication_html_for(locale: str) -> str:
 def _shared_html_for(locale: str) -> str:
     catalog = browser_catalog_json(locale, scope="share")  # type: ignore[arg-type]
     return localize_page(_SHARED_PAGE_HTML, locale).replace("<!-- __I18N_CATALOG__ -->", f'<script id="claire-i18n-catalog" type="application/json">{catalog}</script>', 1)
+
+
+def reload_ui_theme_bundles() -> None:
+    """Rebuild Bible page bundles and clear localized page caches."""
+    global GRAPH_HTML, SYNDICATION_HTML, _SHARED_HTML, GRAPH_PAGE_HTML, SYNDICATION_PAGE_HTML, _SHARED_PAGE_HTML
+    _bible_pages.reload_ui_theme_bundles()
+    GRAPH_HTML = _bible_pages.GRAPH_HTML
+    SYNDICATION_HTML = _bible_pages.SYNDICATION_HTML
+    _SHARED_HTML = _bible_pages._SHARED_HTML
+    GRAPH_PAGE_HTML = _bible_pages.GRAPH_PAGE_HTML
+    SYNDICATION_PAGE_HTML = _bible_pages.SYNDICATION_PAGE_HTML
+    _SHARED_PAGE_HTML = _bible_pages._SHARED_PAGE_HTML
+    _graph_html_for.cache_clear()
+    _syndication_html_for.cache_clear()
+    _shared_html_for.cache_clear()
 
 
 def shared_html(doc: dict, settings: Any = None, *, base_url: str = "", share_token: str = "", can_access_raw: bool = False) -> str:

@@ -73,7 +73,7 @@
       labelZoom: 0.8,
       labelMaxChars: 28,
       edgeWidthScale: 1.0,
-      minZoom: 0.05,
+      minZoom: 0.02,
       maxZoom: 5,
       fitMaxZoom: 1.6,
       fitAvoid: [],
@@ -243,6 +243,7 @@
       this._hullCache = new Map();
       this._lastDragHullBump = 0;
       this._hoverContour = null;
+      this._hoverUnitId = null;
 
       this._reducedMQ = global.matchMedia ? global.matchMedia('(prefers-reduced-motion: reduce)') : null;
 
@@ -548,6 +549,7 @@
           isRemoteAnchor: Boolean(sn.isRemoteAnchor || (mNode && mNode.isRemoteAnchor)),
           isSupernodeAnchor: Boolean(sn.isSupernodeAnchor),
           supernodeUnitId: sn.supernodeUnitId != null ? sn.supernodeUnitId : null,
+          unitId: sn.unitId != null ? sn.unitId : -1,
           layerZ: sn.layerZ != null ? +sn.layerZ : (mNode && mNode.layerZ != null ? +mNode.layerZ : 0),
           layerKey: sn.layerKey || (mNode && mNode.layerKey) || '',
           worldview: sn.worldview || (mNode && mNode.worldview) || '',
@@ -1197,6 +1199,7 @@
                 id: contourId,
                 kind,
                 isOrganic: true,
+                hoverOnly: Boolean(c.hoverOnly),
                 unitId: c.unitId != null ? c.unitId : (c.badge && c.badge.unitId != null ? c.badge.unitId : null),
                 pts: scrPts,
                 count,
@@ -1299,6 +1302,7 @@
           id: contourId,
           kind,
           isOrganic: false,
+          hoverOnly: Boolean(c.hoverOnly),
           unitId: c.unitId != null ? c.unitId : (c.badge && c.badge.unitId != null ? c.badge.unitId : null),
           cx,
           cy,
@@ -1487,6 +1491,37 @@
       this._drawOverlay(sx, sy, sr, alpha);
     }
 
+    _pushContourToFrame(frame, c) {
+      const isHoverUnit = this._hoverUnitId != null && c.unitId != null && Number(c.unitId) === Number(this._hoverUnitId);
+      if (c.hoverOnly && !isHoverUnit) return;
+      let fillRgba = c.fillRgba;
+      let strokeRgba = c.strokeRgba;
+      let strokeWidth = c.strokeWidth;
+      if (c.kind === 'unit_hull' && isHoverUnit) {
+        if (c.hoverOnly) {
+          fillRgba = [fillRgba[0], fillRgba[1], fillRgba[2], Math.min(0.14, Math.max(0.06, (fillRgba[3] || 0.09) * 0.85))];
+          strokeRgba = [strokeRgba[0], strokeRgba[1], strokeRgba[2], Math.min(0.68, Math.max(0.32, (strokeRgba[3] || 0.48) * 0.9))];
+          strokeWidth = Math.max(1.2, (strokeWidth || 1.6) * 0.9);
+        } else {
+          fillRgba = [fillRgba[0], fillRgba[1], fillRgba[2], Math.min(0.28, (fillRgba[3] || 0.08) * 1.35)];
+          strokeRgba = [strokeRgba[0], strokeRgba[1], strokeRgba[2], Math.min(0.95, (strokeRgba[3] || 0.45) * 1.25)];
+          strokeWidth = (strokeWidth || 1.4) + 0.5;
+        }
+      }
+      if (c.isOrganic && c.pts && c.count >= 3) {
+        frame.pushHull(c.pts, c.count, c.triIndices, fillRgba, strokeRgba, strokeWidth, c.effDash || 0);
+        return;
+      }
+      if (c.kind === 'unit_supernode') {
+        const baseA = fillRgba[3] != null ? fillRgba[3] : 0.08;
+        const outerCol = [fillRgba[0], fillRgba[1], fillRgba[2], baseA * 0.18];
+        const innerCol = [fillRgba[0], fillRgba[1], fillRgba[2], baseA * 0.38];
+        frame.pushContour(c.cx, c.cy, c.halfW + 18, c.halfH + 18, c.cornerR + 18, 0, 0, 0, outerCol, [0, 0, 0, 0]);
+        frame.pushContour(c.cx, c.cy, c.halfW + 8, c.halfH + 8, c.cornerR + 8, 0, 0, 0, innerCol, [0, 0, 0, 0]);
+      }
+      frame.pushContour(c.cx, c.cy, c.halfW, c.halfH, c.cornerR, strokeWidth, c.dashPeriod, c.angleRad, fillRgba, strokeRgba);
+    }
+
     _buildFlat2DPasses(frame, contours, sx, sy, sr, alpha, ringColour, time, flowOn) {
       const n = this._nodes.length;
       for (let passIdx = 0; passIdx <= 1; passIdx++) {
@@ -1494,18 +1529,7 @@
         for (let i = 0; i < contours.length; i++) {
           const c = contours[i];
           if ((c.pass || 0) !== passIdx) continue;
-          if (c.isOrganic && c.pts && c.count >= 3) {
-            frame.pushHull(c.pts, c.count, c.triIndices, c.fillRgba, c.strokeRgba, c.strokeWidth, c.effDash || 0);
-            continue;
-          }
-          if (c.kind === 'unit_supernode') {
-            const baseA = c.fillRgba[3] != null ? c.fillRgba[3] : 0.08;
-            const outerCol = [c.fillRgba[0], c.fillRgba[1], c.fillRgba[2], baseA * 0.18];
-            const innerCol = [c.fillRgba[0], c.fillRgba[1], c.fillRgba[2], baseA * 0.38];
-            frame.pushContour(c.cx, c.cy, c.halfW + 18, c.halfH + 18, c.cornerR + 18, 0, 0, 0, outerCol, [0, 0, 0, 0]);
-            frame.pushContour(c.cx, c.cy, c.halfW + 8, c.halfH + 8, c.cornerR + 8, 0, 0, 0, innerCol, [0, 0, 0, 0]);
-          }
-          frame.pushContour(c.cx, c.cy, c.halfW, c.halfH, c.cornerR, c.strokeWidth, c.dashPeriod, c.angleRad, c.fillRgba, c.strokeRgba);
+          this._pushContourToFrame(frame, c);
         }
         const packets = [];
         for (let k = 0; k < this._edges.length; k++) {
@@ -1681,18 +1705,7 @@
         for (let i = 0; i < contours.length; i++) {
           const c = contours[i];
           if ((c.pass || 0) !== passIdx) continue;
-          if (c.isOrganic && c.pts && c.count >= 3) {
-            frame.pushHull(c.pts, c.count, c.triIndices, c.fillRgba, c.strokeRgba, c.strokeWidth, c.effDash || 0);
-            continue;
-          }
-          if (c.kind === 'unit_supernode') {
-            const baseA = c.fillRgba[3] != null ? c.fillRgba[3] : 0.08;
-            const outerCol = [c.fillRgba[0], c.fillRgba[1], c.fillRgba[2], baseA * 0.18];
-            const innerCol = [c.fillRgba[0], c.fillRgba[1], c.fillRgba[2], baseA * 0.38];
-            frame.pushContour(c.cx, c.cy, c.halfW + 18, c.halfH + 18, c.cornerR + 18, 0, 0, 0, outerCol, [0, 0, 0, 0]);
-            frame.pushContour(c.cx, c.cy, c.halfW + 8, c.halfH + 8, c.cornerR + 8, 0, 0, 0, innerCol, [0, 0, 0, 0]);
-          }
-          frame.pushContour(c.cx, c.cy, c.halfW, c.halfH, c.cornerR, c.strokeWidth, c.dashPeriod, c.angleRad, c.fillRgba, c.strokeRgba);
+          this._pushContourToFrame(frame, c);
         }
         const priPackets = [];
         for (let i = 0; i < primaryEdges.length; i++) {
@@ -1761,6 +1774,7 @@
         avoidRects: this._avoidRects,
         hoveredNodeIdx: this.hovered,
         hoveredEdgeId: this.hoveredEdgeId,
+        hoverUnitId: this._hoverUnitId,
         focusAmount: this.focusAmount,
         hoverLabelScale: this.options.renderer.hoverLabelScale,
         maxLabels: this.options.renderer.maxLabels,
@@ -1876,8 +1890,28 @@
       return best;
     }
 
+    _updateCursor(hitN, hitE, hoverContour) {
+      if (hitN >= 0 || hitE != null) {
+        this.container.style.cursor = 'pointer';
+      } else if (hoverContour != null) {
+        this.container.style.cursor = hoverContour.kind === 'unit_hull' ? 'zoom-in' : 'pointer';
+      } else {
+        this.container.style.cursor = '';
+      }
+    }
+
     _hitContour(x, y) {
       if (!this._resolvedContours || !this._resolvedContours.length) return null;
+      const badgeRects = this.overlay && Array.isArray(this.overlay._unitBadgeRects) ? this.overlay._unitBadgeRects : null;
+      if (badgeRects && badgeRects.length) {
+        for (let i = badgeRects.length - 1; i >= 0; i--) {
+          const br = badgeRects[i];
+          if (x >= br.x && x <= br.x + br.w && y >= br.y && y <= br.y + br.h) {
+            const match = this._resolvedContours.find(c => c.id === br.contourId);
+            if (match) return match;
+          }
+        }
+      }
       for (let i = this._resolvedContours.length - 1; i >= 0; i--) {
         const c = this._resolvedContours[i];
         if (c.kind === 'ring_guide' || c.kind === 'focus_backdrop' || c.kind === 'search_backdrop') continue;
@@ -1935,7 +1969,7 @@
       }
 
       if (!silent) {
-        this.container.style.cursor = (nodeIdx >= 0 || edgeId != null || this._hoverContour != null) ? 'pointer' : '';
+        this._updateCursor(nodeIdx, edgeId, this._hoverContour);
       }
       this._wake();
     }
@@ -2091,8 +2125,20 @@
         const hitE = hitN >= 0 ? null : this._hitEdge(p.x, p.y);
         const rawContour = (hitN < 0 && hitE == null) ? this._hitContour(p.x, p.y) : null;
         this._hoverContour = (rawContour && (rawContour.kind === 'unit_supernode' || rawContour.unitId != null)) ? rawContour : null;
+        let nextHoverUnitId = null;
+        if (hitN >= 0) {
+          const nd = this._nodes[hitN];
+          if (nd && !nd.isSupernodeAnchor && nd.unitId != null && nd.unitId >= 0) {
+            nextHoverUnitId = nd.unitId;
+          }
+        } else if (this._hoverContour && this._hoverContour.kind === 'unit_hull' && this._hoverContour.unitId != null) {
+          nextHoverUnitId = this._hoverContour.unitId;
+        }
+        const hoverUnitChanged = nextHoverUnitId !== this._hoverUnitId;
+        this._hoverUnitId = nextHoverUnitId;
         this._setHover(hitN, hitE, p, false);
-        this.container.style.cursor = (hitN >= 0 || hitE != null || this._hoverContour != null) ? 'pointer' : '';
+        if (hoverUnitChanged) this._wake();
+        this._updateCursor(hitN, hitE, this._hoverContour);
       }
     }
 
@@ -2190,10 +2236,12 @@
     _onLeave(e) {
       if (this._press || e.pointerType !== 'mouse') return;
       this._hoverContour = null;
+      this._hoverUnitId = null;
       this.pointerWorld = null;
       this.pointerVel[0] = 0;
       this.pointerVel[1] = 0;
       this._setHover(-1, null, this._local(e), false);
+      this._wake();
     }
 
     _click(e) {
@@ -2233,6 +2281,7 @@
         edges: [...this.selectedEdges],
         unitId: contour ? contour.unitId : null,
         contourId: contour ? contour.id : null,
+        contourKind: contour ? contour.kind : null,
         shiftKey: Boolean(e.shiftKey),
         ctrlKey: Boolean(e.ctrlKey),
         metaKey: Boolean(e.metaKey),
@@ -2408,7 +2457,9 @@
       const minZoom = opts && opts.minZoomLevel != null ? +opts.minZoomLevel : rend.minZoom;
       const sw = Math.max(1, availW - pad * 2);
       const sh = Math.max(1, availH - pad * 2);
-      const scale = clamp(Math.min(sw / Math.max(1, x1 - x0), sh / Math.max(1, y1 - y0)), minZoom, maxZoom);
+      const fitScale = Math.min(sw / Math.max(1, x1 - x0), sh / Math.max(1, y1 - y0));
+      const effMinZoom = Math.min(minZoom, fitScale);
+      const scale = clamp(fitScale, effMinZoom > 0 ? effMinZoom : 1e-4, maxZoom);
       const offX = (ins.l - ins.r) * 0.5;
       const offY = (ins.t - ins.b) * 0.5;
       if (opts && opts._isAutoFit) {
@@ -2547,6 +2598,8 @@
 
     setHoverEntity(id) {
       const idx = id != null && this._nodeIndex.has(id) ? this._nodeIndex.get(id) : -1;
+      const nd = idx >= 0 ? this._nodes[idx] : null;
+      this._hoverUnitId = (nd && !nd.isSupernodeAnchor && nd.unitId != null && nd.unitId >= 0) ? nd.unitId : null;
       this._setHover(idx, null, null, true);
     }
 

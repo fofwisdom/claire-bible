@@ -32,7 +32,7 @@ T = TypeVar("T")
 DB_BUSY_TIMEOUT_MS = 30000
 DB_BUSY_TIMEOUT_SEC = 30.0
 
-SCHEMA_VERSION = 96
+SCHEMA_VERSION = 97
 SCHEMA_LINEAGE = "claire-bible/common"
 PAIR_REVIEW_BACKFILL_KEY = "pair_review_backfill_v38"
 RETIRED_SCHEMA_VERSIONS = frozenset({12})
@@ -1891,6 +1891,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_v94_moved_locked(conn)
     _migrate_v95_strip_heatmap_matrix(conn)
     _migrate_v96_contradiction_groups(conn)
+    _migrate_v97_account_ui_theme(conn)
     _migrate_v33_knowledge_federation_limits(conn)
     _migrate_judged_counts(conn)
     _purge_markdown_bodies(conn)
@@ -4382,6 +4383,12 @@ def _migrate_v96_contradiction_groups(conn: sqlite3.Connection) -> None:
     )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_contradiction_group_members_kb ON contradiction_group_members(kb_id, group_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_contradiction_group_members_prop ON contradiction_group_members(kb_id, proposition_id)")
+
+
+def _migrate_v97_account_ui_theme(conn: sqlite3.Connection) -> None:
+    """v97: add nullable ``accounts.ui_theme`` (NULL follows the server default UI theme). Idempotent."""
+    if _table_exists(conn, "accounts"):
+        _ensure_column(conn, "accounts", "ui_theme", "TEXT")
 
 
 _WORLDVIEW_SOURCE_DECL = "TEXT CHECK (worldview_source IN ('extracted', 'llm_judged', 'human_curated'))"

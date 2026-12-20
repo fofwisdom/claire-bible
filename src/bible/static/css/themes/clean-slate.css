@@ -1,0 +1,161 @@
+/* @theme-name: Clean Slate */
+/* @theme-description: Crisp flat-slate canvas, soft neutral borders, and blue primary accents from the visual prototype. */
+/* @theme-author: Claire Bible */
+/* @theme-version: 1.0.0 */
+
+:root {
+  --bg: #f6f8fa;
+  --fg: #1f2328;
+  --muted: #59636e;
+  --bar-bg: #f6f8fa;
+  --border: #d1d9e0;
+  --panel-bg: #f6f8fa;
+  --docs-bg: #f6f8fa;
+  --accent: #0969da;
+  --accent2: #1a7f37;
+  --chip-bg: #f3f4f6;
+  --hover: #eef2f6;
+  --active: #dbeafe;
+  --net-bg: #ffffff;
+  --card-bg: #ffffff;
+  --detail-bg: #ffffff;
+  --mark-bg: #fff8c5;
+  --mark-fg: #633c01;
+  --btn-bg: #0969da;
+  --btn-fg: #ffffff;
+  --sec-bg: #f3f4f6;
+  --sec-fg: #24292f;
+  --rel: #9a6700;
+  --nodebtn-hover: #e6ebf0;
+  --shadow: rgba(31, 35, 40, .08);
+  --warn: #9a6700;
+  --warn-bg: #fff8c5;
+  --danger: #cf222e;
+  --danger-bg: #ffebe9;
+  --remote: #6b21a8;
+  --remote-bg: #f3e8ff;
+  --fic: #bf3989;
+  --fic-bg: #ffeff7;
+  --proto: #7c3aed;
+  --proto-bg: #f5f3ff;
+  --ok: #1a7f37;
+  --ok-bg: #dafbe1;
+  --graph-node-font: #1f2328;
+  --graph-edge: #c4ccd6;
+  --graph-edge-hi: #0969da;
+  --graph-node-border: #d1d9e0;
+  --graph-lit: #0969da;
+  --scroll-thumb: #9aa4b0;
+  --scroll-track: #f3f4f6;
+}
+
+[data-theme="dark"] {
+  --bg: #0d1117;
+  --fg: #e6edf3;
+  --muted: #8b949e;
+  --bar-bg: #0d1117;
+  --border: #30363d;
+  --panel-bg: #0d1117;
+  --docs-bg: #0d1117;
+  --accent: #58a6ff;
+  --accent2: #3fb950;
+  --chip-bg: #21262d;
+  --hover: #1f242c;
+  --active: #162436;
+  --net-bg: #0d1117;
+  --card-bg: #161b22;
+  --detail-bg: #0d1117;
+  --mark-bg: #4d3800;
+  --mark-fg: #ffdf5d;
+  --btn-bg: #1f6feb;
+  --btn-fg: #ffffff;
+  --sec-bg: #21262d;
+  --sec-fg: #c9d1d9;
+  --rel: #d29922;
+  --nodebtn-hover: #2d333b;
+  --shadow: rgba(0, 0, 0, .32);
+  --warn: #d29922;
+  --warn-bg: #352709;
+  --danger: #f85149;
+  --danger-bg: #3b1718;
+  --remote: #d2a8ff;
+  --remote-bg: #2a1d3d;
+  --fic: #f778ba;
+  --fic-bg: #38142a;
+  --proto: #a78bfa;
+  --proto-bg: #241c3d;
+  --ok: #3fb950;
+  --ok-bg: #122d1a;
+  --graph-node-font: #e6edf3;
+  --graph-edge: #30363d;
+  --graph-edge-hi: #3fb950;
+  --graph-node-border: #30363d;
+  --graph-lit: #ffffff;
+  --scroll-thumb: #6e7681;
+  --scroll-track: #161b22;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0d1117;
+    --fg: #e6edf3;
+    --muted: #8b949e;
+    --bar-bg: #0d1117;
+    --border: #30363d;
+    --panel-bg: #0d1117;
+    --docs-bg: #0d1117;
+    --accent: #58a6ff;
+    --accent2: #3fb950;
+    --chip-bg: #21262d;
+    --hover: #1f242c;
+    --active: #162436;
+    --net-bg: #0d1117;
+    --card-bg: #161b22;
+    --detail-bg: #0d1117;
+    --mark-bg: #4d3800;
+    --mark-fg: #ffdf5d;
+    --btn-bg: #1f6feb;
+    --btn-fg: #ffffff;
+    --sec-bg: #21262d;
+    --sec-fg: #c9d1d9;
+    --rel: #d29922;
+    --nodebtn-hover: #2d333b;
+    --shadow: rgba(0, 0, 0, .32);
+    --warn: #d29922;
+    --warn-bg: #352709;
+    --danger: #f85149;
+    --danger-bg: #3b1718;
+    --remote: #d2a8ff;
+    --remote-bg: #2a1d3d;
+    --fic: #f778ba;
+    --fic-bg: #38142a;
+    --proto: #a78bfa;
+    --proto-bg: #241c3d;
+    --ok: #3fb950;
+    --ok-bg: #122d1a;
+    --graph-node-font: #e6edf3;
+    --graph-edge: #30363d;
+    --graph-edge-hi: #3fb950;
+    --graph-node-border: #30363d;
+    --graph-lit: #ffffff;
+    --scroll-thumb: #6e7681;
+    --scroll-track: #161b22;
+  }
+}
+
+/* Prefix with :root so these flat visual-prototype overrides win over component styles bundled after theme.css. */
+:root .home-card h2,
+:root .uh-tl-title {
+  color: var(--fg);
+}
+
+:root .uh-tl-head {
+  background: var(--card-bg);
+}
+
+:root .uh-health-grid,
+:root .uh-profile-fields,
+:root .uh-article-card,
+:root .uh-quote-box {
+  background: transparent;
+}

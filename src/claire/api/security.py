@@ -787,6 +787,8 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("POST", "/logout"): _system("public", "none"),
     # I18N design Section 5.4: the locale switch of an anonymous visitor. The handler accepts the same origin only.
     ("POST", "/api/locale"): _system("public", "none"),
+    # UI theme switch for anonymous visitors and signed-in accounts. The handler enforces same-origin checks.
+    ("POST", "/api/ui-theme"): _system("public", "none"),
     # The response times of the controls that a browser measured (docs/implementation/TELEMETRY.md Section 3.9). ``read``: the middleware resolves the credential, and the handler drops the records of a request without an account. A cookie request must have the origin of the server, as each other POST.
     ("POST", "/api/interaction-timing"): _system("read", "none"),
     ("POST", "/api/auth/reauth"): _system("owner", "none"),
@@ -825,6 +827,8 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("PUT", "/api/admin/laboratory/decisions-shadow"): _system("admin", "none"),
     # ACCOUNT_PREFERRED_LANGUAGES_DESIGN.md P1, P3: the server default language.
     ("PUT", "/api/admin/server/languages"): _system("admin", "none"),
+    # Server default UI theme (admin only).
+    ("PUT", "/api/admin/server/ui-theme"): _system("admin", "none"),
     # TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.8 "Retention (TD13)": the retention of the log files.
     ("PUT", "/api/admin/server/log-retention"): _system("admin", "none"),
     ("GET", "/api/admin/server/crawling"): _system("admin", "none"),
@@ -1840,6 +1844,7 @@ class _Credential:
     # accounts.time_zone and accounts.time_zone_seen of the bound account (TIME_AND_LOG_UNIFICATION_DESIGN.md Section 3.7).
     time_zone: str | None = None
     time_zone_seen: str | None = None
+    ui_theme: str | None = None
     actor_id: str | None = None
     client_id: str | None = None
 
@@ -1858,6 +1863,7 @@ class _Credential:
             entity_language=self.entity_language,
             time_zone=self.time_zone,
             time_zone_seen=self.time_zone_seen,
+            ui_theme=self.ui_theme,
             actor_id=self.actor_id,
             client_id=self.client_id,
         )
@@ -1890,6 +1896,7 @@ def _bind_account(
         entity_language=account.entity_language,
         time_zone=account.time_zone,
         time_zone_seen=account.time_zone_seen,
+        ui_theme=account.ui_theme,
         client_id=client_id,
     )
 
@@ -2970,8 +2977,10 @@ def wrap_public_web_app(
     secured: ASGIApp = _PublicDirectoryNamespaceResolver(app, directory)
     # I18nMiddleware is immediately inside Authentication: it reads Principal.locale.
     from .i18n_middleware import I18nMiddleware
+    from .ui_theme_middleware import UIThemeMiddleware
 
     secured = I18nMiddleware(secured, default_lang=str(getattr(settings, "ui_lang", "") or ""))
+    secured = UIThemeMiddleware(secured, db_file=getattr(settings, "db_file", None))
     secured = AuthenticationMiddleware(secured, config, namespace_directory=directory)
     secured = ErrorBoundaryMiddleware(secured)
     secured = BodyLimitMiddleware(secured)

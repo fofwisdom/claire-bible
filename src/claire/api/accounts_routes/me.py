@@ -16,8 +16,10 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
+from ...accounts import ui_theme_prefs
 from ...accounts.languages import InvalidLanguages, normalize_languages, server_languages
 from ...accounts.username_policy import UsernameRejected
+from ...core.ports import get_web_ui_renderer
 from ...core.timefmt import account_zone, valid_zone_name
 from ...i18n import InvalidLocale, LocaleCode, get_locale, parse_explicit_locale, resolve_web_locale, set_locale, t
 from ...ontology.label_language import parse_entity_language
@@ -26,6 +28,7 @@ from ...store import auth_db
 from ...store import db as dbm
 from ..principal import Principal, request_principal
 from ..i18n_middleware import clear_locale_cookie, set_locale_cookie
+from ..ui_theme_middleware import clear_ui_theme_cookie, set_ui_theme_cookie
 from ..security import read_json_body
 from .common import (
     AccountsContext,
@@ -51,6 +54,7 @@ ME_PASSWORD_PATH = "/api/me/password"
 ME_USERNAME_PATH = "/api/me/username"
 ME_EMAIL_PATH = "/api/me/email"
 LOCALE_API_PATH = "/api/locale"
+UI_THEME_API_PATH = "/api/ui-theme"
 
 EMAIL_REASON_KEYS = {reason: f"auth.email.{reason}" for reason in ("empty", "invalid_syntax", "reserved_domain", "too_long")}
 
@@ -68,12 +72,19 @@ def me_payload(ctx: AccountsContext, principal: Principal) -> dict[str, Any]:
     auth = open_auth_db(ctx)
     try:
         account = accounts_store.AccountStore(conn).get(principal.account_id)
+        server_default_theme = ui_theme_prefs.server_ui_theme(conn)
         has_pw = auth_db.has_password(auth, account.id)
         get_email_fn = getattr(auth_db, "get_account_email", None)
         email_record = get_email_fn(auth, account.id) if get_email_fn is not None else None
     finally:
         auth.close()
         conn.close()
+    effective_theme = ui_theme_prefs.resolve_effective_ui_theme(
+        account_id=account.id,
+        account_theme=account.ui_theme,
+        cookie_theme=None,
+        server_default=server_default_theme,
+    )
     return {
         "public_id": str(account.public_id),
         "username": account.username,
@@ -97,6 +108,11 @@ def me_payload(ctx: AccountsContext, principal: Principal) -> dict[str, Any]:
         "time_zone": account.time_zone,
         "time_zone_seen": account.time_zone_seen,
         "time_zone_effective": effective_time_zone(account),
+        # UI theme of the account: ui_theme (None = follow server default), server_ui_theme, effective_ui_theme, and available ui_themes.
+        "ui_theme": account.ui_theme,
+        "server_ui_theme": server_default_theme,
+        "effective_ui_theme": effective_theme,
+        "ui_themes": ui_theme_prefs.available_ui_themes(),
     }
 
 
@@ -213,6 +229,49 @@ def apply_locale_choice(ctx: AccountsContext, request: Request, response: Respon
         return resolve_web_locale(account_locale=None, cookie_locale=None, accept_language=request.headers.get("accept-language"), settings_lang=_settings_lang(ctx))
     set_locale_cookie(response, locale, secure=ctx.config.secure_cookie)
     return locale
+
+
+def update_ui_theme(ctx: AccountsContext, account_id: int, theme_id: str | None) -> tuple[accounts_store.Account, str]:
+    """Save the UI theme of an account (None = follow server default) and return (account, server_default)."""
+    conn = open_db(ctx)
+    try:
+        store = accounts_store.AccountStore(conn)
+        account = store.update_ui_theme(account_id, theme_id)
+        return account, ui_theme_prefs.server_ui_theme(conn)
+    finally:
+        conn.close()
+
+
+def update_ui_theme_for_session(ctx: AccountsContext, token: str | None, theme_id: str | None) -> tuple[int | None, str]:
+    """Validate the session cookie on public ``POST /api/ui-theme`` and persist the UI theme for an active owner session."""
+    conn = open_db(ctx)
+    try:
+        server_default = ui_theme_prefs.server_ui_theme(conn)
+        if token is None:
+            return None, server_default
+        binding = accounts_store.validate_session_binding(conn, token, scopes=("owner",))
+        if binding is None:
+            return None, server_default
+        store = accounts_store.AccountStore(conn)
+        try:
+            account = store.get(binding.account_id)
+        except accounts_store.AccountNotFound:
+            return None, server_default
+        if account.status not in accounts_store.CREDENTIAL_ACCEPTING_STATUSES:
+            return None, server_default
+        store.update_ui_theme(account.id, theme_id)
+        return account.id, server_default
+    finally:
+        conn.close()
+
+
+def apply_ui_theme_choice(ctx: AccountsContext, response: Response, theme_id: str | None, *, server_default: str) -> str:
+    """Set or clear the ``claire_ui_theme`` cookie on ``response`` and return the effective theme id."""
+    if theme_id is None:
+        clear_ui_theme_cookie(response, secure=ctx.config.secure_cookie)
+        return server_default
+    set_ui_theme_cookie(response, theme_id, secure=ctx.config.secure_cookie)
+    return theme_id
 
 
 @dataclass(frozen=True, slots=True)
@@ -398,8 +457,9 @@ def routes(ctx: AccountsContext) -> list[Route]:
     async def me_patch(request: Request) -> Response:
         principal = request_principal(request)
         body = await read_json_body(request)
-        if not body or not (set(body) <= {"display_name", "summary", "profile_public", "preferred_languages", "entity_language", "personal_source_public", "time_zone", "time_zone_seen"}):
-            return json_error(400, "invalid_request", fields=["display_name", "summary", "profile_public", "preferred_languages", "entity_language", "personal_source_public", "time_zone", "time_zone_seen"])
+        allowed_fields = ["display_name", "summary", "profile_public", "preferred_languages", "entity_language", "personal_source_public", "time_zone", "time_zone_seen", "ui_theme"]
+        if not body or not (set(body) <= set(allowed_fields)):
+            return json_error(400, "invalid_request", fields=allowed_fields)
         display_name: str | None = None
         if "display_name" in body:
             display_name = validate_display_name(body["display_name"])
@@ -453,6 +513,12 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 selected_zone = (True, zone_name)
         # A browser report (design Section 3.7): a name that ``zoneinfo`` refuses is ignored, not refused.
         seen_zone = valid_zone_name(body.get("time_zone_seen")) if "time_zone_seen" in body else None
+        ui_theme: str | None = None
+        if "ui_theme" in body:
+            try:
+                ui_theme = ui_theme_prefs.normalize_ui_theme_id(body["ui_theme"], allow_none=True)
+            except ui_theme_prefs.InvalidUITheme:
+                return json_error(400, "invalid_ui_theme")
         if principal.account_id is None:
             raise RuntimeError("/api/me requires an account principal")
         if selected_zone[0] or seen_zone is not None:
@@ -468,14 +534,24 @@ def routes(ctx: AccountsContext) -> list[Route]:
             await asyncio.to_thread(update_entity_language, ctx, principal.account_id, entity_language)
         if isinstance(source_public, bool):
             await asyncio.to_thread(update_personal_source_public, ctx, principal.account_id, source_public)
-        if "preferred_languages" not in body:
-            return JSONResponse(await asyncio.to_thread(me_payload, ctx, principal))
-        # The preferred languages need no recent authentication (as the interface locale before, I18N design Section 5.4). The interface language of the response and the cookie (for the pages after a logout) follow the new list.
-        account = await asyncio.to_thread(update_preferred_languages, ctx, principal.account_id, languages)
-        cookie_carrier = Response()
-        set_locale(apply_locale_choice(ctx, request, cookie_carrier, account.locale))
+        cookie_headers: list[tuple[bytes, bytes]] = []
+        if "ui_theme" in body:
+            try:
+                _acct, server_default_theme = await asyncio.to_thread(update_ui_theme, ctx, principal.account_id, ui_theme)
+            except ui_theme_prefs.InvalidUITheme:
+                return json_error(400, "invalid_ui_theme")
+            theme_carrier = Response()
+            apply_ui_theme_choice(ctx, theme_carrier, ui_theme, server_default=server_default_theme)
+            cookie_headers.extend(h for h in theme_carrier.raw_headers if h[0] == b"set-cookie")
+        if "preferred_languages" in body:
+            # The preferred languages need no recent authentication (as the interface locale before, I18N design Section 5.4). The interface language of the response and the cookie (for the pages after a logout) follow the new list.
+            account = await asyncio.to_thread(update_preferred_languages, ctx, principal.account_id, languages)
+            locale_carrier = Response()
+            set_locale(apply_locale_choice(ctx, request, locale_carrier, account.locale))
+            cookie_headers.extend(h for h in locale_carrier.raw_headers if h[0] == b"set-cookie")
         response = JSONResponse(await asyncio.to_thread(me_payload, ctx, principal))
-        response.raw_headers.extend(h for h in cookie_carrier.raw_headers if h[0] == b"set-cookie")
+        if cookie_headers:
+            response.raw_headers.extend(cookie_headers)
         return response
 
     async def locale_post(request: Request) -> Response:
@@ -506,6 +582,37 @@ def routes(ctx: AccountsContext) -> list[Route]:
             response: Response = Response(status_code=303, headers={"Location": return_path, "Cache-Control": "no-store"})
         else:
             response = JSONResponse({"locale": locale, "effective_locale": effective})
+        response.raw_headers.extend(h for h in cookie_carrier.raw_headers if h[0] == b"set-cookie")
+        return response
+
+    async def ui_theme_post(request: Request) -> Response:
+        if not same_origin(request):
+            return forbidden()
+        body = await read_json_body(request)
+        if not isinstance(body, dict) or set(body) != {"ui_theme"}:
+            return json_error(400, "invalid_request", fields=["ui_theme"])
+        try:
+            ui_theme = ui_theme_prefs.normalize_ui_theme_id(body["ui_theme"], allow_none=True)
+        except ui_theme_prefs.InvalidUITheme:
+            return json_error(400, "invalid_ui_theme")
+        token = cookie_session_token(request, secure_cookie=ctx.config.secure_cookie)
+        account_id, server_default = await asyncio.to_thread(update_ui_theme_for_session, ctx, token, ui_theme)
+        cookie_carrier = Response()
+        apply_ui_theme_choice(ctx, cookie_carrier, ui_theme, server_default=server_default)
+        effective = ui_theme_prefs.resolve_effective_ui_theme(
+            account_id=account_id,
+            account_theme=ui_theme,
+            cookie_theme=ui_theme,
+            server_default=server_default,
+        )
+        response = JSONResponse(
+            {
+                "ui_theme": ui_theme,
+                "effective_ui_theme": effective,
+                "href": get_web_ui_renderer().theme_override_href(effective),
+            },
+            headers={"Cache-Control": "no-store"},
+        )
         response.raw_headers.extend(h for h in cookie_carrier.raw_headers if h[0] == b"set-cookie")
         return response
 
@@ -637,4 +744,5 @@ def routes(ctx: AccountsContext) -> list[Route]:
         Route(ME_USERNAME_PATH, me_username, methods=["POST"]),
         Route(ME_EMAIL_PATH, me_email, methods=["POST"]),
         Route(LOCALE_API_PATH, locale_post, methods=["POST"]),
+        Route(UI_THEME_API_PATH, ui_theme_post, methods=["POST"]),
     ]

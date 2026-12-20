@@ -22,7 +22,7 @@ This document tells how the web workspace works now. The design principles are i
 | `src/bible/templates/partials/common_cmdpalette.html` | Shared `<dialog id="cmdpalette" closedby="any">` markup rendered on every page. |
 | `src/bible/templates/partials/common_ingest_modals.html` | Shared centered modal dialogs `#modal-ingest`, `#modal-reingest`, and `#modal-regen`. |
 | `src/bible/templates/index.html` | Markup of the workspace: expandable common chrome markers, list pane, center views, context panel, `#modal-purge`, bottom bar. |
-| `src/bible/static/css/theme.css` | Shared design tokens (`--bg`, `--fg`, `--danger`, etc.), `color-scheme` declarations (`light dark`, `light`, `dark`), and `@media (forced-colors: active)` border/focus fallbacks. |
+| `src/bible/static/css/theme.css` | Shared design tokens (`--bg`, `--fg`, `--danger`, `--graph-*`, `--scroll-*`, `--font-*`), `color-scheme` declarations (`light dark`, `light`, `dark`), and `@media (forced-colors: active)` border/focus fallbacks. The server default UI theme is configured on `/admin/server` and per-user UI theme selection on `/account/profile`; see [`UI_THEMING.md`](UI_THEMING.md) for the full token table and zero-FOUC override system. |
 | `src/bible/static/css/appbar.css` | Shared rules of the application bar, popover menus (`#pop-ingest-menu`, `#pop-hamburger-menu`), command palette dialog, and `.claire-dialog` modals. |
 | `src/bible/static/css/workspace.css` | Grid, list pane, context panel, home view, ingest cockpit, narrow screens. |
 | `src/bible/static/css/reader.css` | Reader text and the entity mark highlight. |

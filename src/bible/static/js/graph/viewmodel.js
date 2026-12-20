@@ -288,7 +288,7 @@
     if (Array.isArray(s.expandedUnitIds)) {
       const seenU = new Set();
       const cleaned = [];
-      for (let i = 0; i < s.expandedUnitIds.length && cleaned.length < 2; i++) {
+      for (let i = 0; i < s.expandedUnitIds.length; i++) {
         const uid = Number(s.expandedUnitIds[i]);
         if (Number.isFinite(uid) && !seenU.has(uid)) {
           seenU.add(uid);
@@ -713,7 +713,7 @@
             spec.labelMaxLines = isSelected || isHovered ? 2 : 1;
           }
 
-          if (state.showUnitContours && visMembers.length >= 2) {
+          if (visMembers.length >= 2) {
             const fillFade = 1 - smoothstep((state.zoomScale - 0.7) / 0.45) * 0.65;
             const cid = 'unit_hull_' + unit.id;
             const subtext = typeof state.unitSubtextFn === 'function'
@@ -732,6 +732,7 @@
               id: cid,
               kind: 'unit_hull',
               organic: true,
+              hoverOnly: !state.showUnitContours,
               unitId: unit.id,
               space: 'world',
               memberIdxs: visMembers,
@@ -826,11 +827,48 @@
         badges.push(badge);
       }
 
-      for (let i = 0; i < n; i++) {
-        if (visiblePrimary[i] && !memberInMacro[i]) collapsedRemainderCount++;
+      const allMacroExpanded = macroUnitsList.length > 0 && effectiveExpanded.size >= macroUnitsList.length;
+      if (allMacroExpanded) {
+        for (let i = 0; i < n; i++) {
+          if (!visiblePrimary[i] || memberInMacro[i]) continue;
+          expandedMemberSet.add(i);
+          const spec = nodeSpecs[i];
+          const node = model.nodes[i];
+          spec.visible = true;
+          const imp = intel && intel.importance ? intel.importance[i] : 0;
+          const isHub = Boolean(intel && intel.isUnitHub && intel.isUnitHub[i]);
+          const isBridge = Boolean(intel && intel.isBridgeNode && intel.isBridgeNode[i]);
+          const isTrail = trailInfo.nodeStep.has(i);
+          const isSelected = i === selectedIdx;
+          const isHovered = i === hoveredIdx;
+          spec.trailIndex = isTrail ? trailInfo.nodeStep.get(i) : 0;
+          spec.alpha = 0.94;
+          spec.pass = isSelected || isHovered || isTrail ? 1 : 0;
+          if (isTrail) {
+            spec.ring = { radiusOffset: 4.5, width: 2.4, colorRgba: theme.accent, alpha: 0.98, dashPeriod: 0, isTensionDouble: false, gapPx: 0 };
+          } else if (node.hasContradiction && (isSelected || isHovered)) {
+            spec.ring = { radiusOffset: 3.5, width: 1.7, colorRgba: theme.tensionRing, alpha: 0.88, dashPeriod: 5, isTensionDouble: true, gapPx: 2.5 };
+          } else if (isSelected || isHovered) {
+            spec.ring = { radiusOffset: 3.5, width: 2.2, colorRgba: theme.fg, alpha: 0.92, dashPeriod: 0, isTensionDouble: false, gapPx: 0 };
+          } else if (isBridge) {
+            spec.ring = { radiusOffset: 2.5, width: 1.2, colorRgba: theme.hullStrokeActive, alpha: 0.52, dashPeriod: 0, isTensionDouble: false, gapPx: 0 };
+          }
+          let prio = imp * 50 + (isHub ? 35 : 0) + (isBridge ? 18 : 0);
+          if (isSelected || isHovered) prio = 100;
+          else if (isTrail) prio = 95;
+          spec.labelPriority = prio;
+          spec.labelFontSize = clamp(10.5 + (isHub ? 1.5 : 0) + (isSelected || isHovered ? 1.0 : 0), 10, 13.5);
+          spec.labelBold = Boolean(isSelected || isHovered || isTrail);
+          spec.labelMaxLines = isSelected || isHovered ? 2 : 1;
+        }
+        collapsedRemainderCount = 0;
+      } else {
+        for (let i = 0; i < n; i++) {
+          if (visiblePrimary[i] && !memberInMacro[i]) collapsedRemainderCount++;
+        }
       }
 
-      // Render intra-unit edges for expanded units only.
+      // Render intra-unit edges for expanded units (and edges touching revealed remainder entities once all macro units are expanded).
       if (expandedMemberSet.size > 0) {
         const expandedUnitEdgeCounts = new Map();
         for (let eIdx = 0; eIdx < model.edges.length; eIdx++) {
@@ -838,7 +876,8 @@
           if (e.isBridge || e.isRemoteEdge) continue;
           if (!expandedMemberSet.has(e.fromIdx) || !expandedMemberSet.has(e.toIdx)) continue;
           const uFrom = intel.nodeToUnit[e.fromIdx];
-          if (uFrom !== intel.nodeToUnit[e.toIdx]) continue;
+          const isRemainderEdge = allMacroExpanded && (!memberInMacro[e.fromIdx] || !memberInMacro[e.toIdx]);
+          if (uFrom !== intel.nodeToUnit[e.toIdx] && !isRemainderEdge) continue;
           expandedUnitEdgeCounts.set(uFrom, (expandedUnitEdgeCounts.get(uFrom) || 0) + 1);
         }
         for (let eIdx = 0; eIdx < model.edges.length; eIdx++) {
@@ -846,7 +885,8 @@
           if (e.isBridge || e.isRemoteEdge) continue;
           if (!expandedMemberSet.has(e.fromIdx) || !expandedMemberSet.has(e.toIdx)) continue;
           const uFrom = intel.nodeToUnit[e.fromIdx];
-          if (uFrom !== intel.nodeToUnit[e.toIdx]) continue;
+          const isRemainderEdge = allMacroExpanded && (!memberInMacro[e.fromIdx] || !memberInMacro[e.toIdx]);
+          if (uFrom !== intel.nodeToUnit[e.toIdx] && !isRemainderEdge) continue;
           if (!edgeMatchesInferredAndRelFilter(e, state)) continue;
           const stat = pairStats ? pairStats.get(e.pairKey) : null;
           const isTrailEdge = trailInfo.edgeSteps.has(e.id) || trailInfo.pairSteps.has(e.pairKey);

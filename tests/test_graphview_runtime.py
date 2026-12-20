@@ -1393,3 +1393,368 @@ eng3.destroy();
         assert res.returncode == 0, f"Node graph polish runtime harness failed:\n{res.stdout}\n{res.stderr}"
     finally:
         Path(tmp_path).unlink(missing_ok=True)
+
+
+def test_constellation_hydrated_star_layout_and_meta_hover_contours(node_available: bool) -> None:
+    """Verify hydrated star-constellation layout, 3,600-node full fit, uncapped meta expansion, remainder reveal, and hoverOnly expanded hull interaction."""
+    if not node_available:
+        pytest.skip("Node.js is not installed on the system")
+
+    graph_dir = _STATIC_JS_DIR / "graph"
+    harness = f"""
+const assert = require('assert');
+const fs = require('fs');
+const vm = require('vm');
+
+function makeCanvas() {{
+  const ctx = {{
+    canvas: null,
+    setTransform() {{}}, clearRect() {{}}, beginPath() {{}}, moveTo() {{}}, lineTo() {{}},
+    quadraticCurveTo() {{}}, closePath() {{}}, arc() {{}}, rect() {{}}, roundRect() {{}},
+    fill() {{}}, stroke() {{}}, setLineDash() {{}},
+    createLinearGradient() {{ return {{ addColorStop() {{}} }}; }},
+    measureText(t) {{ return {{ width: String(t || '').length * 6 }}; }},
+    fillText() {{}}, strokeText() {{}}, save() {{}}, restore() {{}},
+    fillStyle: '#000', strokeStyle: '#000', lineWidth: 1, lineCap: 'round', lineJoin: 'round',
+    textBaseline: 'middle', textAlign: 'left', font: '12px sans-serif', globalAlpha: 1,
+  }};
+  const el = {{
+    className: '', style: {{}}, width: 1200, height: 760,
+    setAttribute() {{}}, addEventListener() {{}}, removeEventListener() {{}}, remove() {{}},
+    getContext(kind) {{ return kind === '2d' ? ctx : null; }},
+  }};
+  ctx.canvas = el;
+  return el;
+}}
+
+function makeContainer(W, H) {{
+  const listeners = new Map();
+  return {{
+    style: {{ position: 'relative' }},
+    children: [],
+    appendChild(c) {{ this.children.push(c); }},
+    replaceChild(n, o) {{ const idx = this.children.indexOf(o); if (idx >= 0) this.children[idx] = n; }},
+    getBoundingClientRect() {{ return {{ left: 0, top: 0, right: W, bottom: H, width: W, height: H }}; }},
+    addEventListener(type, fn) {{ listeners.set(type, fn); }},
+    removeEventListener(type) {{ listeners.delete(type); }},
+    clientWidth: W,
+    clientHeight: H,
+    _listeners: listeners,
+  }};
+}}
+
+function makeEl(tag) {{
+  return {{
+    tagName: String(tag || 'div').toUpperCase(),
+    className: '', textContent: '', hidden: false, style: {{}}, dataset: {{}}, attrs: {{}}, children: [],
+    setAttribute(k, v) {{ this.attrs[k] = String(v); }},
+    getAttribute(k) {{ return this.attrs[k]; }},
+    addEventListener() {{}}, removeEventListener() {{}},
+    appendChild(c) {{ this.children.push(c); return c; }},
+    replaceChildren(...items) {{ this.children = items.slice(); }},
+  }};
+}}
+
+const elements = new Map();
+const sandbox = {{
+  console, Math, Number, String, Array, Object, Map, Set,
+  Int8Array, Int32Array, Uint8Array, Uint16Array, Uint32Array, Float32Array, Float64Array,
+  Promise, Error, URLSearchParams, Date,
+  performance: {{ now: () => Date.now() }},
+  requestAnimationFrame: () => 0, cancelAnimationFrame: () => {{}},
+  setTimeout, clearTimeout,
+  getComputedStyle: () => ({{ position: 'relative', backgroundColor: '#ffffff', getPropertyValue: () => '' }}),
+  matchMedia: () => ({{ matches: false }}),
+  addEventListener() {{}}, removeEventListener() {{}},
+  document: {{
+    hidden: false,
+    body: {{ classList: {{ contains: () => false }} }},
+    documentElement: {{ getAttribute: () => null }},
+    createElement: (tag) => (tag === 'canvas' ? makeCanvas() : makeEl(tag)),
+    createTextNode: (t) => ({{ textContent: String(t), children: [] }}),
+    addEventListener() {{}}, removeEventListener() {{}},
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    getElementById: (id) => elements.get(id) || null,
+  }},
+  navigator: {{}},
+  location: {{ pathname: '/graph', search: '' }},
+}};
+sandbox.window = sandbox;
+sandbox.global = sandbox;
+vm.createContext(sandbox);
+
+for (const file of ['core.js', 'model.js', 'intelligence.js', 'viewmodel.js', 'layout.js', 'renderers.js', 'overlay.js', 'engine.js', 'workspace_controller.js']) {{
+  const code = fs.readFileSync({str(graph_dir)!r} + '/' + file, 'utf8');
+  vm.runInContext(code, sandbox, {{ filename: file }});
+}}
+const CG = sandbox.ClaireGraph;
+
+function buildClusteredWithRemainder(unitCount, perUnit, remainderCount) {{
+  const nodes = [];
+  const edges = [];
+  const types = ['Concept', 'Tool', 'Org', 'Person'];
+  const anchors = [];
+  for (let u = 0; u < unitCount; u++) {{
+    const base = u * perUnit;
+    const hubId = 'u' + u + '_n0';
+    anchors.push(hubId);
+    for (let k = 0; k < perUnit; k++) {{
+      const id = 'u' + u + '_n' + k;
+      nodes.push({{ id, label: 'U' + u + ' N' + k, group: types[(u + k) % types.length], sources: ['d' + u] }});
+      if (k > 0) edges.push({{ id: 'e_' + u + '_' + k, from: hubId, to: id, label: 'uses', sources: ['d' + u] }});
+      if (k > 1 && k % 3 === 0) edges.push({{ id: 'ec_' + u + '_' + k, from: 'u' + u + '_n' + (k - 1), to: id, label: 'links', sources: ['d' + u] }});
+    }}
+    if (u > 0) {{
+      edges.push({{ id: 'br_' + u, from: anchors[0], to: hubId, label: 'bridges', sources: ['d0', 'd' + u] }});
+    }}
+  }}
+  for (let r = 0; r < remainderCount; r++) {{
+    nodes.push({{ id: 'rem_' + r, label: 'Remainder ' + r, group: 'Concept', sources: ['d_rem_' + r] }});
+  }}
+  return {{ nodes, edges }};
+}}
+
+function makeScatteredServerIntel(model, unitCount, perUnit, spread) {{
+  const units = [];
+  const entity_metrics = {{}};
+  for (let u = 0; u < unitCount; u++) {{
+    const hubId = 'u' + u + '_n0';
+    for (let k = 0; k < perUnit; k++) {{
+      const id = 'u' + u + '_n' + k;
+      const ang = ((u * perUnit + k) * 2.399963) % (Math.PI * 2);
+      const rad = spread * (0.25 + 0.75 * ((k % 7) / 6));
+      entity_metrics[id] = {{
+        unit_id: u,
+        importance: k === 0 ? 0.9 : 0.2,
+        pagerank_rank: k === 0 ? 0.9 : 0.1,
+        betweenness_rank: k === 0 ? 0.8 : 0.05,
+        participation: k === 0 ? 0.5 : 0.0,
+        orbit: 'unit',
+        x: Math.cos(ang) * rad,
+        y: Math.sin(ang) * rad,
+      }};
+    }}
+    units.push({{
+      id: u,
+      size: perUnit,
+      anchor_entity_id: hubId,
+      cx: 0,
+      cy: 0,
+      rx: 100,
+      ry: 100,
+      modularity_share: 1 / unitCount,
+    }});
+  }}
+  return {{
+    status: 'ready',
+    units,
+    entity_metrics,
+  }};
+}}
+
+// 1. Hydrated server intelligence still builds star constellations (never short-circuits to scattered serverLayoutCoords)
+const raw4 = buildClusteredWithRemainder(4, 14, 5);
+const m4 = CG.Model.normalizeGraphPayload(raw4);
+const srv4 = makeScatteredServerIntel(m4, 4, 14, 40000);
+const intel4 = CG.Intelligence.analyze(m4, srv4);
+assert.strictEqual(intel4.hydratedFromServer, true, 'Intelligence must stay marked hydratedFromServer');
+assert(intel4.pagerankRank && intel4.betweennessRank && intel4.crossUnitEdges.length >= 1, 'Server intelligence metrics must remain intact');
+
+const tAtlas0 = Date.now();
+const atlas4 = CG.Layout.computeAtlasHomeLayout(m4, intel4);
+const tAtlas = Date.now() - tAtlas0;
+assert.strictEqual(atlas4.hydratedFromServer, false, 'computeAtlasHomeLayout must always build star constellations');
+assert(atlas4.star && atlas4.star.h && atlas4.star.h.roots.length >= 1, 'atlas.star and hub roots must be formed');
+assert(atlas4.unitRects.size >= 4, 'unitRects must be computed from star coordinates');
+for (let i = 0; i < m4.primaryCount; i++) {{
+  assert(Math.hypot(atlas4.homeX[i], atlas4.homeY[i]) < 5000, 'Scattered 40k serverLayoutCoords must not override star constellation coords');
+}}
+
+// 2. Uncapped cumulative expansion + expanding all macro units reveals remainder entities
+const normState = CG.ViewModel.normalizeState({{ expandedUnitIds: [0, 1, 2, 3] }});
+assert.strictEqual(JSON.stringify(normState.expandedUnitIds), '[0,1,2,3]', 'expandedUnitIds must not be capped at 2');
+
+const lay4 = new CG.Layout.LayoutEngine();
+lay4.setModel(m4, intel4);
+const allExpScene = CG.ViewModel.computeScene(m4, intel4, {{
+  lens: 'map',
+  mapViewMode: 'meta',
+  expandedUnitIds: [0, 1, 2, 3],
+  strengthTier: 'all',
+  showUnitContours: false,
+}});
+assert.strictEqual(allExpScene.panelData.metaSummary.expandedUnitIds.length, 4, 'All 4 macro units must stay expanded simultaneously');
+assert.strictEqual(allExpScene.panelData.metaSummary.collapsedRemainderCount, 0, 'Expanding all macro units must set collapsedRemainderCount=0');
+for (let r = 0; r < 5; r++) {{
+  const rIdx = m4.indexOf.get('rem_' + r);
+  assert.strictEqual(allExpScene.nodes[rIdx].visible, true, 'Remainder entity rem_' + r + ' must be revealed when all macro units are expanded');
+}}
+
+// 3. hoverOnly expanded contours resolve geometry, reveal on hover, yield to node hits, and route click to unit_hull zoom
+const partialScene = CG.ViewModel.computeScene(m4, intel4, {{
+  lens: 'map',
+  mapViewMode: 'meta',
+  expandedUnitIds: [0],
+  strengthTier: 'all',
+  showUnitContours: false,
+}});
+const hull0Spec = partialScene.contours.find(c => c.kind === 'unit_hull' && c.unitId === 0);
+assert(hull0Spec && hull0Spec.hoverOnly === true, 'Expanded unit must emit hoverOnly unit_hull when showUnitContours=false');
+const super1Spec = partialScene.contours.find(c => c.kind === 'unit_supernode' && c.unitId === 1);
+assert(super1Spec, 'Collapsed unit 1 must emit unit_supernode');
+
+const cont = makeContainer(1200, 760);
+const eng = new CG.Engine(cont, {{ renderer: {{ backend: 'canvas2d' }} }});
+lay4.applyScene(partialScene, {{ instant: true }});
+eng.setModel(m4);
+eng.setScene(partialScene, {{ positions: {{ x: lay4.targetX, y: lay4.targetY }}, layout: lay4, animate: false, fit: true }});
+eng._draw(0.1);
+
+const resolvedHull0 = eng._resolvedContours.find(c => c.id === hull0Spec.id);
+assert(resolvedHull0 && resolvedHull0.isOrganic && resolvedHull0.count >= 8, 'hoverOnly hull geometry must be resolved');
+assert.strictEqual(eng.frame.hulls.length, 0, 'hoverOnly hull must NOT draw when unhovered');
+assert(!eng.overlay._unitBadgeRects.some(b => b.contourId === hull0Spec.id), 'hoverOnly hull badge must NOT draw when unhovered');
+
+// Cache stability check: pick a hull interior point that misses all nodes
+const hullCacheRef0 = eng._hullCache.get(hull0Spec.id).hull;
+let probeX = resolvedHull0.cx;
+let probeY = resolvedHull0.cy;
+let foundOpenPoint = false;
+for (let dy = -60; dy <= 60 && !foundOpenPoint; dy += 8) {{
+  for (let dx = -60; dx <= 60 && !foundOpenPoint; dx += 8) {{
+    const tx = resolvedHull0.cx + dx;
+    const ty = resolvedHull0.cy + dy;
+    if (eng._hitNode(tx, ty, 4) < 0 && eng._hitEdge(tx, ty) == null) {{
+      const hc = eng._hitContour(tx, ty);
+      if (hc && hc.id === hull0Spec.id) {{
+        probeX = tx;
+        probeY = ty;
+        foundOpenPoint = true;
+      }}
+    }}
+  }}
+}}
+assert(foundOpenPoint, 'Expected an open point inside expanded unit 0 hull polygon');
+
+eng._onMove({{ pointerId: 1, pointerType: 'mouse', clientX: probeX, clientY: probeY }});
+assert.strictEqual(eng._hoverUnitId, 0, 'Hovering inside expanded hull must set _hoverUnitId=0');
+assert.strictEqual(cont.style.cursor, 'zoom-in', 'Hovering expanded unit_hull must show zoom-in cursor');
+eng._draw(0.2);
+assert(eng.frame.hulls.length >= 1, 'Hovered hoverOnly hull must render in frame.hulls');
+assert(eng.overlay._unitBadgeRects.some(b => b.contourId === hull0Spec.id), 'Hovered hoverOnly hull rim badge must render');
+assert.strictEqual(eng._hullCache.get(hull0Spec.id).hull, hullCacheRef0, 'Hovering must reuse cached hull without rebuilding Marching Squares');
+
+const emitted = [];
+eng.on('unitClick', p => emitted.push({{ type: 'unitClick', ...p }}));
+eng.on('nodeClick', p => emitted.push({{ type: 'nodeClick', ...p }}));
+eng._click({{ pointerType: 'mouse', clientX: probeX, clientY: probeY, shiftKey: false, ctrlKey: false, metaKey: false }});
+assert.strictEqual(emitted.length, 1);
+assert.strictEqual(emitted[0].type, 'unitClick');
+assert.strictEqual(emitted[0].unitId, 0);
+assert.strictEqual(emitted[0].contourKind, 'unit_hull');
+
+// Strict node hit priority over expanded unit_hull contour
+const hubLocalIdx = eng._nodeIndex.get('u0_n0');
+const hubScr = eng._project(eng._posX[hubLocalIdx], eng._posY[hubLocalIdx], 0);
+eng._onMove({{ pointerId: 1, pointerType: 'mouse', clientX: hubScr.x, clientY: hubScr.y }});
+assert.strictEqual(eng.hoverId, 'u0_n0', 'Node hit must take priority over contour hit');
+assert.strictEqual(eng._hoverUnitId, 0, 'Hovering member node must reveal its expanded unit hull');
+assert.strictEqual(cont.style.cursor, 'pointer', 'Node hover cursor must remain pointer');
+emitted.length = 0;
+eng._click({{ pointerType: 'mouse', clientX: hubScr.x, clientY: hubScr.y, shiftKey: false, ctrlKey: false, metaKey: false }});
+assert.strictEqual(emitted[0].type, 'nodeClick', 'Clicking member node must emit nodeClick, not unitClick');
+assert.strictEqual(emitted[0].entityId, 'u0_n0');
+
+// Clicking collapsed unit_supernode emits contourKind='unit_supernode'
+const resSuper1 = eng._resolvedContours.find(c => c.id === super1Spec.id);
+const superEdgePtX = resSuper1.cx + resSuper1.halfW * 0.55;
+const superEdgePtY = resSuper1.cy;
+emitted.length = 0;
+eng._click({{ pointerType: 'mouse', clientX: superEdgePtX, clientY: superEdgePtY, shiftKey: false, ctrlKey: false, metaKey: false }});
+assert.strictEqual(emitted[0].type, 'unitClick');
+assert.strictEqual(emitted[0].unitId, 1);
+assert.strictEqual(emitted[0].contourKind, 'unit_supernode');
+eng.destroy();
+
+// 4. Headless controller check: expandUnitLocal has NO cap of 2 and preserves camera; setMapViewMode('atlas') clears _userCameraOverride and fits all nodes
+(async () => {{
+  const netEl = makeContainer(1200, 760);
+  elements.set('net', netEl);
+  sandbox.fetch = async (url) => {{
+    if (String(url).includes('/intelligence')) return {{ ok: true, json: async () => srv4 }};
+    return {{ ok: true, json: async () => raw4 }};
+  }};
+  const wg = sandbox.ClaireWorkspaceGraph.create();
+  wg.configure({{ currentKbNumber: () => '1', apiUrl: (p) => '/' + p, rootUrl: (p) => '/' + p }});
+  await wg.init({{ force: true }});
+  wg.setMapViewMode('meta');
+  const engCtrl = wg.getEngine();
+  assert(engCtrl, 'Controller must mount engine');
+  const camBeforeExpand = Object.assign({{}}, engCtrl.cam);
+  wg.expandUnitLocal(0);
+  wg.expandUnitLocal(1);
+  wg.expandUnitLocal(2);
+  assert.strictEqual(JSON.stringify(wg.getExpandedUnitIds()), '[0,1,2]', 'expandUnitLocal must keep all expanded units without evicting');
+  assert.strictEqual(wg.getState().fitExpandedUnitId, null, 'expandUnitLocal must not set fitExpandedUnitId');
+  assert.strictEqual(wg.getSceneSpec().cameraHint.action, 'none', 'expandUnitLocal must not emit fit cameraHint');
+  assert(Math.abs(engCtrl.cam.scale - camBeforeExpand.scale) < 1e-6, 'expandUnitLocal must preserve camera scale');
+  assert(Math.abs(engCtrl.cam.x - camBeforeExpand.x) < 1e-6 && Math.abs(engCtrl.cam.y - camBeforeExpand.y) < 1e-6, 'expandUnitLocal must preserve camera position');
+
+  // Clicking expanded unit_hull routes to focusUnit (changes camera); clicking collapsed unit_supernode routes to expandUnitLocal (preserves camera)
+  const camBeforeSuper = Object.assign({{}}, engCtrl.cam);
+  engCtrl.emit('unitClick', {{ unitId: 3, contourId: 'unit_super_3', contourKind: 'unit_supernode' }});
+  assert.strictEqual(JSON.stringify(wg.getExpandedUnitIds()), '[0,1,2,3]', 'Clicking collapsed supernode must expand unit 3');
+  assert.strictEqual(wg.getSceneSpec().panelData.metaSummary.collapsedRemainderCount, 0, 'Expanding all 4 macro units must reveal all remainders');
+  assert(Math.abs(engCtrl.cam.scale - camBeforeSuper.scale) < 1e-6, 'Expanding via supernode click must preserve camera');
+
+  let focusCalls = 0;
+  const origFit = engCtrl.fit.bind(engCtrl);
+  engCtrl.fit = (opts) => {{ focusCalls++; return origFit(opts); }};
+  engCtrl.emit('unitClick', {{ unitId: 0, contourId: 'unit_hull_0', contourKind: 'unit_hull' }});
+  assert.strictEqual(focusCalls, 1, 'Clicking expanded unit_hull must route to focusUnit');
+
+  // Switching to 별자리 전체 clears _userCameraOverride and fits 100% of visible nodes
+  engCtrl._userCameraOverride = true;
+  wg.setMapViewMode('atlas');
+  assert.strictEqual(wg.getSceneSpec().panelData.metaSummary.mapViewMode, 'atlas');
+  assert.strictEqual(engCtrl._userCameraOverride, false, 'setMapViewMode(atlas) must clear _userCameraOverride');
+  for (let i = 0; i < engCtrl._nodes.length; i++) {{
+    if (!engCtrl._nodes[i].visible) continue;
+    const p = engCtrl._project(engCtrl._posX[i], engCtrl._posY[i], 0);
+    assert(p.x >= -1 && p.x <= 1201 && p.y >= -1 && p.y <= 761, 'Atlas node ' + i + ' clipped after switching from meta');
+  }}
+  wg.destroy();
+}})().catch(err => {{ console.error(err); process.exit(1); }});
+
+// 5. 3,600-node hydrated-server constellation fit & timing check
+const raw3600 = buildClusteredWithRemainder(30, 115, 150);
+const m3600 = CG.Model.normalizeGraphPayload(raw3600);
+const srv3600 = makeScatteredServerIntel(m3600, 30, 115, 50000);
+const intel3600 = CG.Intelligence.analyze(m3600, srv3600);
+const lay3600 = new CG.Layout.LayoutEngine();
+const t0 = Date.now();
+lay3600.setModel(m3600, intel3600);
+const layoutMs = Date.now() - t0;
+const sc3600 = CG.ViewModel.computeScene(m3600, intel3600, {{ lens: 'map', mapViewMode: 'atlas', strengthTier: 'balanced' }});
+lay3600.applyScene(sc3600, {{ instant: true }});
+const c3600 = makeContainer(1200, 760);
+const e3600 = new CG.Engine(c3600, {{ renderer: {{ backend: 'canvas2d' }} }});
+e3600.setModel(m3600);
+e3600.setScene(sc3600, {{ positions: {{ x: lay3600.targetX, y: lay3600.targetY }}, layout: lay3600, animate: false, fit: true }});
+assert(e3600.cam.scale >= 0.02, '3600n fit scale must stay >= minZoom 0.02, got ' + e3600.cam.scale);
+for (let i = 0; i < e3600._nodes.length; i++) {{
+  const p = e3600._project(e3600._posX[i], e3600._posY[i], 0);
+  assert(p.x >= -1 && p.x <= 1201 && p.y >= -1 && p.y <= 761, '3600n node ' + i + ' clipped: ' + p.x + ',' + p.y);
+}}
+console.log('TIMING_3600 layoutMs=' + layoutMs + ' atlas4Ms=' + tAtlas + ' fitScale=' + e3600.cam.scale.toFixed(4) + ' nodes=' + m3600.primaryCount);
+e3600.destroy();
+"""
+    with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as f:
+        f.write(harness)
+        tmp_path = f.name
+    try:
+        res = subprocess.run(["node", tmp_path], capture_output=True, text=True, timeout=20)
+        assert res.returncode == 0, f"Node constellation/hover harness failed:\n{res.stdout}\n{res.stderr}"
+    finally:
+        Path(tmp_path).unlink(missing_ok=True)

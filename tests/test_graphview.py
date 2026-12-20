@@ -1421,3 +1421,24 @@ def test_graph_content_token_stability_and_invalidation_for_graph_json():
     conn.commit()
     assert dbm.graph_content_token_from_conn(conn, 0) != after_unhide
 
+
+def test_constellation_atlas_and_meta_expansion_contracts():
+    """Verify hydrated star-constellation layout, uncapped cumulative unit expansion, and hover-only expanded hull contracts."""
+    from claire_bible.web.pages import GRAPH_HTML
+
+    # 1. Atlas layout always forms star constellations even when server intelligence is hydrated.
+    assert "if (intel && intel.hydratedFromServer && intel.serverLayoutCoords)" not in GRAPH_HTML
+    assert "minZoom: 0.02," in GRAPH_HTML
+
+    # 2. Uncapped cumulative expansion without zooming on expand.
+    assert "while (cur.length > 2) cur.shift();" not in GRAPH_HTML
+    assert "cleaned.length < 2" not in GRAPH_HTML
+    assert "hoverOnly: !state.showUnitContours," in GRAPH_HTML
+
+    # 3. Hover-only hull reveal, contourKind click routing, and zoom-in cursor.
+    assert "this._hoverUnitId = null;" in GRAPH_HTML
+    assert "_pushContourToFrame(frame, c)" in GRAPH_HTML
+    assert "contourKind: contour ? contour.kind : null," in GRAPH_HTML
+    assert "hoverContour.kind === 'unit_hull' ? 'zoom-in' : 'pointer'" in GRAPH_HTML
+
+

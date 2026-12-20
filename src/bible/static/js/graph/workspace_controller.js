@@ -111,6 +111,12 @@
       muted: tok('--muted', dark ? '#8b949e' : '#656d76'),
       border: tok('--border', dark ? '#2a2f37' : '#d0d7de'),
       accent: tok('--accent', dark ? '#58a6ff' : '#0969da'),
+      accent2: tok('--accent2', dark ? '#7ee787' : '#1a7f37'),
+      nodeFont: tok('--graph-node-font', tok('--fg', dark ? '#d7dbe0' : '#1f2328')),
+      edge: tok('--graph-edge', dark ? '#3a4250' : '#c4ccd6'),
+      edgeHi: tok('--graph-edge-hi', tok('--accent2', dark ? '#7ee787' : '#1a7f37')),
+      nodeBorder: tok('--graph-node-border', tok('--border', dark ? '#2a2f37' : '#d0d7de')),
+      lit: tok('--graph-lit', dark ? '#ffffff' : '#0969da'),
       hullFill: tok('--hull-fill', dark ? 'rgba(139,148,158,0.09)' : 'rgba(101,109,118,0.07)'),
       hullStroke: tok('--hull-stroke', dark ? 'rgba(139,148,158,0.30)' : 'rgba(101,109,118,0.26)'),
       hullFillActive: tok('--hull-fill-active', dark ? 'rgba(88,166,255,0.15)' : 'rgba(9,105,218,0.11)'),
@@ -1166,7 +1172,7 @@
         searchPrefix: tr('ws.graph.canvas_search_prefix', { query: '{query}' }),
         bridgeCount: tr('ws.map_mode.bridge_count', { count: '{count}' }),
       };
-      st.allowMacroInitialFit = Boolean(!cfg.preserveCamera && st.lens === 'map' && (cfg.initialFit || !engine || !engine._cameraSet));
+      st.allowMacroInitialFit = false;
       st.allowMetaFit = Boolean(!cfg.preserveCamera && st.lens === 'map' && st.mapViewMode === 'meta' && (cfg.initialFit || cfg.allowMetaFit || !engine || !engine._cameraSet));
 
       const tokens = readCssTokens();
@@ -1292,7 +1298,10 @@
       if (next === 'meta') st.expandedUnitIds = [];
       st.fitExpandedUnitId = null;
       st.lens = 'map';
-      projectAndCommit({ preserveCamera: false, animate: true, allowMetaFit: next === 'meta', initialFit: next === 'atlas' });
+      if (next === 'atlas' && engine) {
+        engine._userCameraOverride = false;
+      }
+      projectAndCommit({ preserveCamera: false, animate: true, allowMetaFit: next === 'meta', initialFit: next === 'atlas', fit: next === 'atlas' ? true : undefined });
       syncOverviewIfVisible();
     }
 
@@ -1305,11 +1314,10 @@
       const cur = Array.isArray(st.expandedUnitIds) ? st.expandedUnitIds.slice() : [];
       if (!cur.includes(uid)) {
         cur.push(uid);
-        while (cur.length > 2) cur.shift();
       }
       st.expandedUnitIds = cur;
-      st.fitExpandedUnitId = uid;
-      projectAndCommit({ preserveCamera: false, animate: true });
+      st.fitExpandedUnitId = null;
+      projectAndCommit({ preserveCamera: true, animate: true });
       syncOverviewIfVisible();
     }
 
@@ -2294,6 +2302,7 @@
       const oy = (drawH - spanY * scale) / 2 - miniCoords.minY * scale;
 
       const dark = global.document.documentElement.getAttribute('data-theme') === 'dark';
+      const tokens = readCssTokens();
       const count = pts.length;
       const unit = Math.max(0.75, Math.min(2.4, Math.sqrt((w * drawH) / (count * 26))));
       const hovered = homeMiniHoverId || (viewState && viewState.hoverId) || null;
@@ -2400,7 +2409,7 @@
       }
 
       // Draw nodes: SHAPE_SQUARE hubs (rounded rect), SHAPE_CIRCLE satellites
-      const accent = readCssTokens().accent;
+      const accent = tokens.accent;
       for (let i = 0; i < miniCoords.order.length; i++) {
         const p = miniCoords.order[i];
         const cx = p.x * scale + ox;
@@ -2442,8 +2451,8 @@
       ctx.globalAlpha = 1;
       ctx.font = '600 10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans KR", sans-serif';
       ctx.textBaseline = 'middle';
-      const halo = dark ? '#0d1117' : '#ffffff';
-      const fg = dark ? '#e6edf3' : '#1f2328';
+      const halo = tokens.bg || (dark ? '#0d1117' : '#ffffff');
+      const fg = tokens.nodeFont || tokens.fg || (dark ? '#e6edf3' : '#1f2328');
       const labelIds = miniCoords.topHubIds;
       for (let i = 0; i < labelIds.length; i++) {
         const idx = labelIds[i];
@@ -2712,7 +2721,13 @@
         if (payload && payload.unitId != null) {
           const st = ensureState();
           if (st.lens === 'map' && st.mapViewMode === 'meta') {
-            expandUnitLocal(payload.unitId);
+            const uid = Number(payload.unitId);
+            const isExpandedHull = payload.contourKind === 'unit_hull' || (Array.isArray(st.expandedUnitIds) && st.expandedUnitIds.includes(uid));
+            if (isExpandedHull) {
+              focusUnit(uid);
+            } else {
+              expandUnitLocal(uid);
+            }
           } else {
             focusUnit(payload.unitId);
           }
@@ -2832,8 +2847,8 @@
       if (engine) return engine;
       const tokens = readCssTokens();
       engine = new g.Engine(netEl, {
-        nodes: { size: 5, font: { color: tokens.fg, size: 12 } },
-        edges: { color: { color: tokens.edgeBase, highlight: tokens.accent, opacity: 0.45 }, font: { color: tokens.fg, size: 11, strokeColor: tokens.bg } },
+        nodes: { size: 5, font: { color: tokens.nodeFont, size: 12 } },
+        edges: { color: { color: tokens.edgeBase, highlight: tokens.accent, opacity: 0.45 }, font: { color: tokens.nodeFont, size: 11, strokeColor: tokens.bg } },
         interaction: { hover: true, multiselect: false, zoomView: true },
         renderer: {
           fitAvoid: ['#degctl', '#zoomctl', '#trailbar', '#layerstack'],
@@ -3014,8 +3029,8 @@
       if (engine) {
         const tokens = readCssTokens();
         engine.setOptions({
-          nodes: { font: { color: tokens.fg } },
-          edges: { color: { color: tokens.edgeBase, highlight: tokens.accent }, font: { color: tokens.fg, strokeColor: tokens.bg } },
+          nodes: { font: { color: tokens.nodeFont } },
+          edges: { color: { color: tokens.edgeBase, highlight: tokens.accent }, font: { color: tokens.nodeFont, strokeColor: tokens.bg } },
         });
         projectAndCommit({ preserveCamera: true, animate: false });
       }

@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 import bible
 from bible import adoc, slides
-from bible.web import chrome, favicon
+from bible.web import chrome, favicon, ui_themes
 from claire.core.ports import configure_ports, ports_configured
 
 from .web import pages
@@ -144,6 +144,35 @@ class _WebUIRendererAdapter:
         from bible.web.metadata import link_preview_card
 
         return link_preview_card(doc, base_url=base_url)
+
+    def list_ui_themes(self) -> list[dict[str, str]]:
+        return [
+            {
+                "id": meta.id,
+                "name": meta.name,
+                "description": meta.description,
+                "author": meta.author,
+                "version": meta.version,
+            }
+            for meta in ui_themes.list_ui_themes()
+        ]
+
+    def is_valid_ui_theme_id(self, theme_id: str) -> bool:
+        return ui_themes.is_valid_ui_theme_id(theme_id)
+
+    def theme_override_href(self, theme_id: str) -> str | None:
+        if not theme_id or theme_id == ui_themes.DEFAULT_UI_THEME:
+            return None
+        try:
+            etag = ui_themes.theme_override_etag(theme_id)
+        except ValueError:
+            return None
+        if not etag:
+            return None
+        return f"/static/css/themes/{theme_id}.css?v={etag}"
+
+    def compose_theme_css(self, theme_id: str = "default") -> str:
+        return ui_themes.compose_theme_css(theme_id, base_theme_path=bible.STATIC_DIR / "css" / "theme.css")
 
 
 def configure(*, force: bool = False) -> None:

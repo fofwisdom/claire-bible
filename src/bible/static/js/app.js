@@ -113,13 +113,32 @@ function removeAccountStorage(key) {
 // --- Workspace State & Core Theme Configuration ---
 const TYPE_COLORS = (window.ClaireLocalGraph && window.ClaireLocalGraph.TYPE_COLORS) || {Tool:'#1f6feb',Framework:'#8957e5',Model:'#bf3989',Paper:'#bf8700',Article:'#1a7f37',Repo:'#1b7c83',Concept:'#cf222e',Person:'#bc4c00',Org:'#9a6700',Event:'#0969da',Place:'#6e8b00',CreativeWork:'#a626a4',PhysicalObject:'#7d5a3c',Note:'#6e7781'};
 const DIM = 0.16;
-// 그래프 캔버스는 CSS 변수가 안 닿아 테마별 색을 JS 로 직접 갱신한다(노드 글자/엣지/테두리).
+// Graph canvases read live CSS custom properties from theme.css and fall back to these defaults.
 const THEMES = {
   light:{nodeFont:'#1f2328', edge:'#c4ccd6', edgeHi:'#1a7f37', nodeBorder:'#d0d7de', lit:'#0969da'},
   dark: {nodeFont:'#d7dbe0', edge:'#3a4250', edgeHi:'#7ee787', nodeBorder:'#2a2f37', lit:'#ffffff'},
 };
 function curTheme(){ return document.documentElement.getAttribute('data-theme')==='dark'?'dark':'light'; }
-function T(){ return THEMES[curTheme()] || THEMES.light; }
+function resolveGraphTheme(theme){
+  const key = theme === 'dark' ? 'dark' : 'light';
+  const base = THEMES[key] || THEMES.light;
+  const docEl = typeof document !== 'undefined' ? document.documentElement : null;
+  if(typeof getComputedStyle !== 'function' || !docEl) return Object.assign({}, base);
+  const cs = getComputedStyle(docEl);
+  const tok = (name, fallback) => {
+    const val = cs.getPropertyValue(name).trim();
+    return val || fallback;
+  };
+  return {
+    nodeFont: tok('--graph-node-font', tok('--fg', base.nodeFont)),
+    edge: tok('--graph-edge', base.edge),
+    edgeHi: tok('--graph-edge-hi', tok('--accent2', base.edgeHi)),
+    nodeBorder: tok('--graph-node-border', tok('--border', base.nodeBorder)),
+    lit: tok('--graph-lit', base.lit),
+  };
+}
+let activeGraphTheme = resolveGraphTheme(curTheme());
+function T(){ return activeGraphTheme || resolveGraphTheme(curTheme()); }
 
 // --- 반응형 환경 감지 & 작업영역 상태 (최상단 안전 선언) ---
 const mobileMQ = window.matchMedia('(max-width:720px)');
@@ -1218,7 +1237,7 @@ function hideNodePop(){
 }
 
 function cssToken(name, fallback){
-  if(typeof getComputedStyle !== 'function') return fallback;
+  if(typeof getComputedStyle !== 'function' || typeof document === 'undefined' || !document.documentElement) return fallback;
   const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
   return v || fallback;
 }
@@ -1247,7 +1266,13 @@ function syncThemeBtn(){ const b=document.getElementById('themebtn');
   if(!b) return;
   const ic=b.querySelector('[data-icon]')||b;
   ic.setAttribute('data-icon', curTheme()==='dark'?'sun':'moon'); }
+function syncColorSchemeMeta(theme){
+  const meta = document.querySelector('meta[name="color-scheme"]');
+  if(!meta) return;
+  meta.setAttribute('content', theme === 'dark' ? 'dark' : theme === 'light' ? 'light' : 'light dark');
+}
 function onAppThemeChanged(next){
+  activeGraphTheme = resolveGraphTheme(next);
   const presFrame = document.getElementById('presentation-frame');
   if(presFrame && presFrame.contentWindow){
     try{ presFrame.contentWindow.postMessage({type: 'cb-theme-change', theme: next}, '*'); }catch(_){}
@@ -1263,6 +1288,7 @@ function toggleTheme(){
   }
   const next = curTheme()==='dark'?'light':'dark';
   document.documentElement.setAttribute('data-theme', next);
+  syncColorSchemeMeta(next);
   try{ localStorage.setItem('claireTheme', next); }catch(e){}
   syncThemeBtn();
   onAppThemeChanged(next);

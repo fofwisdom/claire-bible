@@ -1,29 +1,29 @@
 <!doctype html>
 <html lang="$lang"><head><meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
+<meta name="color-scheme" content="light dark"/>
 <meta name="robots" content="noindex, nofollow"/>
 <title>$title</title>
 <link rel="canonical" href="$canonical"/>
+<link rel="stylesheet" href="/static/css/theme.css"/>
 <style>
-:root{color-scheme:light dark;--bg:#ffffff;--fg:#1f2328;--muted:#57606a;--line:#d0d7de;--card:#f6f8fa;--accent:#0969da;--fic:#bf3989;--fic-bg:#ffeff7}
-@media (prefers-color-scheme: dark){:root{--bg:#0d1117;--fg:#e6edf3;--muted:#8b949e;--line:#30363d;--card:#161b22;--accent:#58a6ff;--fic:#f778ba;--fic-bg:#38142a}}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.6 system-ui,-apple-system,"Noto Sans KR",sans-serif}
+html,body{height:auto;overflow:auto}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.6 var(--font-sans)}
 .el-wrap{display:grid;grid-template-columns:minmax(0,1fr) 380px;min-height:100vh}
-.el-graph{position:relative;min-height:60vh;border-right:1px solid var(--line)}
+.el-graph{position:relative;min-height:60vh;border-right:1px solid var(--border);background:var(--net-bg)}
 .el-graph #entity-net{position:absolute;inset:0}
-.el-panel{padding:20px 22px;overflow:auto}
+.el-panel{padding:20px 22px;overflow:auto;background:var(--panel-bg)}
 .el-panel h1{margin:0 0 4px;font-size:1.5rem}
 .el-panel h1 small{font-size:.8rem;font-weight:400;color:var(--muted);margin-left:6px}
 .el-panel h2{margin:22px 0 8px;font-size:.95rem;color:var(--accent)}
 .el-chips{display:flex;flex-wrap:wrap;gap:6px}
-.el-chip{border:1px solid var(--line);border-radius:999px;padding:1px 10px;font-size:.82rem;background:var(--card)}
+.el-chip{border:1px solid var(--border);border-radius:999px;padding:1px 10px;font-size:.82rem;background:var(--card-bg)}
 .el-panel ul{margin:0;padding-left:18px}
 .el-panel li{margin:4px 0}
 .el-rel{color:var(--muted);font-size:.82rem;margin-right:6px}
-.el-note{margin-top:24px;color:var(--muted);font-size:.82rem;border-top:1px solid var(--line);padding-top:12px}
+.el-note{margin-top:24px;color:var(--muted);font-size:.82rem;border-top:1px solid var(--border);padding-top:12px}
 .el-panel a{color:var(--accent)}
-@media (max-width: 860px){.el-wrap{grid-template-columns:1fr}.el-graph{min-height:48vh;border-right:0;border-bottom:1px solid var(--line)}}
+@media (max-width: 860px){.el-wrap{grid-template-columns:1fr}.el-graph{min-height:48vh;border-right:0;border-bottom:1px solid var(--border)}}
 </style>
 </head>
 <body class="entity-link-page">
@@ -55,19 +55,25 @@ $panel
   var layout = new G.Layout.LayoutEngine();
   layout.setModel(model, intel);
   var anchorId = model.nodes.length ? model.nodes[0].id : null;
+  function cssToken(name, fallback){
+    if(!window.getComputedStyle || !document.documentElement) return fallback;
+    var val = window.getComputedStyle(document.documentElement).getPropertyValue(name);
+    return val && val.trim() ? val.trim() : fallback;
+  }
   function buildTheme(dark){
+    var fg = cssToken('--fg', dark ? '#e6edf3' : '#1f2328');
     return {
       dark: dark,
-      bg: dark ? '#0d1117' : '#ffffff',
-      fg: dark ? '#e6edf3' : '#1f2328',
-      muted: dark ? '#8b949e' : '#57606a',
-      border: dark ? '#30363d' : '#d0d7de',
-      accent: dark ? '#58a6ff' : '#0969da',
+      bg: cssToken('--net-bg', dark ? '#0d1117' : '#ffffff'),
+      fg: fg,
+      muted: cssToken('--muted', dark ? '#8b949e' : '#57606a'),
+      border: cssToken('--border', dark ? '#30363d' : '#d0d7de'),
+      accent: cssToken('--accent', dark ? '#58a6ff' : '#0969da'),
       ringGuide: dark ? 'rgba(139,148,158,0.44)' : 'rgba(101,109,118,0.38)',
-      tensionRing: dark ? '#e6edf3' : '#1f2328',
-      edgeBase: dark ? 'rgba(139,148,158,0.48)' : 'rgba(101,109,118,0.44)',
+      tensionRing: fg,
+      edgeBase: cssToken('--graph-edge', dark ? 'rgba(139,148,158,0.48)' : 'rgba(101,109,118,0.44)'),
       edgeStrong: dark ? 'rgba(230,237,243,0.72)' : 'rgba(31,35,40,0.62)',
-      edgeInferred: dark ? '#a78bfa' : '#7c3aed'
+      edgeInferred: cssToken('--proto', dark ? '#a78bfa' : '#7c3aed')
     };
   }
   var dark = Boolean(darkMQ && darkMQ.matches);
@@ -100,8 +106,13 @@ $panel
     });
   }
   renderFocus(dark, false);
-  if(darkMQ && typeof darkMQ.addEventListener === 'function'){
-    darkMQ.addEventListener('change', function(ev){ renderFocus(Boolean(ev.matches), false); });
+  if(darkMQ){
+    var onSchemeChange = function(ev){ renderFocus(Boolean(ev.matches), false); };
+    if(typeof darkMQ.addEventListener === 'function'){
+      darkMQ.addEventListener('change', onSchemeChange);
+    } else if(typeof darkMQ.addListener === 'function'){
+      darkMQ.addListener(onSchemeChange);
+    }
   }
   window.claireEntityNet = engine;
 })();

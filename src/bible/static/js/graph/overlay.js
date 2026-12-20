@@ -198,6 +198,7 @@
       this.options = options || {};
       this._measureCache = new Map();
       this._labelRects = [];
+      this._unitBadgeRects = [];
     }
 
     clearCache() {
@@ -237,6 +238,7 @@
 
       const placed = this._labelRects;
       placed.length = 0;
+      this._unitBadgeRects.length = 0;
       if (state.avoidRects) {
         for (let i = 0; i < state.avoidRects.length; i++) placed.push(state.avoidRects[i]);
       }
@@ -470,6 +472,8 @@
       for (let i = 0; i < contours.length; i++) {
         const c = contours[i];
         if (c && c.id) knownContourIds.add(c.id);
+        const isHoverUnit = state.hoverUnitId != null && c && c.unitId != null && Number(c.unitId) === Number(state.hoverUnitId);
+        if (c && c.hoverOnly && !isHoverUnit) continue;
         const badge = c.badge;
         const label = typeof badge === 'string' ? badge : (badge && (badge.title || badge.label || badge.text));
         if (!label) continue;
@@ -494,7 +498,7 @@
         let bx;
         let by;
         let placedByCandidate = false;
-        const isTopPriority = Boolean(badge && badge.priority >= 90 && i === 0);
+        const isTopPriority = Boolean((isHoverUnit && kind === 'unit_hull') || (badge && badge.priority >= 90 && i === 0));
         if (kind === 'unit_supernode') {
           const dots = badge && Array.isArray(badge.previewDots) ? badge.previewDots : [];
           const pEdges = badge && Array.isArray(badge.previewEdges) ? badge.previewEdges : [];
@@ -655,10 +659,13 @@
 
         const isDiscoveryBadge = Boolean(badge && badge.kind === 'discovery_triad');
         if (!placedByCandidate && (kind === 'unit_hull' || kind === 'unit_supernode' || kind === 'tension_cluster' || isDiscoveryBadge) && !isTopPriority && overlaps(bx, by, bw, bh, 4)) continue;
-        const strokeBorder = c.strokeRgba && c.strokeRgba[3] > 0.05 ? cssColor(c.strokeRgba, Math.min(0.85, c.strokeRgba[3] + 0.25)) : borderFallback;
-        const alpha = badge && badge.alpha != null ? badge.alpha : (kind === 'ring_guide' ? 0.85 : 0.92);
+        const strokeBorder = c.strokeRgba && c.strokeRgba[3] > 0.05 ? cssColor(c.strokeRgba, Math.min(0.95, c.strokeRgba[3] + (isHoverUnit ? 0.35 : 0.25))) : borderFallback;
+        const alpha = isHoverUnit && kind === 'unit_hull' ? 0.96 : (badge && badge.alpha != null ? badge.alpha : (kind === 'ring_guide' ? 0.85 : 0.92));
         this._drawPillBadge(ctx, displayText, bx, by, font, bg, fg, strokeBorder, alpha);
         placed.push([bx, by, bw, bh]);
+        if ((kind === 'unit_hull' || kind === 'unit_supernode') && c.unitId != null) {
+          this._unitBadgeRects.push({ x: bx, y: by, w: bw, h: bh, unitId: c.unitId, contourId: c.id, kind });
+        }
       }
 
       // Explicit sceneSpec.badges (skip any already anchored on a rendered contour via contourId)

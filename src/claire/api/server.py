@@ -9896,7 +9896,15 @@ def create_app(
         Route("/mcp", mcp_route, methods=["GET", "POST"]),
         *account_routes.routes,
         Mount("/static/locales", StaticFiles(directory=str(LOCALES_DIR), check_dir=False), name="static-locales"),
-        Mount("/static", BundleStaticFiles(directory=str(static_dir), bundles=get_web_ui_renderer().bundle_assets), name="static"),
+        Mount(
+            "/static",
+            BundleStaticFiles(
+                directory=str(static_dir),
+                bundles=get_web_ui_renderer().bundle_assets,
+                theme_css_provider=lambda: get_web_ui_renderer().compose_theme_css("default").encode("utf-8"),
+            ),
+            name="static",
+        ),
     ]
 
     app = Starlette(

@@ -12,7 +12,7 @@ import pytest
 import bible
 from bible.adoc import aot, markdown_export, media_transform
 from bible.slides import converter, hud, preprocessor, views
-from bible.web import chrome, favicon, metadata
+from bible.web import chrome, favicon, metadata, ui_themes
 from claire.core import (
     DocumentRendererPort,
     RendererNotConfiguredError,
@@ -102,6 +102,18 @@ class _FakeWebUIRenderer:
 
     def link_preview_card(self, doc: dict[str, Any], *, base_url: str = "") -> dict[str, str]:
         return {"title": "", "description": "", "image": "", "card": "summary"}
+
+    def list_ui_themes(self) -> list[dict[str, str]]:
+        return [{"id": "default", "name": "Default", "description": "", "author": "", "version": "1"}]
+
+    def is_valid_ui_theme_id(self, theme_id: str) -> bool:
+        return theme_id == "default"
+
+    def theme_override_href(self, theme_id: str) -> str | None:
+        return None
+
+    def compose_theme_css(self, theme_id: str = "default") -> str:
+        return ":root{}"
 
 
 @pytest.fixture(autouse=True)
@@ -193,6 +205,10 @@ def test_real_render_modules_satisfy_port_protocols() -> None:
         render_syndication_html = staticmethod(pages.render_syndication_html)
         shared_html = staticmethod(pages.shared_html)
         link_preview_card = staticmethod(metadata.link_preview_card)
+        list_ui_themes = staticmethod(lambda: [{"id": m.id, "name": m.name, "description": m.description, "author": m.author, "version": m.version} for m in ui_themes.list_ui_themes()])
+        is_valid_ui_theme_id = staticmethod(ui_themes.is_valid_ui_theme_id)
+        theme_override_href = staticmethod(lambda theme_id: None if theme_id == "default" else f"/static/css/themes/{theme_id}.css?v={ui_themes.theme_override_etag(theme_id)}")
+        compose_theme_css = staticmethod(ui_themes.compose_theme_css)
 
     doc_adapter = _RealDocumentAdapter()
     slide_adapter = _RealSlideAdapter()

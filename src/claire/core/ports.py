@@ -133,6 +133,22 @@ class WebUIRendererPort(Protocol):
         """Return ``title``, ``description``, ``image``, and ``card`` of the Open Graph tags of the shared document page of ``doc``."""
         ...
 
+    def list_ui_themes(self) -> list[dict[str, str]]:
+        """Return installed UI theme metadata dicts (``id``, ``name``, ``description``, ``author``, ``version``)."""
+        ...
+
+    def is_valid_ui_theme_id(self, theme_id: str) -> bool:
+        """Return True when ``theme_id`` is ``default`` or an installed built-in theme slug."""
+        ...
+
+    def theme_override_href(self, theme_id: str) -> str | None:
+        """Return the versioned stylesheet URL for ``theme_id``, or None for ``default`` or invalid IDs."""
+        ...
+
+    def compose_theme_css(self, theme_id: str = "default") -> str:
+        """Return base ``theme.css`` text for ``default``, or with the specified UI theme overrides appended."""
+        ...
+
 
 _LOCK = RLock()
 _document_renderer: DocumentRendererPort | None = None

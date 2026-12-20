@@ -1,0 +1,144 @@
+/* @theme-name: Warm Paper */
+/* @theme-description: Warm cream paper canvas and sepia ink palette for long-form reading. */
+/* @theme-author: Claire Bible */
+/* @theme-version: 1.0.0 */
+
+:root {
+  --bg: #fdfaf3;
+  --fg: #2b241d;
+  --muted: #5c5042;
+  --bar-bg: #efe8d8;
+  --border: #d8ccb8;
+  --panel-bg: #f3ede0;
+  --docs-bg: #f3ede0;
+  --accent: #8c4a1d;
+  --accent2: #2d6a4f;
+  --chip-bg: #e9e1d2;
+  --hover: #ece5d6;
+  --active: #f0e2ce;
+  --net-bg: #fdfaf3;
+  --card-bg: #fffdf8;
+  --detail-bg: #fffdf8;
+  --mark-bg: #f5e3a3;
+  --mark-fg: #4a3200;
+  --btn-bg: #2d6a4f;
+  --btn-fg: #ffffff;
+  --sec-bg: #e7dfd0;
+  --sec-fg: #2b241d;
+  --rel: #7c5200;
+  --nodebtn-hover: #dfd5c3;
+  --shadow: rgba(43, 36, 29, .22);
+  --warn: #7c5200;
+  --warn-bg: #f8ecc2;
+  --danger: #a62b22;
+  --danger-bg: #fae6e4;
+  --remote: #6b3fa0;
+  --remote-bg: #f1eaf8;
+  --fic: #9e2e6b;
+  --fic-bg: #f9e7f0;
+  --proto: #5b3fa6;
+  --proto-bg: #efeaf9;
+  --ok: #265e44;
+  --ok-bg: #e2f0e8;
+  --graph-node-font: #2b241d;
+  --graph-edge: #c7b9a2;
+  --graph-edge-hi: #2d6a4f;
+  --graph-node-border: #d8ccb8;
+  --graph-lit: #8c4a1d;
+  --scroll-thumb: #9e8f7a;
+  --scroll-track: #e9e1d2;
+}
+
+[data-theme="dark"] {
+  --bg: #1c1814;
+  --fg: #efe6d5;
+  --muted: #b2a490;
+  --bar-bg: #211c17;
+  --border: #3d342a;
+  --panel-bg: #16130f;
+  --docs-bg: #16130f;
+  --accent: #e09f67;
+  --accent2: #7ec4a0;
+  --chip-bg: #2f2820;
+  --hover: #2b251e;
+  --active: #382d22;
+  --net-bg: #1c1814;
+  --card-bg: #25201a;
+  --detail-bg: #1c1814;
+  --mark-bg: #4f3a0e;
+  --mark-fg: #fce49c;
+  --btn-bg: #2f6f52;
+  --btn-fg: #f7f3eb;
+  --sec-bg: #332c24;
+  --sec-fg: #efe6d5;
+  --rel: #e3b35a;
+  --nodebtn-hover: #3f362c;
+  --shadow: rgba(10, 8, 6, .6);
+  --warn: #e3b35a;
+  --warn-bg: #33270d;
+  --danger: #f28b82;
+  --danger-bg: #3b1c1a;
+  --remote: #c9a8f5;
+  --remote-bg: #2a2038;
+  --fic: #f28ec0;
+  --fic-bg: #3a1b2a;
+  --proto: #b7a0f5;
+  --proto-bg: #26203a;
+  --ok: #7ec4a0;
+  --ok-bg: #183024;
+  --graph-node-font: #efe6d5;
+  --graph-edge: #52473a;
+  --graph-edge-hi: #7ec4a0;
+  --graph-node-border: #3d342a;
+  --graph-lit: #f7f3eb;
+  --scroll-thumb: #6f6253;
+  --scroll-track: #25201a;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #1c1814;
+    --fg: #efe6d5;
+    --muted: #b2a490;
+    --bar-bg: #211c17;
+    --border: #3d342a;
+    --panel-bg: #16130f;
+    --docs-bg: #16130f;
+    --accent: #e09f67;
+    --accent2: #7ec4a0;
+    --chip-bg: #2f2820;
+    --hover: #2b251e;
+    --active: #382d22;
+    --net-bg: #1c1814;
+    --card-bg: #25201a;
+    --detail-bg: #1c1814;
+    --mark-bg: #4f3a0e;
+    --mark-fg: #fce49c;
+    --btn-bg: #2f6f52;
+    --btn-fg: #f7f3eb;
+    --sec-bg: #332c24;
+    --sec-fg: #efe6d5;
+    --rel: #e3b35a;
+    --nodebtn-hover: #3f362c;
+    --shadow: rgba(10, 8, 6, .6);
+    --warn: #e3b35a;
+    --warn-bg: #33270d;
+    --danger: #f28b82;
+    --danger-bg: #3b1c1a;
+    --remote: #c9a8f5;
+    --remote-bg: #2a2038;
+    --fic: #f28ec0;
+    --fic-bg: #3a1b2a;
+    --proto: #b7a0f5;
+    --proto-bg: #26203a;
+    --ok: #7ec4a0;
+    --ok-bg: #183024;
+    --graph-node-font: #efe6d5;
+    --graph-edge: #52473a;
+    --graph-edge-hi: #7ec4a0;
+    --graph-node-border: #3d342a;
+    --graph-lit: #f7f3eb;
+    --scroll-thumb: #6f6253;
+    --scroll-track: #25201a;
+  }
+}

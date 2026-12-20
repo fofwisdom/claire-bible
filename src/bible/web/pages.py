@@ -19,7 +19,7 @@ import re
 from types import SimpleNamespace
 from typing import Any
 
-from . import chrome
+from . import chrome, ui_themes
 from .metadata import render_ga_tag, render_open_graph_tags
 
 _PACKAGE_DIR = Path(__file__).resolve().parent.parent
@@ -52,6 +52,7 @@ __all__ = [
     "_build_standalone_syndication_html",
     "inline_bundles",
     "localize_page",
+    "reload_ui_theme_bundles",
     "render_graph_page",
     "render_shared_page",
     "render_syndication_page",
@@ -107,7 +108,7 @@ def _build_standalone_graph_html() -> str:
 
 def _build_graph_html(*, linked: bool) -> str:
     """The workspace page from templates/index.html: standalone, or linked to its page bundles."""
-    theme_css = (_STATIC_DIR / "css" / "theme.css").read_text(encoding="utf-8")
+    theme_css = ui_themes.compose_theme_css(ui_themes.DEFAULT_UI_THEME, base_theme_path=_STATIC_DIR / "css" / "theme.css")
     shared_ui_css = (_STATIC_DIR / "css" / "shared_ui.css").read_text(encoding="utf-8")
     ws_css = (_STATIC_DIR / "css" / "workspace.css").read_text(encoding="utf-8")
     reader_css = (_STATIC_DIR / "css" / "reader.css").read_text(encoding="utf-8")
@@ -221,7 +222,7 @@ def _build_standalone_shared_html() -> str:
 
 def _build_shared_html(*, linked: bool) -> str:
     """The shared document page from templates/share.html: standalone, or linked to its page bundles."""
-    theme_css = (_STATIC_DIR / "css" / "theme.css").read_text(encoding="utf-8")
+    theme_css = ui_themes.compose_theme_css(ui_themes.DEFAULT_UI_THEME, base_theme_path=_STATIC_DIR / "css" / "theme.css")
     reader_css = (_STATIC_DIR / "css" / "reader.css").read_text(encoding="utf-8")
     local_graph_css = (_STATIC_DIR / "css" / "local_graph.css").read_text(encoding="utf-8")
     silvercord_css = (_STATIC_DIR / "css" / "silvercord.css").read_text(encoding="utf-8")
@@ -275,7 +276,7 @@ def _build_standalone_syndication_html() -> str:
 
 def _build_syndication_html(*, linked: bool) -> str:
     """The syndication page from templates/syndication.html: standalone, or linked to its page bundles."""
-    theme_css = (_STATIC_DIR / "css" / "theme.css").read_text(encoding="utf-8")
+    theme_css = ui_themes.compose_theme_css(ui_themes.DEFAULT_UI_THEME, base_theme_path=_STATIC_DIR / "css" / "theme.css")
     synd_css = (_STATIC_DIR / "css" / "syndication.css").read_text(encoding="utf-8")
     console_ui_css = (_STATIC_DIR / "css" / "console_ui.css").read_text(encoding="utf-8")
     doc_view_css = (_STATIC_DIR / "css" / "doc_view.css").read_text(encoding="utf-8")
@@ -382,6 +383,18 @@ SYNDICATION_HTML: str = _build_standalone_syndication_html()
 GRAPH_PAGE_HTML: str = _build_graph_html(linked=True)
 _SHARED_PAGE_HTML: str = _build_shared_html(linked=True)
 SYNDICATION_PAGE_HTML: str = _build_syndication_html(linked=True)
+
+
+def reload_ui_theme_bundles() -> None:
+    """Rebuild all page bundles and cached HTML strings with the active UI theme CSS."""
+    global GRAPH_HTML, _SHARED_HTML, SYNDICATION_HTML, GRAPH_PAGE_HTML, _SHARED_PAGE_HTML, SYNDICATION_PAGE_HTML
+    BUNDLE_ASSETS.clear()
+    GRAPH_HTML = _build_standalone_graph_html()
+    _SHARED_HTML = _build_standalone_shared_html()
+    SYNDICATION_HTML = _build_standalone_syndication_html()
+    GRAPH_PAGE_HTML = _build_graph_html(linked=True)
+    _SHARED_PAGE_HTML = _build_shared_html(linked=True)
+    SYNDICATION_PAGE_HTML = _build_syndication_html(linked=True)
 
 
 def localize_page(page_html: str, locale: str, translate: Callable[[str], str] | None = None) -> str:
