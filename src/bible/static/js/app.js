@@ -177,16 +177,9 @@ function parseWorkspaceRoute(pathname = window.location.pathname, search = windo
   }
   if (p.startsWith(base)) {
     const rel = p.slice(base.length).replace(/\/+$/, '');
+    // Only the section routes exist (`PR-D1`). The item is in the permalink (`/silvercord/{token}`, `/entity/{token}`) or in `history.state`, never in `/{ns}/read/{doc_id}` or `/{ns}/graph/{entity_id}`.
     if (rel === 'read') return { view: 'reader', docId: null, nodeId: null, dock: dockParam, dockView: dockViewParam };
-    if (rel.startsWith('read/')) {
-      const seg = rel.slice(5);
-      if (seg) return { view: 'reader', docId: safeDecodeRouteSeg(seg), nodeId: null, dock: dockParam, dockView: dockViewParam };
-    }
     if (rel === 'graph' || rel === 'entities') return { view: 'graph', docId: null, nodeId: null, dock: dockParam, dockView: dockViewParam };
-    if (rel.startsWith('graph/') || rel.startsWith('entities/')) {
-      const seg = rel.startsWith('entities/') ? rel.slice(9) : rel.slice(6);
-      if (seg) return { view: 'graph', docId: null, nodeId: safeDecodeRouteSeg(seg), dock: dockParam || 'open', dockView: dockViewParam || 'graph' };
-    }
   }
   const reqView = requestedUrlView(search);
   if (!reqView && !isShare && search) {
@@ -591,11 +584,44 @@ function getActiveModalName(){
   return null;
 }
 
-function workspaceUrlForState(st){
-  if(typeof window === 'undefined') return null;
+// --- Workspace single URL (`U7`, `PR-D1`) ---
+// The address bar shows the permalink of the open item: `/silvercord/{token}` for a document in the reader and `/entity/{token}` for an entity in the graph view. The path is `address.path` of GET /document and GET /node. The Workspace never writes the retired item routes `/{ns}/read/{doc_id}` and `/{ns}/graph/{entity_id}`.
+// Cache of permalink paths by item ID. No key: the address is not loaded yet. Empty string: the item has no address.
+const docPermalinkById = new Map();
+const nodePermalinkById = new Map();
+// The page that boots on `/silvercord/{token}/workspace` or `/entity/{token}` keeps its URL until the address of the open item is known.
+let bootItemUrlHold = (OPEN_ITEM.kind === 'document' || OPEN_ITEM.kind === 'entity') && Boolean(OPEN_ITEM.id);
+const PERMALINK_PATH_RE = /^\/(silvercord|entity)\/[^/?#]+$/;
+function rememberItemAddress(kind, id, address){
+  if(!id) return;
+  const path = (address && typeof address.path === 'string' && PERMALINK_PATH_RE.test(address.path)) ? address.path : '';
+  (kind === 'node' ? nodePermalinkById : docPermalinkById).set(String(id), path);
+}
+function itemPermalinkPath(kind, id){
+  if(!id) return undefined;
+  return (kind === 'node' ? nodePermalinkById : docPermalinkById).get(String(id));
+}
+// An address answer for the item that the Workspace shows now writes the permalink into the current history entry (`replaceState`, no new entry).
+function syncItemAddressBar(kind, id){
+  if(!id) return;
+  const sid = String(id);
+  if(kind === 'doc'){
+    if(centerView !== 'reader' || String((typeof curReaderDoc !== 'undefined' && curReaderDoc) || activeDoc || '') !== sid) return;
+  } else if(centerView !== 'graph' || String(selectedNodeId || '') !== sid){
+    return;
+  }
+  if(String(OPEN_ITEM.id) === sid) bootItemUrlHold = false;
+  replaceAppHistory({});
+}
+function workspaceRouteForState(st){
+  if(typeof window === 'undefined') return { url: null, permalink: null };
   const p = window.location.pathname || '/';
-  if(p.startsWith('/silvercord/') || p.startsWith('/entity/') || p.startsWith('/p/')){
-    return null;
+  if(p.startsWith('/p/')) return { url: null, permalink: null };
+  const onPermalinkPage = p.startsWith('/silvercord/') || p.startsWith('/entity/');
+  const stItem = st.centerView === 'reader' ? st.docId : (st.centerView === 'graph' ? st.nodeId : null);
+  if(bootItemUrlHold && onPermalinkPage){
+    if(!stItem || String(stItem) === String(OPEN_ITEM.id)) return { url: null, permalink: null };
+    bootItemUrlHold = false;
   }
   const sp = new URLSearchParams(window.location.search || '');
   sp.delete('view');
@@ -609,23 +635,43 @@ function workspaceUrlForState(st){
   if(st.centerView !== 'home') sp.delete('post');
   const base = API_BASE.endsWith('/') ? API_BASE : (API_BASE + '/');
   let targetPath = null;
+  let permalink = null;
+  let pending = false;
+  let keepQuery = true;
   if(st.centerView === 'reader'){
-    targetPath = base + 'read' + (st.docId ? ('/' + encodeURIComponent(st.docId)) : '');
+    const known = st.docId ? itemPermalinkPath('doc', st.docId) : '';
+    if(known){
+      permalink = known;
+      targetPath = known;
+      keepQuery = false;
+    } else {
+      targetPath = base + 'read';
+      pending = known === undefined;
+    }
   } else if(st.centerView === 'graph'){
-    targetPath = base + 'graph' + (st.nodeId ? ('/' + encodeURIComponent(st.nodeId)) : '');
+    const known = st.nodeId ? itemPermalinkPath('node', st.nodeId) : '';
+    if(known){
+      permalink = known;
+      targetPath = known;
+    } else {
+      targetPath = base + 'graph';
+      pending = known === undefined;
+    }
   } else if(st.centerView === 'presentation'){
     targetPath = base;
     sp.set('view', 'presentation');
   } else if(st.centerView === 'home'){
     if(/^\/@[^/]+\/(followers|following)\/?$/.test(p) || new URLSearchParams(window.location.search || '').has('post')){
-      return null;
+      return { url: null, permalink: null };
     }
     targetPath = base;
   } else {
-    return null;
+    return { url: null, permalink: null };
   }
-  const qs = sp.toString();
-  return targetPath + (qs ? '?' + qs : '');
+  // The address of the item is not loaded yet: the current URL stays, and syncItemAddressBar() replaces it when GET /document or GET /node answers. A permalink page of another item must not stay in the address bar.
+  if(pending && !onPermalinkPage) return { url: null, permalink: null };
+  const qs = keepQuery ? sp.toString() : '';
+  return { url: targetPath + (qs ? '?' + qs : ''), permalink };
 }
 
 function getAppHistorySnapshot(){
@@ -655,10 +701,12 @@ function pushAppHistory(patch = {}){
     return;
   }
   lastPushedHistory = next;
-  const nextUrl = keepUrl ? null : workspaceUrlForState(next);
+  const nextRoute = keepUrl ? { url: null, permalink: null } : workspaceRouteForState(next);
+  const nextUrl = nextRoute.url;
+  const entry = Object.assign({}, next, { permalink: nextRoute.permalink });
   try{
-    if(nextUrl) window.history.pushState(next, '', nextUrl);
-    else window.history.pushState(next, '');
+    if(nextUrl) window.history.pushState(entry, '', nextUrl);
+    else window.history.pushState(entry, '');
   }catch(_){}
   if(typeof window.gtag === 'function'){
     try{
@@ -687,10 +735,12 @@ function replaceAppHistory(patch = {}){
   const base = getAppHistorySnapshot();
   const next = Object.assign({}, base, cleanPatch);
   lastPushedHistory = next;
-  const nextUrl = keepUrl ? null : workspaceUrlForState(next);
+  const nextRoute = keepUrl ? { url: null, permalink: null } : workspaceRouteForState(next);
+  const nextUrl = nextRoute.url;
+  const entry = Object.assign({}, next, { permalink: nextRoute.permalink });
   try{
-    if(nextUrl) window.history.replaceState(next, '', nextUrl);
-    else window.history.replaceState(next, '');
+    if(nextUrl) window.history.replaceState(entry, '', nextUrl);
+    else window.history.replaceState(entry, '');
   }catch(_){}
 }
 
@@ -6446,8 +6496,9 @@ window.addEventListener('popstate', e => {
     const route = parseWorkspaceRoute(p, search);
     const rawState = e.state || {};
     const targetView = route.view || rawState.centerView || rawState.view || 'home';
-    const targetDocId = (route.view === 'reader') ? route.docId : (rawState.docId || null);
-    const targetNodeId = (route.view === 'graph') ? route.nodeId : (rawState.nodeId || null);
+    // The URL of an entry is a section route or a permalink: the item comes from `history.state` (`PR-D1`).
+    const targetDocId = route.docId || rawState.docId || null;
+    const targetNodeId = route.nodeId || rawState.nodeId || null;
     const state = {
       centerView: targetView,
       pane: rawState.pane || 'graph',
