@@ -142,14 +142,6 @@ function isPwaOrMobileLaunch() {
   }
 }
 
-function safeDecodeRouteSeg(seg) {
-  try {
-    return decodeURIComponent(seg);
-  } catch (_) {
-    return seg;
-  }
-}
-
 function requestedUrlView(search = window.location.search) {
   try {
     var v = (new URLSearchParams(search || '').get('view') || '').trim().toLowerCase();
@@ -1082,9 +1074,11 @@ window.canDocumentMerge = canDocumentMerge;
 window.canDirectIngest = canDirectIngest;
 window.canOneStopSharedIngest = canOneStopSharedIngest;
 
-function themeSourceKbBannerHtml(kbNumber, kbLabel, suffixQuery){
+// `suffixQuery` is a section of the source knowledge base ('read', 'graph'). `permalinkPath` (`address.path` of the item) takes precedence: the item routes under `/kb/{n}/` are retired (`PR-D1`). A document permalink opens the Workspace of the source knowledge base through `/silvercord/{token}/workspace`; `/entity/{token}` opens the graph of the entity.
+function themeSourceKbBannerHtml(kbNumber, kbLabel, suffixQuery, permalinkPath){
   if(!isThemeWorkspace() || !kbNumber) return '';
-  const href = rootUrl('kb/' + encodeURIComponent(kbNumber) + '/' + (suffixQuery || ''));
+  const hasPermalink = typeof permalinkPath === 'string' && PERMALINK_PATH_RE.test(permalinkPath);
+  const href = hasPermalink ? (permalinkPath.startsWith('/silvercord/') ? permalinkPath + '/workspace' : permalinkPath) : rootUrl('kb/' + encodeURIComponent(kbNumber) + '/' + (suffixQuery || ''));
   const label = kbLabel || ('#' + kbNumber);
   return '<div class="claire-note theme-source-banner" data-theme-source-kb="' + esc(String(kbNumber)) + '">' +
     '<span>' + esc(tr('ws.theme.readonly_source_prefix')) + ' <strong>' + esc(label) + '</strong></span> ' +
@@ -2382,12 +2376,15 @@ function loadNode(id, hidePop=true, focusCamera=true, pushHist=true){
       document.title = d.name + ' — Claire Bible';
     }
     currentNodeData = d;
+    if(d && !d.error) rememberItemAddress('node', id, d.address);
     if(centerView === 'graph' && wg && typeof wg.renderEntityWorkspace === 'function'){
       wg.renderEntityWorkspace(d);
     } else {
       renderPanel(d);
     }
     setEntityRowDetail(id, d);
+    // `PR-D1`: the entity address from GET /node writes `/entity/{token}` into the address bar (`replaceState`).
+    if(d && !d.error) syncItemAddressBar('node', id);
   }).catch(()=>{
     if(seq !== nodeLoadSeq) return;
     currentNodeData = null;
@@ -2420,7 +2417,7 @@ function srcRowHtml(dc, prev, index){
   h += '</div><div id="' + sid + '" class="srcbody" role="region" aria-label="' + esc(tr('ws.node.src_summary', { title: dc.title })) + '" hidden>';
   h += dc.summary ? '<p class="srcsum">' + esc(dc.summary) + '</p>' : '<p class="srcsum srcnone">' + tr("ws.node.no_summary") + '</p>';
   const links = [];
-  if(canIngest() && dc.has_raw_file) links.push('<a href="' + apiUrl('document/raw?id=' + encodeURIComponent(dc.id)) + '" target=_blank rel=noopener><span data-icon="doc"></span> ' + tr("ws.node.open_raw") + '</a>');
+  if(canIngest() && dc.has_raw_file && dc.address && dc.address.raw_path) links.push('<a href="' + esc(dc.address.raw_path) + '" target=_blank rel=noopener><span data-icon="doc"></span> ' + tr("ws.node.open_raw") + '</a>');
   if(links.length) h += '<p class="src">' + links.join(' · ') + '</p>';
   return h + '</div></div>';
 }
@@ -2493,7 +2490,7 @@ function renderPanel(d){
   const showBackLink = Boolean(returnDocId);
   let h = showBackLink ? ('<button type="button" class="backlink" onclick="loadDocPanel(' + jsArg(returnDocId) + ', true, true)" aria-label="' + tr("ws.node.back_to_doc_label") + '">' + tr("ws.node.back_to_doc") + '</button>') : '';
   if(isThemeWorkspace() && d.kb_number){
-    h += themeSourceKbBannerHtml(d.kb_number, d.kb_label, d && d.id ? ('graph/' + encodeURIComponent(d.id)) : 'graph');
+    h += themeSourceKbBannerHtml(d.kb_number, d.kb_label, 'graph', d && d.address ? d.address.path : '');
   }
   // The node header (name, type, action buttons) stays in view while the panel scrolls.
   h+='<div class="nodehead">';
@@ -5748,7 +5745,7 @@ function renderDocSourceTab(dc, ns){
   let h = '<section aria-labelledby="ctx-src-heading"><div id="ctx-src-heading" class="ctx-sec-head"><span>' + esc(tr('context.doc.source_text')) + '</span>' + sourceBadgeHtml(dc) + '</div>';
   const links = [];
   if(isWebUrl(dc.url)) links.push('<a href="' + esc(dc.url) + '" target="_blank" rel="noopener">' + tr("ws.node.open_source") + '</a>');
-  if(canAccessRaw && dc.has_raw_file) links.push('<a href="' + apiUrl('document/raw?id=' + encodeURIComponent(dc.id)) + '" target="_blank" rel="noopener"><span data-icon="doc"></span> ' + tr("ws.node.open_raw") + '</a>');
+  if(canAccessRaw && dc.has_raw_file && dc.address && dc.address.raw_path) links.push('<a href="' + esc(dc.address.raw_path) + '" target="_blank" rel="noopener"><span data-icon="doc"></span> ' + tr("ws.node.open_raw") + '</a>');
   if(isStt) links.push('<a href="#" class="stt-link" onclick="openSttReader();return false;">' + tr("ws.ctx.open_transcript") + '</a>');
   if(hasPresentation) links.push('<a href="' + esc(presentation.public_url) + '" target="_blank" rel="noopener">' + esc(tr('ws.node.open_presentation_pdf')) + '</a>');
   if(links.length) h += '<div class="ctx-source-links">' + links.join(' ') + '</div>';
@@ -5867,11 +5864,16 @@ panel.addEventListener('keydown', e => {
 function renderDocPanel(dc){
   curReaderDocData=dc;
   curDocPanelData=dc;
+  // `PR-D1`: the document address from GET /document writes `/silvercord/{token}` into the address bar (`replaceState`).
+  if(dc && dc.id && !dc.error){
+    rememberItemAddress('doc', dc.id, dc.address);
+    syncItemAddressBar('doc', dc.id);
+  }
   const tab=DOC_CTX_TABS.includes(activeDocCtxTab)?activeDocCtxTab:'links';
   activeDocCtxTab=tab;
   let h='';
   if(isThemeWorkspace() && dc.kb_number){
-    h+=themeSourceKbBannerHtml(dc.kb_number, dc.kb_label, 'read/' + encodeURIComponent(dc.id));
+    h+=themeSourceKbBannerHtml(dc.kb_number, dc.kb_label, 'read', dc.address ? dc.address.path : '');
   }
   h+='<div class="ctx-doc-head"><h2>'+esc(dc.title)+' <small>'+esc(dc.source_type||'')+'</small></h2>';
   if(canReview()){
@@ -8174,15 +8176,13 @@ function resolveEdgeProofDocEntry(src){
     const docId = String(src.id || src.document_id || '');
     const cached = docId ? docById.get(docId) : null;
     const title = String(src.title || (cached && cached.title) || tr('home.recent.untitled'));
-    const kbNum = src.kb_number || (cached && cached.kb_number) || currentSharedKbNumber() || (typeof currentKbNumber === 'function' ? currentKbNumber() : '');
-    const href = src.permalink_url || src.document_url || src.permalink || (kbNum && docId ? rootUrl('kb/' + encodeURIComponent(kbNum) + '/read/' + encodeURIComponent(docId)) : (docId ? apiUrl('read/' + encodeURIComponent(docId)) : ''));
+    const href = src.permalink_url || src.document_url || src.permalink || (src.address && src.address.path) || itemPermalinkPath('doc', docId) || '';
     return { id: docId, title, href };
   }
   const docId = String(src || '');
   const cached = docId ? docById.get(docId) : null;
   const title = (cached && cached.title) ? String(cached.title) : tr('home.recent.untitled');
-  const kbNum = (cached && cached.kb_number) || currentSharedKbNumber() || (typeof currentKbNumber === 'function' ? currentKbNumber() : '');
-  const href = (cached && cached.permalink) || (kbNum && docId ? rootUrl('kb/' + encodeURIComponent(kbNum) + '/read/' + encodeURIComponent(docId)) : (docId ? apiUrl('read/' + encodeURIComponent(docId)) : ''));
+  const href = (cached && cached.permalink) || (cached && cached.address && cached.address.path) || itemPermalinkPath('doc', docId) || '';
   return { id: docId, title, href };
 }
 

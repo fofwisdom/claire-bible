@@ -277,6 +277,9 @@ def copy_document(conn: sqlite3.Connection, *, source_document_id: str, source_k
     values.update(_COPY_OVERRIDES)
     values.update({"id": target_id, "kb_id": int(target_kb_id), "hidden": 1 if hidden else 0, "meta": json.dumps(meta, ensure_ascii=False)})
     conn.execute(f"INSERT INTO documents ({', '.join(columns)}) VALUES ({', '.join('?' for _ in columns)})", tuple(values[c] for c in columns))
+    from ..store import permalinks
+
+    permalinks.ensure_document(conn, target_id, int(target_kb_id))
     conn.execute(
         "INSERT INTO extractions (kb_id, document_id, provider, model, prompt_version, raw_response, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
         (int(target_kb_id), target_id, extraction["provider"], extraction["model"], extraction["prompt_version"], json.dumps(transferred.content, ensure_ascii=False), time.time()),
@@ -1792,6 +1795,9 @@ def copy_remote_document(conn: sqlite3.Connection, *, article: dict[str, Any], s
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'adoc', ?, 1, 0, 0, ?)",
         (target_id, int(target_kb_id), canonical_url, canonical_url, article["name"], article["published"], ts, re.sub(r"\s+", " ", re.sub(r"<[^>]*>", " ", sanitized_html)).strip(), REMOTE_SOURCE_TYPE, remote_content_hash(sanitized_html, article), json.dumps(meta, ensure_ascii=False), sanitized_html, 1 if hidden else 0),
     )
+    from ..store import permalinks
+
+    permalinks.ensure_document(conn, target_id, int(target_kb_id))
     conn.execute(
         "INSERT INTO extractions (kb_id, document_id, provider, model, prompt_version, raw_response, created_at) VALUES (?, ?, ?, NULL, NULL, ?, ?)",
         (int(target_kb_id), target_id, REMOTE_SOURCE_TYPE, json.dumps(result, ensure_ascii=False), ts),

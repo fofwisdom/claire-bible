@@ -2579,16 +2579,18 @@ def create_app(
 
     _REVIEW_ACTIONS = ("approve", "reject", "hide", "unhide", "stop_updates", "restart_updates")
 
-    def _contribution_error(exc: contributions.ContributionError, *, kb: KnowledgeBaseInfo, origin: str) -> JSONResponse:
+    def _contribution_error(exc: contributions.ContributionError, *, kb: KnowledgeBaseInfo, origin: str, conn: sqlite3.Connection | None = None) -> JSONResponse:
         body: dict[str, Any] = {"error": exc.code}
         if exc.code in contributions.TRANSFER_REFUSALS:
             # A refusal of the firewall (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9): ``worldview_unjudged``, ``worldview_no_real_statement``, or ``worldview_firewall_blocked``.
             for key in ("source_worldview", "target_worldview", "operation"):
                 if exc.extra.get(key):
                     body[key] = exc.extra[key]
-        if "document" in exc.extra and exc.extra.get("visible"):
-            # Design Section 9.1: a duplicate gets 409 with the URL of the document that K has. A duplicate that is hidden (a pending or hidden contribution, Section 9.4) gives only the code.
-            body["url"] = f"{origin}{kb_base_path(kb.number)}read/{quote(str(exc.extra['document']), safe='')}"
+        if "document" in exc.extra and exc.extra.get("visible") and conn is not None:
+            # Design Section 9.1 and PR-D1: a duplicate gets 409 with the Silvercord permalink URL of the document that K has. A hidden duplicate gives only the code.
+            doc_token = permalinks.token_of(conn, "document", str(exc.extra["document"]))
+            if doc_token is not None:
+                body["url"] = permalinks.permalink_url(origin, doc_token)
         return JSONResponse(body, status_code=exc.status)
 
     def _contribution_number(request: Request) -> int:
@@ -2743,7 +2745,7 @@ def create_app(
                     row = contributions.contribute_direct(conn, kb_id=kb.id, source_kb_id=personal.id, source_document_id=document_id.strip(), contributor_account_id=int(principal.account_id), approved=approved, pending=pending)
                 except contributions.ContributionError as exc:
                     conn.rollback()
-                    return _contribution_error(exc, kb=kb, origin=origin)
+                    return _contribution_error(exc, kb=kb, origin=origin, conn=conn)
                 conn.commit()
                 public_id = int(row["public_id"])
             finally:
@@ -3033,7 +3035,7 @@ def create_app(
                         row = contributions.curate(conn, kb_id=kb.id, source=source, document_id=document_id, curator_account_id=int(principal.account_id))
                     except contributions.ContributionError as exc:
                         conn.rollback()
-                        results.append({"document": document_id, **json.loads(_contribution_error(exc, kb=kb, origin=origin).body)})
+                        results.append({"document": document_id, **json.loads(bytes(_contribution_error(exc, kb=kb, origin=origin, conn=conn).body))})
                         continue
                     conn.commit()
                     made[document_id] = int(row["public_id"])
@@ -8011,7 +8013,7 @@ def create_app(
                 return (None,)
             token = permalinks.token_of(conn, "document", str(row[0]))
             row_link = None if token is None else permalinks.resolve(conn, token)
-            if row_link is None or row_link.gone_at is not None:
+            if token is None or row_link is None or row_link.gone_at is not None:
                 return (None,)
             return (permalinks.permalink_path(token),)
         finally:

@@ -14,7 +14,7 @@ from starlette.responses import JSONResponse
 from ...collaboration import contributions, reputation, theme_judgement
 from ...core import ids
 from ...notifications import events as notification_events
-from ...store import accounts as accounts_store, db as dbm, kb_collab, themes as themes_store
+from ...store import accounts as accounts_store, db as dbm, kb_collab, permalinks, themes as themes_store
 from ...store.knowledge_base import KnowledgeBaseInfo, KnowledgeBaseNotFound
 from ...federation.knowledge import offers as kf_offers
 from ..namespace import kb_base_path, request_namespace
@@ -280,13 +280,14 @@ def _run_merge_jobs_of(ctx: V1Context, kb: KnowledgeBaseInfo) -> None:
         conn.close()
 
 
-def _contribution_v1_error(exc: contributions.ContributionError, *, kb: KnowledgeBaseInfo, origin: str) -> V1Error:
+def _contribution_v1_error(exc: contributions.ContributionError, *, kb: KnowledgeBaseInfo, origin: str, conn: sqlite3.Connection | None = None) -> V1Error:
     details: dict[str, Any] | None = None
     if "document" in exc.extra and exc.extra.get("visible") and kb.number is not None:
-        details = {
-            "document_id": str(exc.extra["document"]),
-            "url": f"{origin}{kb_base_path(kb.number)}read/{quote(str(exc.extra['document']), safe='')}",
-        }
+        doc_id = str(exc.extra["document"])
+        details = {"document_id": doc_id}
+        doc_token = permalinks.token_of(conn, "document", doc_id) if conn is not None else None
+        if doc_token is not None:
+            details["url"] = permalinks.permalink_url(origin, doc_token)
     elif any(k in exc.extra for k in ("source_worldview", "target_worldview", "operation")):
         details = {k: exc.extra[k] for k in ("source_worldview", "target_worldview", "operation") if k in exc.extra}
     return V1Error(exc.status, exc.code, exc.code, details=details)
@@ -392,7 +393,7 @@ def build_collaboration_handlers(ctx: V1Context) -> dict[str, Any]:
                     )
                 except contributions.ContributionError as exc:
                     conn.rollback()
-                    raise _contribution_v1_error(exc, kb=kb, origin=origin) from exc
+                    raise _contribution_v1_error(exc, kb=kb, origin=origin, conn=conn) from exc
                 conn.commit()
                 public_id = int(row["public_id"])
                 # The counts of the firewall of the copy (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9): the statements that went into K and the statements that the projection left out.

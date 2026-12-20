@@ -274,12 +274,13 @@ def test_theme_workspace_routes_and_documents_404(workspace_env) -> None:
     assert client.get(f"/themes/{num.theme}/documents", headers=html_hdr).status_code == 404
     assert client.get(f"/themes/{num.theme}/documents", headers=json_hdr).status_code == 404
 
-    # Fixed workspace paths (/read, /read/{doc_id}, /graph, /graph/{entity_id}) enter theme workspace HTML on HTML requests and return 404 for JSON.
+    # The item paths (/read/{doc_id}, /graph/{entity_id}) are retired (PERMALINK_UNIFICATION_DESIGN.md PR-D1): 404.
+    for path in (f"/themes/{num.theme}/read/doc_k1_a", f"/themes/{num.theme}/graph/{env.kb1.id}_harbor"):
+        assert client.get(path, headers=html_hdr).status_code == 404, path
+    # Fixed workspace section paths (/read, /graph) enter theme workspace HTML on HTML requests and return 404 for JSON.
     for path in (
         f"/themes/{num.theme}/read",
-        f"/themes/{num.theme}/read/doc_k1_a",
         f"/themes/{num.theme}/graph",
-        f"/themes/{num.theme}/graph/{env.kb1.id}_harbor",
     ):
         anon_resp = client.get(path, headers=html_hdr)
         assert anon_resp.status_code == 200, path
@@ -353,8 +354,10 @@ def test_shared_kb_workspace_routing_and_selector(workspace_env) -> None:
     assert anon_ws.status_code == 200
     assert num.alice_personal not in anon_ws.text
 
-    # Fixed paths /read/{doc_id} and /graph/{entity_id} enter workspace directly; retired ?doc= and ?node= do not 308 redirect.
+    # The item paths /read/{doc_id} and /graph/{entity_id} are retired (404); the section paths enter the workspace; retired ?doc= and ?node= do not 308 redirect.
     for path in (f"/kb/{num.kb1}/read/doc_k1_a", f"/kb/{num.kb1}/graph/{env.kb1.id}_harbor"):
+        assert client.get(path, headers=html_hdr).status_code == 404, path
+    for path in (f"/kb/{num.kb1}/read", f"/kb/{num.kb1}/graph"):
         resp = client.get(path, headers=html_hdr)
         assert resp.status_code == 200 and 'id="homewrap"' in resp.text, path
     assert client.get(f"/kb/{num.kb1}/?doc=doc_k1_a", headers=html_hdr).status_code == 200

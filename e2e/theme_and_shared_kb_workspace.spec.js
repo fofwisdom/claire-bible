@@ -259,26 +259,31 @@ test.describe.serial('Wave 2: Theme & Shared KB Workspace + Document Management'
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'theme_workspace_dark.png') });
     await ensureTheme(page, 'light');
 
-    // Switch back to Reader, verify Theme Workspace fixed-path Back/Forward history & direct reload, then follow link to source KB.
+    // Switch back to Reader, verify the Theme Workspace single URL (`/silvercord/{token}`, `/entity/{token}`) with Back/Forward history & direct reload, then follow link to source KB.
+    const permalinkPath = () => new URL(page.url()).pathname;
     await page.locator('#centertab-reader').click();
     await expect(page).toHaveURL(new RegExp(`/themes/${themeNum}/read$`));
     await page.locator('#doclist .docitem', { hasText: 'Lantern Pier Survey' }).click();
-    await expect(page).toHaveURL(new RegExp(`/themes/${themeNum}/read/${encodeURIComponent(docA1Id)}$`));
+    await expect(page).toHaveURL(/\/silvercord\/[^/]+$/);
     await expect(page.locator('#rtitle')).toContainText('Lantern Pier Survey');
+    const docA1Path = permalinkPath();
+    expect(await page.evaluate(() => history.state?.docId)).toBe(docA1Id);
 
     await page.locator('#doclist .docitem', { hasText: 'Beacon Foundry Manual' }).click();
-    await expect(page).toHaveURL(new RegExp(`/themes/${themeNum}/read/${encodeURIComponent(docB1Id)}$`));
+    await expect(page).toHaveURL(/\/silvercord\/[^/]+$/);
+    await expect.poll(permalinkPath).not.toBe(docA1Path);
     await expect(page.locator('#reader')).toBeVisible();
     await expect(page.locator('#rtitle')).toContainText('Beacon Foundry Manual');
     await expect(page.locator('#reditbtn')).toBeHidden();
     await expect(page.locator('#rremovebtn')).toHaveCount(0);
+    const docB1Path = permalinkPath();
 
     await page.goBack();
-    await expect(page).toHaveURL(new RegExp(`/themes/${themeNum}/read/${encodeURIComponent(docA1Id)}$`));
+    await expect.poll(permalinkPath).toBe(docA1Path);
     await expect(page.locator('#rtitle')).toContainText('Lantern Pier Survey');
 
     await page.goForward();
-    await expect(page).toHaveURL(new RegExp(`/themes/${themeNum}/read/${encodeURIComponent(docB1Id)}$`));
+    await expect.poll(permalinkPath).toBe(docB1Path);
     await expect(page.locator('#rtitle')).toContainText('Beacon Foundry Manual');
 
     // Switch to Graph, clear any active document entity filter, select two entities, and verify Back restores previous entity, /themes/{n}/graph, and previous doc.
@@ -299,42 +304,51 @@ test.describe.serial('Wave 2: Theme & Shared KB Workspace + Document Management'
     expect(entBeaconId).toBeTruthy();
 
     await entKestrelRow.locator('.entrow').click();
-    await expect(page).toHaveURL(new RegExp(`/themes/${themeNum}/graph/${encodeURIComponent(entKestrelId)}$`));
+    await expect(page).toHaveURL(/\/entity\/[^/]+$/);
     await expect(page.locator('#entws-body h1.entws-hero-title')).toContainText('Kestrel Pier');
+    const entKestrelPath = permalinkPath();
 
     await entBeaconRow.locator('.entrow').click();
-    await expect(page).toHaveURL(new RegExp(`/themes/${themeNum}/graph/${encodeURIComponent(entBeaconId)}$`));
+    await expect(page).toHaveURL(/\/entity\/[^/]+$/);
+    await expect.poll(permalinkPath).not.toBe(entKestrelPath);
     await expect(page.locator('#entws-body h1.entws-hero-title')).toContainText('Beacon Foundry');
 
     await page.goBack();
-    await expect(page).toHaveURL(new RegExp(`/themes/${themeNum}/graph/${encodeURIComponent(entKestrelId)}$`));
+    await expect.poll(permalinkPath).toBe(entKestrelPath);
     await expect(page.locator('#entws-body h1.entws-hero-title')).toContainText('Kestrel Pier');
 
     await page.goBack();
     await expect(page).toHaveURL(new RegExp(`/themes/${themeNum}/graph$`));
 
     await page.goBack();
-    await expect(page).toHaveURL(new RegExp(`/themes/${themeNum}/read/${encodeURIComponent(docB1Id)}$`));
+    await expect.poll(permalinkPath).toBe(docB1Path);
     await expect(page.locator('#rtitle')).toContainText('Beacon Foundry Manual');
 
-    // Direct navigation & reload on /themes/{n}/graph/{entityId} and /themes/{n}/read/{docId} restore exact state.
-    await page.goto(`${srv.origin}/themes/${themeNum}/graph/${encodeURIComponent(entKestrelId)}`, { waitUntil: 'domcontentloaded' });
+    // F5 on `/entity/{token}` loads the graph focused on that entity; F5 on `/silvercord/{token}` loads the unified Silvercord view with the Workspace action.
+    await page.goto(`${srv.origin}${entKestrelPath}`, { waitUntil: 'domcontentloaded' });
     await page.reload({ waitUntil: 'domcontentloaded' });
     await expect(page.locator('#centertab-graph')).toHaveAttribute('aria-current', 'page');
     await expect(page.locator('#entws-body h1.entws-hero-title')).toContainText('Kestrel Pier');
 
-    await page.goto(`${srv.origin}/themes/${themeNum}/read/${encodeURIComponent(docB1Id)}`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${srv.origin}${docB1Path}`, { waitUntil: 'domcontentloaded' });
     await page.reload({ waitUntil: 'domcontentloaded' });
+    await expect(page.locator('#sc-bar')).toBeVisible();
+    await expect(page.locator('#sc-ws-link')).toHaveAttribute('href', `${docB1Path}/workspace`);
+    await page.locator('#sc-ws-link').click();
     await expect(page.locator('#centertab-reader')).toHaveAttribute('aria-current', 'page');
     await expect(page.locator('#rtitle')).toContainText('Beacon Foundry Manual');
+    await expect(page).toHaveURL(new RegExp(`${docB1Path}$`));
 
+    // The theme source banner links to the permalink of the document in the source KB (`/silvercord/{token}/workspace`), not to a retired `/kb/{n}/read/{doc_id}` route.
+    await page.goto(`${srv.origin}/themes/${themeNum}/read`, { waitUntil: 'domcontentloaded' });
+    await page.locator('#doclist .docitem', { hasText: 'Beacon Foundry Manual' }).click();
     const sourceBanner = page.locator(`#reader .theme-source-banner[data-theme-source-kb="${kbBNum}"]`);
     await expect(sourceBanner).toBeVisible();
     const sourceLink = sourceBanner.locator('a');
-    await expect(sourceLink).toHaveAttribute('href', `/kb/${kbBNum}/read/${encodeURIComponent(docB1Id)}`);
+    await expect(sourceLink).toHaveAttribute('href', `${docB1Path}/workspace`);
     await sourceLink.click();
 
-    await expect(page).toHaveURL(new RegExp(`/kb/${kbBNum}/read/${encodeURIComponent(docB1Id)}$`));
+    await expect(page.locator('meta[name="claire-open-item"]')).toHaveAttribute('content', `document:${docB1Id}`);
     await expect(page.locator('#reader')).toBeVisible();
     await expect(page.locator('#rtitle')).toContainText('Beacon Foundry Manual');
     await expect(page.locator('#doclist .docitem')).toHaveCount(1);
@@ -442,8 +456,8 @@ test.describe.serial('Wave 2: Theme & Shared KB Workspace + Document Management'
     await expect(docItems).toHaveCount(1);
     await expect(page.locator('#doclist .docitem', { hasText: 'Lantern Pier Survey' })).toBeVisible();
 
-    // 4. Reload and verify pinned state + renamed title persisted on the server.
-    await page.reload({ waitUntil: 'domcontentloaded' });
+    // 4. Reopen the KB workspace reader and verify pinned state + renamed title persisted on the server (reloading `/silvercord/{token}` shows the unified Silvercord view per PR-D1).
+    await page.goto(`${srv.origin}/kb/${kbANum}/read`, { waitUntil: 'domcontentloaded' });
     await expect(docItems).toHaveCount(1);
     await expect(page.locator('#pinnedlist .docitem', { hasText: 'Tide Chart Notes Revised' })).toBeVisible();
     await expect(page.locator('#pinnedlist .docitem .docpin-btn.pinned')).toHaveCount(1);

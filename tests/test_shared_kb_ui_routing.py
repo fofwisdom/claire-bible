@@ -201,9 +201,10 @@ def test_public_kb_and_themes_paths_give_html_to_a_browser_and_json_to_an_api_cl
     assert [t["number"] for t in client.get("/themes", headers=json_hdr).json()["themes"]] == [numbers.theme]
     assert client.get(f"/themes/{numbers.theme}/", headers=json_hdr).json()["label"] == "Korean geography"
 
-    # Fixed workspace paths replace legacy ?doc=/?node= redirects on /kb/{number}/.
-    kb_read = client.get(f"/kb/{numbers.kb}/read/doc_1", headers=html_hdr)
+    # Fixed workspace section paths replace legacy ?doc=/?node= redirects on /kb/{number}/; the item path /read/{doc_id} is retired (the address of an item is /silvercord/{token}).
+    kb_read = client.get(f"/kb/{numbers.kb}/read", headers=html_hdr)
     assert kb_read.status_code == 200 and "data-public-view" not in kb_read.text
+    assert client.get(f"/kb/{numbers.kb}/read/doc_1", headers=html_hdr).status_code == 404
     assert client.get(f"/kb/{numbers.kb}/?doc=doc_1", headers=html_hdr, follow_redirects=False).status_code == 200
 
     # The path without the last slash, an unknown number, and the paths that are not mounted any more.
@@ -272,13 +273,15 @@ def test_admin_accounts_html_renders_reputation_mod_count_and_sole_moderator_war
 
 
 def test_workspace_fixed_paths_and_graph_html_vs_json_content_negotiation(ui_env):
-    """User Home and Shared KB fixed paths (/read, /read/{doc_id}, /graph, /graph/{entity_id}) serve workspace HTML while /graph returns JSON for API clients."""
+    """User Home and Shared KB fixed section paths (/read, /graph) serve workspace HTML while /graph returns JSON for API clients. The item paths (/read/{doc_id}, /graph/{entity_id}) are retired and give 404."""
     client, admin_hdr, alice_hdr, numbers = ui_env
     html_hdr = {"Accept": "text/html"}
     json_hdr = {"Accept": "application/json"}
 
-    # Signed-in owner on private personal KB gets workspace HTML for /read, /read/{doc_id}, /graph, /graph/{entity_id}.
-    for path in ("/@alice/read", "/@alice/read/doc_1", "/@alice/graph", "/@alice/graph/ent_1"):
+    # Signed-in owner on private personal KB gets workspace HTML for /read and /graph; the item paths are retired.
+    for retired in ("/@alice/read/doc_1", "/@alice/graph/ent_1"):
+        assert client.get(retired, headers={**alice_hdr, **html_hdr}).status_code == 404, retired
+    for path in ("/@alice/read", "/@alice/graph"):
         resp = client.get(path, headers={**alice_hdr, **html_hdr})
         assert resp.status_code == 200, path
         assert resp.headers["content-type"].startswith("text/html"), path
@@ -294,7 +297,7 @@ def test_workspace_fixed_paths_and_graph_html_vs_json_content_negotiation(ui_env
     assert "nodes" in g_data and "edges" in g_data
 
     # Anonymous visitor on private personal KB gets the private profile page (no workspace #homewrap) and 404 on JSON /graph.
-    for path in ("/@alice/read", "/@alice/read/doc_1", "/@alice/graph/ent_1"):
+    for path in ("/@alice/read",):
         anon = client.get(path, headers=html_hdr)
         assert anon.status_code == 200 and 'id="homewrap"' not in anon.text, path
     assert client.get("/@alice/graph", headers=json_hdr).status_code == 404
@@ -305,7 +308,7 @@ def test_workspace_fixed_paths_and_graph_html_vs_json_content_negotiation(ui_env
         assert client.get(root_path, headers={**admin_hdr, **html_hdr}).status_code == 404, root_path
 
     # Shared KB fixed paths work for HTML and /kb/{number}/graph returns JSON for API clients.
-    for path in (f"/kb/{numbers.kb}/read", f"/kb/{numbers.kb}/read/doc_1", f"/kb/{numbers.kb}/graph", f"/kb/{numbers.kb}/graph/ent_1"):
+    for path in (f"/kb/{numbers.kb}/read", f"/kb/{numbers.kb}/graph"):
         resp = client.get(path, headers={**alice_hdr, **html_hdr})
         assert resp.status_code == 200, path
         assert 'id="homewrap"' in resp.text, path
@@ -315,9 +318,7 @@ def test_workspace_fixed_paths_and_graph_html_vs_json_content_negotiation(ui_env
     # Theme workspace fixed paths render theme workspace HTML with meta tag, return 404 on non-HTML, and bare /themes/{number}/ ignores ?view=.
     for path in (
         f"/themes/{numbers.theme}/read",
-        f"/themes/{numbers.theme}/read/doc_1",
         f"/themes/{numbers.theme}/graph",
-        f"/themes/{numbers.theme}/graph/ent_1",
     ):
         ws_resp = client.get(path, headers=html_hdr)
         assert ws_resp.status_code == 200, path

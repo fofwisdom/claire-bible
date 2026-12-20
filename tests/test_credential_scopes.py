@@ -76,22 +76,18 @@ KB_ROUTES = [
     ("POST", "/synthesize", "owner", "read"),
     ("GET|HEAD", "/", "readonly", "read"),
     ("GET|HEAD", "/document", "readonly", "read"),
-    ("GET|HEAD", "/document/export", "readonly", "read"),
     ("GET|HEAD", "/document/presentation", "readonly", "read"),
     ("GET|HEAD", "/document/presentation/adoc", "readonly", "read"),
     ("GET|HEAD", "/documents", "readonly", "read"),
     ("GET|HEAD", "/graph", "readonly", "read"),
-    ("GET|HEAD", "/graph/{entity_id}", "readonly", "read"),
     ("GET|HEAD", "/ingest/active", "readonly", "read"),
     ("GET|HEAD|POST", "/mcp", "readonly", "read"),
     ("GET|HEAD", "/node", "readonly", "read"),
     ("GET|HEAD", "/read", "readonly", "read"),
-    ("GET|HEAD", "/read/{doc_id}", "readonly", "read"),
     ("GET|HEAD", "/resolution/decisions", "readonly", "read"),
     ("POST", "/search", "readonly", "read"),
     ("GET|HEAD", "/stats", "readonly", "read"),
     ("GET|HEAD", "/whoami", "readonly", "read"),
-    ("GET|HEAD", "/document/raw", "write", "read"),
     ("POST", "/document/purge", "owner", "remove"),
     ("POST", "/document/hide", "owner", "review"),
     ("POST", "/document/seen", "owner", "review"),
@@ -247,7 +243,11 @@ def test_route_review_of_the_old_collaborator_level() -> None:
         assert (policy[("POST", path)].access, policy[("POST", path)].capability) == ("write", "maintain"), path
     for key in (("POST", "/document/presentation/generate"), ("POST", "/document/presentation/compose"), ("POST", "/document/presentation/compile"), ("PUT", "/document/presentation/adoc")):
         assert (policy[key].access, policy[key].capability) == ("owner", "maintain"), key
-    assert (policy[("GET", "/document/raw")].access, policy[("GET", "/document/raw")].capability) == ("write", "read")
+    # The raw file and the export moved to the address of the document; the route of each is public and decides the session itself (PERMALINK_UNIFICATION_DESIGN.md PR-D2).
+    for retired in ("/document/raw", "/document/export", "/read/{doc_id}", "/graph/{entity_id}"):
+        assert ("GET", retired) not in policy, retired
+    for path in ("/silvercord/{token}/raw", "/silvercord/{token}/export/{format}"):
+        assert (policy[("GET", path)].access, policy[("GET", path)].capability, policy[("HEAD", path)].access) == ("public", "none", "public"), path
     for path in ("/api/federation/publish", "/api/federation/withdraw", "/api/syndication/dispatch"):
         assert (policy[("POST", path)].access, policy[("POST", path)].capability) == ("write", "write"), path
     with pytest.raises(ValueError):
@@ -278,7 +278,7 @@ def test_e2e_write_token_ingests_into_the_personal_knowledge_base_and_gets_403_f
         finally:
             conn.close()
         assert tuple(row) == (0, 1, 1)
-        # It reads, and it reads the raw file route (404: the document has no raw file, not a refusal of the scope).
+        # It reads. The raw file route is at the address of the document and takes the session cookie only (404 for the bearer token of the scope).
         assert client.get("/documents", headers=write).status_code == 200
         assert client.get(f"/document/raw?id={document_id}", headers=write).status_code == 404
         # A path that pins a shared knowledge base: 403 (CT4).

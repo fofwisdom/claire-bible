@@ -610,7 +610,10 @@ async def test_network_root_theme_and_kb_resolver(app_factory, world):
     )
     t_active = BASE + 101
     t_merged = BASE + 102
-    for inner in ("/", "/read", "/read/doc_1", "/graph", "/graph/ent_1"):
+    # The item paths (``/read/{doc_id}``, ``/graph/{entity_id}``) are retired: the address of an item is ``/silvercord/{token}`` or ``/entity/{token}`` (PERMALINK_UNIFICATION_DESIGN.md PR-D1).
+    for retired in ("/read/doc_1", "/graph/ent_1"):
+        assert (await _call(app, f"/themes/{t_active}{retired}")).status == 404, retired
+    for inner in ("/", "/read", "/graph"):
         res = await _call(app, f"/themes/{t_active}{inner}")
         assert res.status == 200, inner
         assert res.json()["ns"]["prefix"] == f"/themes/{t_active}", inner

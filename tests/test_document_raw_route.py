@@ -11,7 +11,8 @@ from claire.core.config import Settings
 from claire.ontology.base import Document
 from claire.store import db as dbm
 from claire.store.queries import document_detail
-from tests.auth_helpers import bearer_headers
+from claire.store import permalinks
+from tests.auth_helpers import bearer_headers, issue_session_token
 
 
 @pytest.fixture
@@ -124,68 +125,124 @@ def test_document_detail_has_raw_file_and_no_path_leak(raw_test_context):
         conn.close()
 
 
+def _session(settings: Settings, scope: str) -> dict[str, str]:
+    """The cookie session of an account (``/silvercord/{token}/raw`` validates the session cookie itself and ignores a bearer credential)."""
+    return {"Cookie": f"claire_session={issue_session_token(settings, scope=scope)}"}
+
+
+def _raw_path(settings: Settings, doc_id: str) -> str:
+    conn = dbm.connect_existing(settings.db_file, readonly=True)
+    try:
+        token = permalinks.token_of(conn, "document", doc_id)
+    finally:
+        conn.close()
+    assert token is not None, "the insert of the document made its address row"
+    return f"/silvercord/{token}/raw"
+
+
 def test_document_raw_route_owner_access(raw_test_context):
-    client, _, doc_id, _, _, raw_pdf_content, _, headers = raw_test_context
-    resp = client.get(f"/document/raw?id={doc_id}", headers=headers["owner"])
+    client, settings, doc_id, _, _, raw_pdf_content, _, _ = raw_test_context
+    resp = client.get(_raw_path(settings, doc_id), headers=_session(settings, "owner"))
     assert resp.status_code == 200
     assert resp.content == raw_pdf_content
     assert resp.headers["content-type"] == "application/pdf"
     assert 'inline; filename="secret_research.pdf"' in resp.headers["content-disposition"]
-    assert "private" in resp.headers["cache-control"]
-    assert "no-store" in resp.headers["cache-control"]
+    assert resp.headers["cache-control"] == "private, no-store"
+    assert resp.headers["x-robots-tag"] == "noindex, nofollow"
+    assert resp.headers["x-content-type-options"] == "nosniff"
+    assert resp.headers["referrer-policy"] == "strict-origin-when-cross-origin"
+    assert "cookie" in resp.headers["vary"].lower()
 
 
 def test_document_raw_route_write_scope_access(raw_test_context):
-    client, _, doc_id, _, _, raw_pdf_content, _, headers = raw_test_context
-    resp = client.get(f"/document/raw?id={doc_id}", headers=headers["write"])
+    client, settings, doc_id, _, _, raw_pdf_content, _, _ = raw_test_context
+    resp = client.get(_raw_path(settings, doc_id), headers=_session(settings, "write"))
     assert resp.status_code == 200
     assert resp.content == raw_pdf_content
     assert resp.headers["content-type"] == "application/pdf"
 
 
 def test_document_raw_route_anonymous_blocked(raw_test_context):
-    client, _, doc_id, _, _, _, _, _ = raw_test_context
-    resp = client.get(f"/document/raw?id={doc_id}")
+    client, settings, doc_id, _, _, _, _, _ = raw_test_context
+    resp = client.get(_raw_path(settings, doc_id))
     assert resp.status_code == 404
+    assert resp.headers["content-security-policy"] == "sandbox; default-src 'none'"
+    assert resp.headers["x-robots-tag"] == "noindex, nofollow"
 
 
 def test_document_raw_route_readonly_blocked(raw_test_context):
-    client, _, doc_id, _, _, _, _, headers = raw_test_context
-    resp = client.get(f"/document/raw?id={doc_id}", headers=headers["readonly"])
-    # A credential of the account whose scope is too small gets 403 (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Section 6.6).
-    assert (resp.status_code, resp.json()) == (403, {"error": "scope_insufficient", "scope": "readonly", "required": "write"})
-
-
-def test_document_raw_route_path_traversal_blocked(raw_test_context):
-    client, _, _, _, doc_id_evil, _, _, headers = raw_test_context
-    resp = client.get(f"/document/raw?id={doc_id_evil}", headers=headers["owner"])
+    client, settings, doc_id, _, _, _, _, _ = raw_test_context
+    resp = client.get(_raw_path(settings, doc_id), headers=_session(settings, "readonly"))
+    # The route answers 404 to each caller that may not read the file, so that a caller learns nothing about the document.
     assert resp.status_code == 404
 
 
-def test_document_raw_missing_id(raw_test_context):
-    client, _, _, _, _, _, _, headers = raw_test_context
-    resp = client.get("/document/raw", headers=headers["owner"])
-    assert resp.status_code == 400
+def test_document_raw_route_ignores_a_bearer_credential(raw_test_context):
+    client, settings, doc_id, _, _, _, _, headers = raw_test_context
+    assert client.get(_raw_path(settings, doc_id), headers=headers["owner"]).status_code == 404
+
+
+def test_document_raw_route_link_access_never_opens_the_file(raw_test_context):
+    client, settings, doc_id, _, _, _, _, headers = raw_test_context
+    assert client.post("/share", json={"doc_id": doc_id}, headers=headers["owner"]).status_code == 200
+    assert client.get(_raw_path(settings, doc_id)).status_code == 404
+
+
+def test_document_raw_route_path_traversal_blocked(raw_test_context):
+    client, settings, _, _, doc_id_evil, _, _, _ = raw_test_context
+    resp = client.get(_raw_path(settings, doc_id_evil), headers=_session(settings, "owner"))
+    assert resp.status_code == 404
+
+
+def test_document_raw_route_unknown_and_malformed_tokens_are_404(raw_test_context):
+    client, settings, _, _, _, _, _, _ = raw_test_context
+    owner = _session(settings, "owner")
+    assert client.get("/silvercord/short/raw", headers=owner).status_code == 404
+    assert client.get("/silvercord/" + "a" * 16 + "/raw", headers=owner).status_code == 404
+
+
+def test_document_raw_route_alias_redirects_and_gone_is_410(raw_test_context):
+    client, settings, doc_id, doc_id_meta, _, _, _, _ = raw_test_context
+    conn = dbm.connect_existing(settings.db_file)
+    try:
+        keeper = permalinks.token_of(conn, "document", doc_id)
+        conn.execute("INSERT INTO permalinks(token, kind, kb_id, target, link_access, alias_of, created_at) VALUES ('abababababababab', 'document', 0, ?, 0, ?, 1)", (doc_id, keeper))
+        gone_token = permalinks.token_of(conn, "document", doc_id_meta)
+        permalinks.mark_gone(conn, "document", doc_id_meta)
+        conn.commit()
+    finally:
+        conn.close()
+    owner = _session(settings, "owner")
+    redirected = client.get("/silvercord/abababababababab/raw", headers=owner, follow_redirects=False)
+    assert (redirected.status_code, redirected.headers["location"]) == (308, f"/silvercord/{keeper}/raw")
+    assert client.get(f"/silvercord/{gone_token}/raw", headers=owner).status_code == 410
 
 
 def test_document_raw_route_head_request(raw_test_context):
-    client, _, doc_id, _, _, _, _, headers = raw_test_context
-    resp = client.head(f"/document/raw?id={doc_id}", headers=headers["write"])
+    client, settings, doc_id, _, _, _, _, _ = raw_test_context
+    resp = client.head(_raw_path(settings, doc_id), headers=_session(settings, "write"))
     assert resp.status_code == 200
     assert resp.headers["content-type"] == "application/pdf"
     assert "secret_research.pdf" in resp.headers["content-disposition"]
+
+
+def test_legacy_document_raw_route_is_retired(raw_test_context):
+    client, _, doc_id, _, _, _, _, headers = raw_test_context
+    assert client.get(f"/document/raw?id={doc_id}", headers=headers["owner"]).status_code == 404
 
 
 def test_robots_txt_contains_disallow_raw(raw_test_context):
     client, _, _, _, _, _, _, _ = raw_test_context
     resp = client.get("/robots.txt")
     assert resp.status_code == 200
-    assert "Disallow: /document/raw" in resp.text
+    assert "Disallow: /silvercord/*/raw" in resp.text
+    assert "Disallow: /silvercord/*/export/" in resp.text
+    assert "Disallow: /document/raw" not in resp.text
 
 
 def test_document_raw_from_presentation_pdf_meta(raw_test_context):
-    client, _, _, doc_id_meta, _, _, art_pdf_content, headers = raw_test_context
-    resp = client.get(f"/document/raw?id={doc_id_meta}", headers=headers["write"])
+    client, settings, _, doc_id_meta, _, _, art_pdf_content, _ = raw_test_context
+    resp = client.get(_raw_path(settings, doc_id_meta), headers=_session(settings, "write"))
     assert resp.status_code == 200
     assert resp.content == art_pdf_content
 
@@ -215,21 +272,13 @@ def test_e2e_role_gated_raw_document_access(raw_test_context):
     assert collab_page_resp.status_code == 200
     assert '"can_access_raw": false' in collab_page_resp.text or '"can_access_raw":false' in collab_page_resp.text
 
-    # Step 4: Access raw file endpoint with different roles
-    # Anonymous -> 404
-    anon_raw_resp = client.get(f"/document/raw?id={doc_id}")
-    assert anon_raw_resp.status_code == 404
-
-    # Readonly -> 403
-    readonly_raw_resp = client.get(f"/document/raw?id={doc_id}", headers=headers["readonly"])
-    assert readonly_raw_resp.status_code == 403
-
-    # Write scope -> 200 with raw binary content
-    collab_raw_resp = client.get(f"/document/raw?id={doc_id}", headers=headers["write"])
+    # Step 4: Access the raw file endpoint with different roles. The address of the document is the token; link access does not open the file.
+    raw_path = f"/silvercord/{share_token}/raw"
+    assert client.get(raw_path).status_code == 404
+    assert client.get(raw_path, headers=_session(settings, "readonly")).status_code == 404
+    collab_raw_resp = client.get(raw_path, headers=_session(settings, "write"))
     assert collab_raw_resp.status_code == 200
     assert collab_raw_resp.content == raw_pdf_content
-
-    # Owner -> 200 with raw binary content
-    owner_raw_resp = client.get(f"/document/raw?id={doc_id}", headers=headers["owner"])
+    owner_raw_resp = client.get(raw_path, headers=_session(settings, "owner"))
     assert owner_raw_resp.status_code == 200
     assert owner_raw_resp.content == raw_pdf_content

@@ -2,7 +2,7 @@
 
 A real app in network mode. Alice has a public profile and a personal knowledge base with two documents; one of them has a visible contribution in a shared knowledge base. Bob and an anonymous visitor read Alice's knowledge base:
 
-- With the value 0, they get no source (``url``, ``extra_sources``, and each key with "url" in ``meta``) from ``GET /documents``, ``GET /document``, ``GET /document/export``, and ``GET /node``, except for the contributed document: the contribution made its source public.
+- With the value 0, they get no source (``url``, ``extra_sources``, and each key with "url" in ``meta``) from ``GET /documents``, ``GET /document``, ``GET /silvercord/{token}/export/markdown``, and ``GET /node``, except for the contributed document: the contribution made its source public.
 - Alice always sees her sources.
 - The default value (1) shows each source to each reader; ``PATCH /api/me`` with ``personal_source_public: false`` hides them.
 """
@@ -27,7 +27,7 @@ from claire.store import kb_collab
 from claire.store.knowledge_base import KnowledgeBaseManager
 from claire.store.queries import documents_with_hidden_source, hide_document_source
 from claire.store.secrets import reset_secret_service
-from tests.auth_helpers import bearer_headers
+from tests.auth_helpers import bearer_headers, issue_session_token
 
 PUBLIC_URL = "http://127.0.0.1:8765"
 PRIVATE_URL = "https://private.example/secret-article"
@@ -97,10 +97,12 @@ def env(tmp_path: Path):
     bob = bearer_headers(db_file, account_id=3, scope="owner")
     app = server.create_app(settings, SimpleNamespace(provider=SimpleNamespace(name="mock")))
     with TestClient(app, base_url=PUBLIC_URL) as client:
-        yield SimpleNamespace(client=client, db_file=db_file, alice=alice, bob=bob, anonymous={})
+        alice_cookie = {"Cookie": f"claire_session={issue_session_token(db_file, account_id=2, scope='owner')}"}
+        bob_cookie = {"Cookie": f"claire_session={issue_session_token(db_file, account_id=3, scope='owner')}"}
+        yield SimpleNamespace(client=client, db_file=db_file, alice=alice, bob=bob, anonymous={}, alice_cookie=alice_cookie, bob_cookie=bob_cookie, anonymous_cookie={})
 
 
-def _sources(env: SimpleNamespace, headers: dict[str, str]) -> dict[str, object]:
+def _sources(env: SimpleNamespace, headers: dict[str, str], cookie: dict[str, str]) -> dict[str, object]:
     """The sources that one reader gets from each read route of Alice's personal knowledge base."""
     c = env.client
     listed = c.get("/@alice/documents", headers=headers)
@@ -110,7 +112,9 @@ def _sources(env: SimpleNamespace, headers: dict[str, str]) -> dict[str, object]
     contributed = c.get("/@alice/document", params={"id": "doc-contributed"}, headers=headers).json()
     node = c.get("/@alice/node", params={"id": "ent-a"}, headers=headers)
     assert node.status_code == 200, node.text
-    export = c.get("/@alice/document/export", params={"id": "doc-private"}, headers=headers)
+    # The export has its own address (``/silvercord/{token}/export/markdown``); the route reads the session cookie of the reader. The detail answers the address.
+    export_path = detail.json()["address"]["export_markdown_path"]
+    export = c.get(export_path, headers=cookie)
     assert export.status_code == 200, export.text
     return {
         "list": {d["id"]: d["url"] for d in listed.json()["documents"]},
@@ -144,24 +148,24 @@ def test_e2e_sources_of_a_personal_knowledge_base_follow_the_account_setting(env
     }
     # The default value: each reader sees each source.
     assert env.client.get("/api/me", headers=env.alice).json()["personal_source_public"] is True
-    assert _sources(env, env.bob) == shown
-    assert _sources(env, env.anonymous) == shown
+    assert _sources(env, env.bob, env.bob_cookie) == shown
+    assert _sources(env, env.anonymous, env.anonymous_cookie) == shown
 
     # A value that is not a boolean is refused and changes nothing.
     res = env.client.patch("/api/me", json={"personal_source_public": 0}, headers=env.alice)
     assert res.status_code == 400 and res.json()["error"] == "invalid_personal_source_public"
-    assert _sources(env, env.bob) == shown
+    assert _sources(env, env.bob, env.bob_cookie) == shown
     # Alice hides her sources: only Alice sees them. A contributed document shows its source to each reader.
     res = env.client.patch("/api/me", json={"personal_source_public": False}, headers=env.alice)
     assert res.status_code == 200, res.text
     assert res.json()["personal_source_public"] is False
-    assert _sources(env, env.bob) == hidden
-    assert _sources(env, env.anonymous) == hidden
-    assert _sources(env, env.alice) == shown
+    assert _sources(env, env.bob, env.bob_cookie) == hidden
+    assert _sources(env, env.anonymous, env.anonymous_cookie) == hidden
+    assert _sources(env, env.alice, env.alice_cookie) == shown
 
     # Back to public.
     assert env.client.patch("/api/me", json={"personal_source_public": True}, headers=env.alice).status_code == 200
-    assert _sources(env, env.bob) == shown
+    assert _sources(env, env.bob, env.bob_cookie) == shown
 
     # The shared knowledge base always shows the source of the copy.
     shared = env.client.get("/kb/" + _shared_number(env) + "/document", params={"id": "doc-shared-copy"}, headers=env.bob)

@@ -229,8 +229,6 @@ _ACCOUNT_HTML_PATHS: frozenset[str] = frozenset(
         "/followers",
         "/following",
         "/read",
-        "/read/{doc_id}",
-        "/graph/{entity_id}",
         "/posts/{post_id}/thread",
         "/posts/{post_id}/thread/{key}",
         "/api/locale",

@@ -24,6 +24,7 @@ from claire.extract import provider as provider_module
 from claire.ingest.normalize import content_hash
 from claire.store import accounts as accounts_store
 from claire.store import db as dbm
+from claire.store import permalinks
 from claire.store import kb_collab
 from claire.store.knowledge_base import KnowledgeBaseManager
 from tests.auth_helpers import bearer_headers
@@ -231,7 +232,13 @@ def test_e2e_direct_contribution_builds_the_graph_without_an_llm_call(world, no_
 
     # A duplicate (the same canonical URL or the same content) gets 409 with the URL of the document that K has.
     again = _contribute(world, world.ben, document)
-    assert (again.status_code, again.json()) == (409, {"error": "contribution_duplicate", "url": f"{PUBLIC_URL}{world.base}/read/{copy_id}"})
+    conn = dbm.connect_existing(world.settings.db_file, readonly=True)
+    try:
+        copy_token = permalinks.token_of(conn, "document", copy_id)
+    finally:
+        conn.close()
+    assert copy_token is not None
+    assert (again.status_code, again.json()) == (409, {"error": "contribution_duplicate", "url": permalinks.permalink_url(PUBLIC_URL, copy_token)})
     other = _personal_document(world.settings, world.manager, 2, "Another text about the same page. " * 3, url="https://example.org/cities")
     assert _contribute(world, world.ann, other).json()["error"] == "contribution_duplicate"
 

@@ -22,7 +22,8 @@ from claire.core.config import Settings
 from claire_bible.web.pages import shared_html
 from claire.ontology.base import Document
 from claire.store import db as dbm
-from tests.auth_helpers import bearer_headers
+from claire.store import permalinks
+from tests.auth_helpers import bearer_headers, issue_session_token
 
 ROOT = Path(__file__).resolve().parents[1]
 STATIC_JS = ROOT / "src" / "bible" / "static" / "js"
@@ -104,7 +105,7 @@ def test_share_page_route_does_not_emit_raw_detail_html(ctx) -> None:
         assert "<img src=x onerror=alert(2)>" not in page.text
 
 
-# ---------------------------------------------------------------- 3. /document/raw
+# ---------------------------------------------------------------- 3. /silvercord/{token}/raw
 
 
 def _add_raw(settings: Settings, data_dir: Path, doc_id: str, name: str, content: bytes) -> None:
@@ -120,6 +121,20 @@ def _add_raw(settings: Settings, data_dir: Path, doc_id: str, name: str, content
     )
     conn.commit()
     conn.close()
+
+
+def _raw_url(settings: Settings, doc_id: str) -> str:
+    conn = dbm.connect_existing(settings.db_file, readonly=True)
+    try:
+        token = permalinks.token_of(conn, "document", doc_id)
+    finally:
+        conn.close()
+    assert token is not None
+    return f"/silvercord/{token}/raw"
+
+
+def _write_session(settings: Settings) -> dict[str, str]:
+    return {"Cookie": f"claire_session={issue_session_token(settings, scope='write')}"}
 
 
 def _assert_sandbox_headers(resp) -> None:
@@ -142,7 +157,7 @@ def test_document_raw_active_types_are_downloaded(ctx, name: str, content: bytes
     settings, data_dir = ctx
     _add_raw(settings, data_dir, "doc-active", name, content)
     with _client(settings) as client:
-        resp = client.get("/document/raw?id=doc-active", headers=bearer_headers(settings, scope="write"))
+        resp = client.get(_raw_url(settings, "doc-active"), headers=_write_session(settings))
         assert resp.status_code == 200
         assert resp.content == content
         assert resp.headers["content-type"] == "application/octet-stream"
@@ -163,7 +178,7 @@ def test_document_raw_safe_types_stay_inline(ctx, name: str, content: bytes, cty
     settings, data_dir = ctx
     _add_raw(settings, data_dir, "doc-safe", name, content)
     with _client(settings) as client:
-        resp = client.get("/document/raw?id=doc-safe", headers=bearer_headers(settings, scope="write"))
+        resp = client.get(_raw_url(settings, "doc-safe"), headers=_write_session(settings))
         assert resp.status_code == 200
         assert resp.headers["content-type"] == ctype
         assert resp.headers["content-disposition"].startswith("inline;")
@@ -184,7 +199,7 @@ def test_document_raw_filename_is_rfc5987_encoded(ctx) -> None:
     conn.commit()
     conn.close()
     with _client(settings) as client:
-        resp = client.get("/document/raw?id=doc-name", headers=bearer_headers(settings, scope="write"))
+        resp = client.get(_raw_url(settings, "doc-name"), headers=_write_session(settings))
         disp = resp.headers["content-disposition"]
         assert disp.startswith('inline; filename="')
         ascii_part = disp.split('filename="', 1)[1].split('"', 1)[0]
@@ -194,15 +209,18 @@ def test_document_raw_filename_is_rfc5987_encoded(ctx) -> None:
 
 
 def test_document_raw_error_responses_carry_sandbox_headers(ctx) -> None:
-    settings, _ = ctx
-    owner_headers = bearer_headers(settings, scope="owner")
+    settings, data_dir = ctx
+    _add_raw(settings, data_dir, "doc-err", "a.txt", b"x")
     with _client(settings) as client:
-        missing = client.get("/document/raw", headers=owner_headers)
-        assert missing.status_code == 400
-        _assert_sandbox_headers(missing)
-        nf = client.get("/document/raw?id=nope", headers=owner_headers)
-        assert nf.status_code == 404
-        _assert_sandbox_headers(nf)
+        malformed = client.get("/silvercord/short/raw", headers=_write_session(settings))
+        assert malformed.status_code == 404
+        _assert_sandbox_headers(malformed)
+        unknown = client.get("/silvercord/" + "b" * 16 + "/raw", headers=_write_session(settings))
+        assert unknown.status_code == 404
+        _assert_sandbox_headers(unknown)
+        anonymous = client.get(_raw_url(settings, "doc-err"))
+        assert anonymous.status_code == 404
+        _assert_sandbox_headers(anonymous)
 
 
 # ---------------------------------------------------------------- 4. JS escaping (static)

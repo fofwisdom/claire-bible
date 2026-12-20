@@ -386,3 +386,132 @@ def test_e2e_portable_actor_silvercord_and_profile_use_compatible_identifiers(tm
     assert profile.status_code == 200
     assert f'<link rel="alternate" type="application/activity+json" href="{expected_actor_iri}">' in profile.text
     assert profile.headers.get("link") == f'<{expected_actor_iri}>; rel="alternate"; type="application/activity+json"'
+
+
+def test_eager_permalink_creation_and_readonly_document_address(tmp_path: Path) -> None:
+    from claire.ontology.base import Document, Entity
+    from tests.auth_helpers import bearer_headers
+
+    s, env = _setup_network_env(tmp_path)
+    conn = dbm.connect_existing(env["db_file"])
+    try:
+        dbm.insert_document(conn, Document(id="eager-doc", title="Eager", raw_text="Body text."), kb_id=10)
+        dbm.upsert_entity(conn, Entity(id="eager-ent", type="Concept", name="Eager Entity"), kb_id=10)
+        doc_token = permalinks.token_of(conn, "document", "eager-doc")
+        ent_token = permalinks.token_of(conn, "entity", "eager-ent")
+        assert doc_token is not None and permalinks.plausible_token(doc_token)
+        assert ent_token is not None and permalinks.plausible_token(ent_token)
+        conn.execute("UPDATE knowledge_bases SET is_public = 1 WHERE id = 10")
+        conn.commit()
+    finally:
+        conn.close()
+
+    readonly_hdr = bearer_headers(env["db_file"], account_id=env["alice_id"], scope="readonly")
+    owner_hdr = bearer_headers(env["db_file"], account_id=env["alice_id"], scope="owner")
+    client = TestClient(create_app(s), base_url=s.public_url, follow_redirects=False)
+    # Insert after create_app startup migration so the row genuinely has no permalink yet.
+    conn = dbm.connect_existing(env["db_file"])
+    try:
+        conn.execute("INSERT INTO documents (id, kb_id, title, raw_text, fetched_at, hidden) VALUES ('missing-tok', 10, 'Legacy', 'Text', 1800000000, 0)")
+        conn.commit()
+    finally:
+        conn.close()
+    res_doc = client.get("/@alice/document", params={"id": "eager-doc"})
+    assert res_doc.status_code == 200
+    assert res_doc.json()["address"] == {
+        "token": doc_token,
+        "path": f"/silvercord/{doc_token}",
+        "raw_path": f"/silvercord/{doc_token}/raw",
+        "export_markdown_path": f"/silvercord/{doc_token}/export/markdown",
+        "link_access": False,
+        "kb_public": True,
+    }
+
+    # Anonymous and readonly calls return address: None without inserting a row into permalinks.
+    assert client.get("/@alice/document", params={"id": "missing-tok"}).json()["address"] is None
+    assert client.get("/@alice/document", params={"id": "missing-tok"}, headers=readonly_hdr).json()["address"] is None
+    conn = dbm.connect_existing(env["db_file"], readonly=True)
+    try:
+        assert permalinks.token_of(conn, "document", "missing-tok") is None
+    finally:
+        conn.close()
+
+    # Owner call ensures the missing row and returns the complete address payload.
+    owner_addr = client.get("/@alice/document", params={"id": "missing-tok"}, headers=owner_hdr).json()["address"]
+    assert owner_addr is not None and permalinks.plausible_token(owner_addr["token"])
+    assert owner_addr["raw_path"] == f"/silvercord/{owner_addr['token']}/raw"
+    assert owner_addr["export_markdown_path"] == f"/silvercord/{owner_addr['token']}/export/markdown"
+
+
+def test_note_item_unlisted_noindex_and_own_server_reply_resolution(tmp_path: Path) -> None:
+    from claire.ontology.base import Document
+    from claire.store import client_db, federation as federation_store
+
+    s, env = _setup_network_env(tmp_path)
+    origin = s.public_url.rstrip("/")
+    conn = dbm.connect_existing(env["db_file"])
+    try:
+        conn.execute("UPDATE knowledge_bases SET is_public = 1 WHERE id = 10")
+        dbm.insert_document(conn, Document(id="pub-doc", title="Public Doc", raw_text="Public body."), kb_id=10)
+        dbm.insert_document(conn, Document(id="hid-doc", title="Hidden Doc", raw_text="Hidden body."), kb_id=10)
+        conn.execute("UPDATE documents SET hidden = 1 WHERE id = 'hid-doc'")
+        salt = accounts_store.AccountStore(conn).id_salt()
+        pub_doc_obj, _t, _m = federation_store.publish_document(conn, account_id=env["alice_id"], kb_id=10, document_id="pub-doc", published_by_account_id=env["alice_id"], salt=salt, now=1800000200.0)
+        hid_doc_obj, _t2, _m2 = federation_store.publish_document(conn, account_id=env["alice_id"], kb_id=10, document_id="hid-doc", published_by_account_id=env["alice_id"], salt=salt, now=1800000201.0)
+        pub_doc_token = permalinks.token_of(conn, "document", "pub-doc")
+        hid_doc_token = permalinks.token_of(conn, "document", "hid-doc")
+        conn.commit()
+    finally:
+        conn.close()
+
+    client_conn = client_db.connect_client_db(client_db.client_db_path(env["db_file"]))
+    try:
+        client_db.init_client_db(client_conn)
+        rows = [
+            (910001, "public", None),
+            (910002, "unlisted", f"{origin}/ap/objects/910001"),
+            (910003, "followers", None),
+            (910004, "public", None),  # deleted
+            (910005, "public", f"{origin}/ap/objects/910003"),  # reply to private note
+            (910006, "public", f"{origin}/ap/objects/910004"),  # reply to deleted note
+            (910007, "public", f"{origin}/ap/objects/{pub_doc_obj.public_id}"),  # reply to public doc
+            (910008, "public", f"{origin}/ap/objects/{hid_doc_obj.public_id}"),  # reply to hidden doc
+        ]
+        for pid, vis, reply_iri in rows:
+            deleted = 1800000100.0 if pid == 910004 else None
+            client_conn.execute(
+                "INSERT INTO federation_notes (public_id, account_id, visibility, in_reply_to_iri, content_text, content_html, mentions_json, tags_json, published_at, updated_at, deleted_at) "
+                "VALUES (?, ?, ?, ?, 'Body', '<p>Body</p>', '[]', '[]', 1800000000, 1800000000, ?)",
+                (pid, env["alice_id"], vis, reply_iri, deleted),
+            )
+        client_conn.commit()
+    finally:
+        client_conn.close()
+
+    tokens = {pid: permalinks.ensure_note_token(env["db_file"], pid, env["alice_id"]) for pid in (910001, 910002, 910005, 910006, 910007, 910008)}
+    assert all(tokens.values())
+    client = TestClient(create_app(s), base_url=s.public_url, follow_redirects=False)
+
+    pub_page = client.get(f"/silvercord/{tokens[910001]}", headers={"Accept": "text/html"})
+    assert pub_page.status_code == 200
+    assert pub_page.headers.get("x-robots-tag") == "index, follow"
+    assert '<meta name="robots" content="index, follow"/>' in pub_page.text
+
+    unlisted_page = client.get(f"/silvercord/{tokens[910002]}", headers={"Accept": "text/html"})
+    assert unlisted_page.status_code == 200
+    assert unlisted_page.headers.get("x-robots-tag") == "noindex, nofollow"
+    assert '<meta name="robots" content="noindex, nofollow"/>' in unlisted_page.text
+    assert f'<a href="/silvercord/{tokens[910001]}" rel="nofollow">' in unlisted_page.text
+    assert "/ap/objects/910001" not in unlisted_page.text.split("ni-reply", 1)[1].split("</div>", 1)[0]
+
+    for pid in (910005, 910006, 910008):
+        p_resp = client.get(f"/silvercord/{tokens[pid]}", headers={"Accept": "text/html"})
+        assert p_resp.status_code == 200
+        reply_div = p_resp.text.split('class="ni-reply">', 1)[1].split("</div>", 1)[0]
+        assert "<a " not in reply_div
+        assert "/silvercord/" not in reply_div
+
+    doc_reply_page = client.get(f"/silvercord/{tokens[910007]}", headers={"Accept": "text/html"})
+    assert doc_reply_page.status_code == 200
+    assert f'<a href="/silvercord/{pub_doc_token}" rel="nofollow">' in doc_reply_page.text
+    assert hid_doc_token is not None

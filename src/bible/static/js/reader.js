@@ -993,7 +993,7 @@ function renderReader(dc){
   }
   let h='';
   if(typeof isThemeWorkspace === 'function' && isThemeWorkspace() && dc.kb_number && typeof themeSourceKbBannerHtml === 'function'){
-    h += themeSourceKbBannerHtml(dc.kb_number, dc.kb_label, 'read/' + encodeURIComponent(dc.id));
+    h += themeSourceKbBannerHtml(dc.kb_number, dc.kb_label, 'read', dc.address ? dc.address.path : '');
   }
   const body=document.getElementById('rbody');
   if(!body) return;

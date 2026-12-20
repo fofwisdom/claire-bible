@@ -417,7 +417,7 @@ def _build_contradictions(conn: Any, kbs: list[view.KbRow], *, limit: int = 50) 
                     raw_did = ev.get("document_id")
                     did = raw_did.strip() if isinstance(raw_did, str) and raw_did.strip() else None
                     token = doc_tokens.get(did) if did else None
-                    doc_url = permalinks.permalink_path(token) if token else (f"{kb_url}read/{quote(did, safe='')}" if did else None)
+                    doc_url = permalinks.permalink_path(token) if token else None
                     ev_items.append({
                         "quote": ev.get("quote"),
                         "document_id": did,

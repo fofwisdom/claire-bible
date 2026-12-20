@@ -1,6 +1,6 @@
 """End-to-end test of the Markdown export of a document (RD24, MD-3, docs/implementation/DOCUMENT_FORMAT.md §5).
 
-A real app answers GET /document/export: the AsciiDoc body of an ingested document leaves Claire as a Markdown file with a YAML front matter header. The test also covers the one-time deletion of Markdown bodies at the first start (RD25).
+A real app answers GET /silvercord/{token}/export/markdown: the AsciiDoc body of an ingested document leaves Claire as a Markdown file with a YAML front matter header. The test also covers the one-time deletion of Markdown bodies at the first start (RD25).
 """
 
 from __future__ import annotations
@@ -12,7 +12,8 @@ from starlette.testclient import TestClient
 
 from claire.core.config import Settings
 from claire.store import db as dbm
-from tests.auth_helpers import bearer_headers
+from claire.store import permalinks
+from tests.auth_helpers import bearer_headers, issue_session_token
 
 ADOC_BODY = """== 개요
 
@@ -54,12 +55,24 @@ def _make_app(tmp_path: Path):
 
 def test_e2e_document_export_gives_a_markdown_file(tmp_path: Path):
     app, owner, settings = _make_app(tmp_path)
+    session = {"Cookie": f"claire_session={issue_session_token(settings.db_file, scope='owner')}"}
+    conn = sqlite3.connect(str(settings.db_file))
+    try:
+        token = permalinks.ensure_document(conn, "doc-export", 0)
+        conn.commit()
+    finally:
+        conn.close()
+    base = f"/silvercord/{token}/export"
     with TestClient(app, base_url=settings.public_url) as client:
-        res = client.get("/document/export?id=doc-export&format=markdown", headers=owner)
+        res = client.get(f"{base}/markdown", headers=session)
         assert res.status_code == 200, res.text
         assert res.headers["content-type"].startswith("text/markdown")
         disposition = res.headers["content-disposition"]
-        assert disposition.startswith("attachment;") and 'filename="claire-doc-export.md"' in disposition and "filename*=UTF-8''" in disposition
+        assert disposition.startswith("attachment;") and f'filename="claire-{token}.md"' in disposition and "filename*=UTF-8''" in disposition
+        assert res.headers["x-robots-tag"] == "noindex, nofollow"
+        assert res.headers["referrer-policy"] == "strict-origin-when-cross-origin"
+        assert "cookie" in res.headers["vary"].lower()
+        assert res.headers["cache-control"] == "private, no-store"
         text = res.text
         # Front matter (MX3), then the title, then the body in Markdown.
         assert text.startswith('---\ntitle: "내보내기 문서"\nsource: "https://example.com/source"\ndate: 2027-01-15\nsummary: "문서 요약"\nclaire_document_id: "doc-export"\n---\n\n# 내보내기 문서\n\n## 개요\n')
@@ -69,12 +82,17 @@ def test_e2e_document_export_gives_a_markdown_file(tmp_path: Path):
         assert '```python\nprint("*x*")\n```' in text
         assert "|===" not in text and "----" not in text
 
-        # Only the Markdown format exists, and an unknown document is 404.
-        assert client.get("/document/export?id=doc-export&format=pdf", headers=owner).status_code == 400
-        assert client.get("/document/export?format=markdown", headers=owner).status_code == 400
-        assert client.get("/document/export?id=nope&format=markdown", headers=owner).status_code == 404
+        # ``md`` is 308 to the canonical ``markdown``; each other format is 400; an unknown or malformed token is 404.
+        short = client.get(f"{base}/md", headers=session, follow_redirects=False)
+        assert (short.status_code, short.headers["location"]) == (308, f"{base}/markdown")
+        unsupported = client.get(f"{base}/pdf", headers=session)
+        assert (unsupported.status_code, unsupported.json()) == (400, {"error": "unsupported_format", "formats": ["markdown"]})
+        assert client.get("/silvercord/" + "c" * 16 + "/export/markdown", headers=session).status_code == 404
+        assert client.get("/silvercord/short/export/markdown", headers=session).status_code == 404
+        # The legacy web route is retired.
+        assert client.get("/document/export?id=doc-export&format=markdown", headers=owner).status_code == 404
         # The access rule is the rule of GET /document: an anonymous client gets the same answer from both.
-        assert client.get("/document/export?id=doc-export&format=markdown").status_code == client.get("/document?id=doc-export").status_code
+        assert client.get(f"{base}/markdown").status_code == client.get("/document?id=doc-export").status_code
 
 
 def test_first_start_deletes_markdown_bodies_once(tmp_path: Path):

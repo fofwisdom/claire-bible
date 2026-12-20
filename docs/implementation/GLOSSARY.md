@@ -118,7 +118,8 @@
 - **Silvercord (`/silvercord/`)**: 고유 주소의 경로 이름. **ActivityPub 객체가 될 수 있는 종류 전용이다**: 문서(`Article`), 노트(`Note`). ActivityPub 객체가 아닌 종류는 이 경로를 쓰지 않고 자기 경로를 가진다. 새 종류를 더할 때 이 기준으로 경로를 정한다.
 - **엔티티 주소 (Entity Address)**: 엔티티 하나의 주소 `{origin}/entity/{주소 토큰}`. 열면 그 지식 베이스의 그래프에서 엔티티가 선택된다. 엔티티는 ActivityPub 객체가 아니므로 Silvercord가 아니다.
 - **주소 토큰 (Address Token)**: 주소의 마지막 경로 조각. 무작위 16자이며, 항목마다 하나이고 바뀌지 않는다. 주소 대장(`permalinks` 테이블)이 준다.
-- **링크 공개 (Link Access)**: 주소를 가진 사람은 누구나 읽게 하는 항목의 설정. 주소는 그대로이고 접근만 바뀐다. 노트는 항상 공개다.
+- **2계층 식별자 분리 (`PR-D6`)**: `doc_id`·`ent_id`는 내부 저장소·REST API·MCP에서 쓰는 비밀이 아닌 식별자이며, 16자 주소 토큰(79비트)은 문서·노트·엔티티의 유일한 이용자용 주소 식별자다. 이용자 화면 주소와 표현 하위 경로(`/silvercord/{token}/raw`, `/silvercord/{token}/export/{format}`)에는 주소 토큰만 쓴다.
+- **링크 공개 (Link Access)**: 주소를 가진 사람은 누구나 읽게 하는 항목의 설정. 주소는 그대로이고 접근만 바뀐다. 노트의 `public`·`unlisted` 가시성은 별도 규칙이며(`unlisted`는 `noindex, nofollow`), 비공개(`followers`, `direct`, `kb`) 노트는 Silvercord 주소를 가지지 않는다(`FNU7`).
 - **게시물 (Post)**: 타임라인에 나오는 노트 또는 문서. **노트 (Note)**: 계정이 서버에서 쓰는 짧은 공개 게시물. 타임라인에서 문서의 종류 이름은 "문서"다. "아티클"은 프로토콜 타입 `Article`을 가리킬 때만 쓴다. **적재 본문**은 문서의 한 부분(Claire가 만든 본문)이며 문서의 다른 이름이 아니다.
 
 ### 1.12. 선호 언어 (Preferred Languages) 와 서버 기본 언어 (Server Default Language)

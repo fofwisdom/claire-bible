@@ -1,5 +1,5 @@
-// End-to-end Playwright test for User Home fixed paths (/read, /read/{docId}, /graph, /graph/{entityId}),
-// Browser Back/Forward (popstate) history navigation, direct reload recovery, and /graph HTML-vs-JSON negotiation.
+// End-to-end Playwright test for the Workspace single URL (`U7`, `PR-D1`): section paths (/read, /graph), the permalink in the address bar
+// (/silvercord/{token} for a document, /entity/{token} for an entity), Browser Back/Forward (popstate), F5 recovery, and /graph HTML-vs-JSON negotiation.
 const { test, expect } = require('@playwright/test');
 const { authenticateWithCookie, expectNoRawKeys, watchErrors } = require('./support/console_pages');
 const { buildAdocDetail, startIsolatedServer } = require('./support/isolated_harness');
@@ -29,7 +29,7 @@ test.describe('User Home fixed navigation paths and browser history', () => {
     if (srv) await srv.stop();
   });
 
-  test('supports /read, /read/{docId}, /graph, /graph/{entityId}, Back/Forward popstate, reload, and /graph JSON vs HTML', async ({ page, request }) => {
+  test('writes /silvercord/{token} and /entity/{token} into the address bar, restores them with Back/Forward popstate and F5, and keeps /graph JSON vs HTML', async ({ page, request }) => {
     test.setTimeout(120_000);
     const errors = watchErrors(page);
     const owner = srv.manifest.accounts.admin;
@@ -74,6 +74,25 @@ test.describe('User Home fixed navigation paths and browser history', () => {
     expect(entX).toBeTruthy();
     expect(entY).toBeTruthy();
 
+    // The permalink of each item (`PR-D1`, `U7`): GET /document and GET /node give `address.path`.
+    const authHeaders = { Cookie: `claire_session=${owner.cookie_token}`, Accept: 'application/json' };
+    const docJsonA = await (await request.get(`${srv.origin}${userPrefix}/document?id=${encodeURIComponent(docA.documentId)}`, { headers: authHeaders })).json();
+    const docJsonB = await (await request.get(`${srv.origin}${userPrefix}/document?id=${encodeURIComponent(docB.documentId)}`, { headers: authHeaders })).json();
+    const nodeJsonX = await (await request.get(`${srv.origin}${userPrefix}/node?id=${encodeURIComponent(entX.id)}`, { headers: authHeaders })).json();
+    const nodeJsonY = await (await request.get(`${srv.origin}${userPrefix}/node?id=${encodeURIComponent(entY.id)}`, { headers: authHeaders })).json();
+    const pathA = docJsonA.address.path;
+    const pathB = docJsonB.address.path;
+    const pathX = nodeJsonX.address.path;
+    const pathY = nodeJsonY.address.path;
+    expect(pathA).toMatch(/^\/silvercord\/[^/]+$/);
+    expect(pathB).toMatch(/^\/silvercord\/[^/]+$/);
+    expect(pathX).toMatch(/^\/entity\/[^/]+$/);
+    expect(pathY).toMatch(/^\/entity\/[^/]+$/);
+    expect(docJsonA.address.raw_path).toBe(`${pathA}/raw`);
+    expect(docJsonA.address.export_markdown_path).toBe(`${pathA}/export/markdown`);
+    const exact = (p) => new RegExp(`${p.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}$`);
+    const noRetiredItemRoute = () => expect(new URL(page.url()).pathname).not.toMatch(/\/(read|graph)\/[^/]+$/);
+
     await page.setViewportSize({ width: 1360, height: 860 });
     await authenticateWithCookie(page, owner.cookie_token, `${srv.origin}${userPrefix}/read`, { origin: srv.origin });
     await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
@@ -85,20 +104,24 @@ test.describe('User Home fixed navigation paths and browser history', () => {
     await expect(rowA).toBeVisible({ timeout: 15_000 });
     await expect(rowB).toBeVisible({ timeout: 15_000 });
 
+    // Opening a document writes `/silvercord/{token}` into the address bar and `docId`, `permalink`, `centerView` into `history.state`.
     await rowA.click();
-    await expect(page).toHaveURL(new RegExp(`${userPrefix}/read/${encodeURIComponent(docA.documentId)}$`));
+    await expect(page).toHaveURL(exact(pathA));
     await expect(page.locator('#rtitle')).toContainText('Alpha Charter');
+    expect(await page.evaluate(() => ({ docId: history.state?.docId, permalink: history.state?.permalink, centerView: history.state?.centerView })))
+      .toEqual({ docId: docA.documentId, permalink: pathA, centerView: 'reader' });
+    noRetiredItemRoute();
 
     await rowB.click();
-    await expect(page).toHaveURL(new RegExp(`${userPrefix}/read/${encodeURIComponent(docB.documentId)}$`));
+    await expect(page).toHaveURL(exact(pathB));
     await expect(page.locator('#rtitle')).toContainText('Beta Almanac');
 
     await page.goBack();
-    await expect(page).toHaveURL(new RegExp(`${userPrefix}/read/${encodeURIComponent(docA.documentId)}$`));
+    await expect(page).toHaveURL(exact(pathA));
     await expect(page.locator('#rtitle')).toContainText('Alpha Charter');
 
     await page.goForward();
-    await expect(page).toHaveURL(new RegExp(`${userPrefix}/read/${encodeURIComponent(docB.documentId)}$`));
+    await expect(page).toHaveURL(exact(pathB));
     await expect(page.locator('#rtitle')).toContainText('Beta Almanac');
 
     await page.locator('#centertab-graph').click();
@@ -111,37 +134,51 @@ test.describe('User Home fixed navigation paths and browser history', () => {
     await expect(entRowX).toBeVisible({ timeout: 15_000 });
     await expect(entRowY).toBeVisible({ timeout: 15_000 });
 
+    // Selecting an entity writes `/entity/{token}`; clearing the selection returns to `/{ns}/graph`.
     await entRowX.click();
-    await expect(page).toHaveURL(new RegExp(`${userPrefix}/graph/${encodeURIComponent(entX.id)}$`));
+    await expect(page).toHaveURL(exact(pathX));
     await expect(page.locator('#entws-body h1.entws-hero-title')).toContainText('Alpha Harbor');
+    noRetiredItemRoute();
 
     await entRowY.click();
-    await expect(page).toHaveURL(new RegExp(`${userPrefix}/graph/${encodeURIComponent(entY.id)}$`));
+    await expect(page).toHaveURL(exact(pathY));
     await expect(page.locator('#entws-body h1.entws-hero-title')).toContainText('Beta Lighthouse');
 
     await page.goBack();
-    await expect(page).toHaveURL(new RegExp(`${userPrefix}/graph/${encodeURIComponent(entX.id)}$`));
+    await expect(page).toHaveURL(exact(pathX));
     await expect(page.locator('#entws-body h1.entws-hero-title')).toContainText('Alpha Harbor');
 
     await page.goBack();
     await expect(page).toHaveURL(new RegExp(`${userPrefix}/graph$`));
 
     await page.goBack();
-    await expect(page).toHaveURL(new RegExp(`${userPrefix}/read/${encodeURIComponent(docB.documentId)}$`));
+    await expect(page).toHaveURL(exact(pathB));
     await expect(page.locator('#centertab-reader')).toHaveAttribute('aria-current', 'page');
     await expect(page.locator('#rtitle')).toContainText('Beta Almanac');
 
-    // Direct reload on /read/{docA} restores Doc A in reader.
-    await page.goto(`${srv.origin}${userPrefix}/read/${encodeURIComponent(docA.documentId)}`, { waitUntil: 'domcontentloaded' });
+    // F5 on `/silvercord/{token}` loads the unified Silvercord view with the Workspace action; the action boots the Workspace and the address bar returns to `/silvercord/{token}`.
+    await page.goto(`${srv.origin}${pathA}`, { waitUntil: 'domcontentloaded' });
     await page.reload({ waitUntil: 'domcontentloaded' });
+    await expect(page.locator('#sc-bar')).toBeVisible();
+    await expect(page.locator('#sc-ws-link')).toHaveAttribute('href', `${pathA}/workspace`);
+    await page.locator('#sc-ws-link').click();
+    await expect(page.locator('meta[name="claire-open-item"]')).toHaveAttribute('content', `document:${docA.documentId}`);
     await expect(page.locator('#centertab-reader')).toHaveAttribute('aria-current', 'page');
     await expect(page.locator('#rtitle')).toContainText('Alpha Charter');
+    await expect(page).toHaveURL(exact(pathA));
 
-    // Direct reload on /graph/{entX} restores Entity X in graph.
-    await page.goto(`${srv.origin}${userPrefix}/graph/${encodeURIComponent(entX.id)}`, { waitUntil: 'domcontentloaded' });
+    // F5 on `/entity/{token}` loads the Workspace graph focused on that entity.
+    await page.goto(`${srv.origin}${pathX}`, { waitUntil: 'domcontentloaded' });
     await page.reload({ waitUntil: 'domcontentloaded' });
     await expect(page.locator('#centertab-graph')).toHaveAttribute('aria-current', 'page');
     await expect(page.locator('#entws-body h1.entws-hero-title')).toContainText('Alpha Harbor');
+    await expect(page).toHaveURL(exact(pathX));
+
+    // The retired item routes answer 404; the section routes stay.
+    for (const retired of [`${userPrefix}/read/${encodeURIComponent(docA.documentId)}`, `${userPrefix}/graph/${encodeURIComponent(entX.id)}`]) {
+      const gone = await request.get(`${srv.origin}${retired}`, { headers: { Cookie: `claire_session=${owner.cookie_token}`, Accept: 'text/html' }, maxRedirects: 0 });
+      expect(gone.status()).toBe(404);
+    }
 
     // JSON fetch with Accept: application/json vs browser navigation HTML on /graph.
     const apiGraph = await page.evaluate(async (url) => {
