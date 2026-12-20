@@ -102,12 +102,13 @@ test('Document mode keeps 360px #detailpane while Entity mode separates #entity-
   expect(dockWidthDefault).toBeGreaterThanOrEqual(440);
   expect(dockWidthDefault).toBeLessThanOrEqual(680);
 
-  // Width toggle switches to wide preset (still <= 680px).
+  // Width toggle maximizes the dock (Maximize Pane) and a second click restores the normal width.
   await page.locator('#dock-width-toggle').click();
   await expect(page.locator('#dock-width-toggle')).toHaveAttribute('aria-pressed', 'true');
-  const dockWidthWide = await page.locator('#entity-dock').evaluate(el => Math.round(el.getBoundingClientRect().width));
-  expect(dockWidthWide).toBeGreaterThanOrEqual(dockWidthDefault);
-  expect(dockWidthWide).toBeLessThanOrEqual(680);
+  await expect.poll(async () => page.locator('#entity-dock').evaluate(el => Math.round(el.getBoundingClientRect().width))).toBeGreaterThanOrEqual(1380);
+  await page.locator('#dock-width-toggle').click();
+  await expect(page.locator('#dock-width-toggle')).toHaveAttribute('aria-pressed', 'false');
+  await expect.poll(async () => page.locator('#entity-dock').evaluate(el => Math.round(el.getBoundingClientRect().width))).toBeLessThanOrEqual(680);
 
   // Close button hides #entity-dock.
   await page.locator('#entity-dock-close').click();
@@ -392,6 +393,174 @@ test('API-key-disabled state disables AI actions with aria-disabled and data-api
     await expect(reportBtn.first()).toBeDisabled();
     await expect(reportBtn.first()).toHaveAttribute('aria-disabled', 'true');
   }
+
+  expect(pageErrors).toEqual([]);
+});
+
+async function mockMultiUnitGraph(page, fixture) {
+  await page.route(/\/api\/v1\/kbs\/[^/]+\/graph\/intelligence(?:\?.*)?$/, async route => {
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'unavailable' }) });
+  });
+  await page.route(/\/api\/v1\/kbs\/[^/]+\/graph(?:\?.*)?$/, async route => {
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ nodes: fixture.nodes, edges: fixture.edges, stats: { max_degree: 11 } }) });
+  });
+}
+
+test('Home hides #docs, #detailpane, and #entity-dock, spans full width, shows Ontology Health strip and Knowledge Map tabs, and 전체 문서 보기 opens 문서', async ({ page }) => {
+  const pageErrors = [];
+  page.on('pageerror', err => pageErrors.push(err.message));
+  const fixture = buildMultiUnitFixture();
+  await mockMultiUnitGraph(page, fixture);
+  await page.route(/\/api\/v1\/kbs\/[^/]+\/contradictions(?:\?.*)?$/, async route => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ kb_number: '1', category: null, conflicts_count: 2, schema_mismatches_count: 1, schema_mismatch_rows_count: 3, total: 3, limit: 200, offset: 0, groups: [] }),
+    });
+  });
+
+  await openOwnerHome(page, '/');
+  await expect(page.locator('body')).toHaveAttribute('data-center-view', 'home');
+
+  // The three side panes are gone on 홈, and #homewrap uses the full desktop width.
+  await expect(page.locator('#docs')).not.toBeVisible();
+  await expect(page.locator('#detailpane')).not.toBeVisible();
+  await expect(page.locator('#entity-dock')).not.toBeVisible();
+  await expect(page.locator('#homewrap')).toBeVisible();
+  const homeWidth = await page.locator('#homewrap').evaluate(el => Math.round(el.getBoundingClientRect().width));
+  expect(homeWidth).toBeGreaterThanOrEqual(1200);
+
+  // Ontology Health strip: three clickable cells that hydrate from graph intelligence and contradictions.
+  const strip = page.locator('#home-health-strip');
+  await expect(strip).toBeVisible();
+  await expect(strip.locator('[data-home-health]')).toHaveCount(3);
+  await expect(page.locator('#home-health-clusters-val')).toHaveText('3');
+  await expect(page.locator('#home-health-conflicts-val')).toHaveText('2');
+  await expect(page.locator('#home-health-mismatches-val')).toContainText('1');
+
+  // Knowledge Map tabs keep the three list columns reachable.
+  const tabs = page.locator('#home-map-tabs [data-home-map-tab]');
+  await expect(tabs).toHaveCount(3);
+  await expect(page.locator('#home-map-col-hubs')).toBeVisible();
+  await tabs.nth(0).click();
+  await expect(tabs.nth(0)).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('#home-map-lists')).toHaveAttribute('data-map-view', 'hubs');
+  await expect(page.locator('#home-map-col-hubs')).toBeVisible();
+  await expect(page.locator('#home-map-col-bridges')).not.toBeVisible();
+  await tabs.nth(1).click();
+  await expect(page.locator('#home-map-lists')).toHaveAttribute('data-map-view', 'bridges');
+  await expect(page.locator('#home-map-col-bridges')).toBeVisible();
+  await expect(page.locator('#home-map-col-hubs')).not.toBeVisible();
+
+  // 전체 문서 보기 navigates to 문서, where #docs becomes visible.
+  await page.locator('#home-recent-all-btn').click();
+  await expect(page.locator('body')).toHaveAttribute('data-center-view', 'reader');
+  await expect(page.locator('#docs')).toBeVisible();
+
+  expect(pageErrors).toEqual([]);
+});
+
+test('Ontology Health strip conflict cell jumps to 엔티티 audit conflicts', async ({ page }) => {
+  const pageErrors = [];
+  page.on('pageerror', err => pageErrors.push(err.message));
+  const fixture = buildMultiUnitFixture();
+  await mockMultiUnitGraph(page, fixture);
+  await page.route(/\/api\/v1\/kbs\/[^/]+\/contradictions(?:\?.*)?$/, async route => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ kb_number: '1', category: null, conflicts_count: 1, schema_mismatches_count: 0, schema_mismatch_rows_count: 0, total: 1, limit: 200, offset: 0, groups: [] }),
+    });
+  });
+
+  await openOwnerHome(page, '/');
+  await expect(page.locator('#home-health-conflicts-val')).toHaveText('1');
+  await page.locator('#home-health-conflicts-btn').click();
+  await expect(page.locator('body')).toHaveAttribute('data-center-view', 'graph');
+  await expect(page.locator('#entws-tab-audit')).toHaveAttribute('aria-selected', 'true');
+  expect(pageErrors).toEqual([]);
+});
+
+test('Entity dock maximizes to the full #wrap width, restores by button or Escape, and resets on close', async ({ page }) => {
+  const pageErrors = [];
+  page.on('pageerror', err => pageErrors.push(err.message));
+  const fixture = buildMultiUnitFixture();
+  await mockMultiUnitGraph(page, fixture);
+
+  await openOwnerHome(page, '/graph?dock=open');
+  await expect(page.locator('body')).toHaveAttribute('data-center-view', 'graph');
+  await expect(page.locator('#entity-dock')).toHaveAttribute('aria-hidden', 'false');
+  await expect.poll(() => page.evaluate(() => window.claireDebug?.stabilized)).toBe(true);
+
+  const dockWidth = () => page.locator('#entity-dock').evaluate(el => Math.round(el.getBoundingClientRect().width));
+  const wideBtn = page.locator('#dock-width-toggle');
+
+  // Normal 3-column layout: 440-680px dock with #docs and #entity-workspace visible.
+  const normalWidth = await dockWidth();
+  expect(normalWidth).toBeGreaterThanOrEqual(440);
+  expect(normalWidth).toBeLessThanOrEqual(680);
+  await expect(page.locator('#docs')).toBeVisible();
+  await expect(page.locator('#entity-workspace')).toBeVisible();
+  await expect(wideBtn).toHaveAttribute('aria-pressed', 'false');
+
+  // The maximize button is icon-only: an SVG icon and no visible text, with a clear accessible name that changes on toggle.
+  const isIconOnly = () => wideBtn.evaluate(el => ({ text: (el.textContent || '').trim(), hasSvg: Boolean(el.querySelector('svg')), label: el.getAttribute('aria-label') || '', title: el.getAttribute('title') || '' }));
+  const normalBtn = await isIconOnly();
+  expect(normalBtn.text).toBe('');
+  expect(normalBtn.hasSvg).toBe(true);
+  expect(normalBtn.label).not.toBe('');
+  expect(normalBtn.title).not.toBe('');
+  await expect(wideBtn.locator('svg')).toBeVisible();
+
+  // Maximize: dock fills #wrap, #docs and #entity-workspace are hidden.
+  await wideBtn.click();
+  await expect(wideBtn).toHaveAttribute('aria-pressed', 'true');
+  const maxBtn = await isIconOnly();
+  expect(maxBtn.text).toBe('');
+  expect(maxBtn.hasSvg).toBe(true);
+  expect(maxBtn.label).not.toBe(normalBtn.label);
+  expect(maxBtn.title).not.toBe(normalBtn.title);
+  await expect(wideBtn.locator('svg')).toBeVisible();
+  await expect.poll(dockWidth).toBeGreaterThanOrEqual(1380);
+  await expect(page.locator('#docs')).not.toBeVisible();
+  await expect(page.locator('#entity-workspace')).not.toBeVisible();
+  await expect(page.locator('#entity-dock')).toBeVisible();
+  // The maximized dock covers the whole #wrap area: same top edge and same height, no empty row above it.
+  await expect.poll(async () => page.evaluate(() => {
+    const wrap = document.getElementById('wrap').getBoundingClientRect();
+    const dock = document.getElementById('entity-dock').getBoundingClientRect();
+    return { topGap: Math.round(dock.top - wrap.top), heightGap: Math.round(wrap.height - dock.height) };
+  })).toEqual({ topGap: 0, heightGap: 0 });
+
+  // Second click restores the normal layout.
+  await wideBtn.click();
+  await expect(wideBtn).toHaveAttribute('aria-pressed', 'false');
+  await expect.poll(dockWidth).toBeLessThanOrEqual(680);
+  expect(await dockWidth()).toBeGreaterThanOrEqual(440);
+  await expect(page.locator('#docs')).toBeVisible();
+  await expect(page.locator('#entity-workspace')).toBeVisible();
+
+  // Escape restores the normal layout too.
+  await wideBtn.click();
+  await expect.poll(dockWidth).toBeGreaterThanOrEqual(1380);
+  await page.keyboard.press('Escape');
+  await expect(wideBtn).toHaveAttribute('aria-pressed', 'false');
+  await expect.poll(dockWidth).toBeLessThanOrEqual(680);
+  await expect(page.locator('#docs')).toBeVisible();
+  await expect(page.locator('#entity-workspace')).toBeVisible();
+
+  // Closing a maximized dock resets maximize: no empty screen, and reopening gives the normal width.
+  await wideBtn.click();
+  await expect.poll(dockWidth).toBeGreaterThanOrEqual(1380);
+  await page.locator('#entity-dock-close').click();
+  await expect(page.locator('#entity-dock')).toHaveAttribute('aria-hidden', 'true');
+  await expect(page.locator('#docs')).toBeVisible();
+  await expect(page.locator('#entity-workspace')).toBeVisible();
+  await page.locator('#toggle-entity-dock-btn').click();
+  await expect(page.locator('#entity-dock')).toHaveAttribute('aria-hidden', 'false');
+  await expect(wideBtn).toHaveAttribute('aria-pressed', 'false');
+  await expect.poll(dockWidth).toBeGreaterThanOrEqual(440);
+  expect(await dockWidth()).toBeLessThanOrEqual(680);
 
   expect(pageErrors).toEqual([]);
 });

@@ -127,7 +127,6 @@
       "kb.document": "/document",
       "kb.documentSeen": "/document/seen",
       "kb.documentPin": "/document/pin",
-      "kb.documentExport": "/document/export",
       "kb.graph": "/graph",
       "kb.documents": "/documents",
       "kb.stats": "/stats",
@@ -1093,8 +1092,8 @@
     const fontCls = font === "serif" ? " font-serif" : "";
 
     const readControlsHtml = docView ? docView.renderReadingControlsHtml({ t: tr }) : "";
-    const rawHref = kbPath(state.themeId, `/document/raw?id=${encodeURIComponent(doc.id || "")}`);
-    const docMetaHtml = docView ? docView.renderDocMetaHtml(fullDoc, { t: tr, rawHref, sttOnclick: "return false;" }) : "";
+    // The raw link comes from `fullDoc.address.raw_path` (`U8`); without an address, doc_view.js omits the link.
+    const docMetaHtml = docView ? docView.renderDocMetaHtml(fullDoc, { t: tr, sttOnclick: "return false;" }) : "";
 
     const syndNote = doc.syndicationMeta ? ` · ${tr("synd.kb.reader.cross_source", { theme: doc.syndicationMeta.source_kb_id, document: doc.syndicationMeta.source_document_id })}` : "";
     const abstractMeta = `${tr("synd.kb.reader.summary_meta", { time: doc.timeAgo, entities: doc.entityCount || 0, relations: doc.relationCount || 0 })}${syndNote}`;
@@ -2118,7 +2117,7 @@
           id: doc.id,
           title: doc.title || doc.id,
           author: doc.author || "Claire DB",
-          url: doc.url || `/p?id=${encodeURIComponent(doc.id)}`,
+          url: doc.url || doc.permalink || (doc.address && doc.address.path) || "",
           sourceType: doc.source_type || "web",
           timestamp: Number(doc.fetched_at || 0),
           timeAgo: formatTimestamp(doc.fetched_at),
@@ -2431,14 +2430,19 @@
         const doc = (curTheme().documents || []).find((x) => x.id === state.activeArticleMenuDocId);
         closeOpenPopovers();
         if (!doc) return;
-        if (cmd === "open-url") window.open(doc.url, "_blank", "noopener");
-        else if (cmd === "show-url") window.prompt(tr("synd.kb.url_prompt"), doc.url);
+        if (cmd === "open-url") { if (doc.url) window.open(doc.url, "_blank", "noopener"); }
+        else if (cmd === "show-url") { if (doc.url) window.prompt(tr("synd.kb.url_prompt"), doc.url); }
         else if (cmd === "toggle-unread") { markDocumentSeen(doc); renderAll(); }
         else if (cmd === "toggle-star") togglePinDocument(doc);
         else if (cmd === "dispatch") openDispatchModal(doc.id);
         else if (cmd === "publish") openPublishView(doc.id);
-        // MD-3: the Markdown export of a knowledge base document. The response is a file (Content-Disposition: attachment).
-        else if (cmd === "export-md") window.location.assign(apiUrlFor("kb.documentExport", null, { id: doc.id, format: "markdown" }, state.themeId));
+        // MD-3: the Markdown export of a knowledge base document. The response is a file (Content-Disposition: attachment). The path is `address.export_markdown_path` of `GET /document` (`U8`); no address, no export.
+        else if (cmd === "export-md") {
+          hydrateLiveDocument(doc).then(() => {
+            const addr = doc.rawDoc && doc.rawDoc.address;
+            if (addr && addr.export_markdown_path) window.location.assign(addr.export_markdown_path);
+          });
+        }
       });
     });
 

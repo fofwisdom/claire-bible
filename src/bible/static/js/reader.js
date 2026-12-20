@@ -136,11 +136,6 @@ if(typeof document !== 'undefined') applyReadFS();
 let curReaderDoc=null;   // 현재 읽기 팝업의 문서 id(공유 링크 생성 대상)
 let curReaderDocData=null; // 현재 읽기 팝업의 문서 객체
 let readerReturnFocus=null, readerReturnDocId=null;
-// /p/presentation has no namespace: the parameter kb (number) selects the knowledge base (design Section 5.2 rule 2).
-function readerKbQuery(){
-  const n = (typeof window.currentKbNumber === 'function') ? window.currentKbNumber() : '';
-  return n ? '&kb=' + encodeURIComponent(n) : '';
-}
 function setReaderBackgroundInert(on){
   if(mobileMQ.matches){
     const el=document.getElementById('bar'); if(el) el.inert=on;
@@ -658,7 +653,9 @@ function docMetaHtml(dc){
   } else if(totalChars > 0){
     charTip = rtr('reader.char_tip', { count: totalChars.toLocaleString() });
   }
-  const hasRawLink = showOrigin && canAccessRaw && Boolean(dc.has_raw_file);
+  // The raw file lives under the permalink (`U8`): without `dc.address` the link is omitted.
+  const rawHref = (dc.address && dc.address.raw_path) || '';
+  const hasRawLink = showOrigin && canAccessRaw && Boolean(dc.has_raw_file) && Boolean(rawHref);
   const hasRawText = Boolean(rawChars > 0 || dc.has_raw_file || (dc.raw_text && String(dc.raw_text).length > 0));
   if((showOrigin && !hasUrl && !hasRawLink) && !isTrunc && !isStt && !isCc && !isParserFallback && !hasPresentation && !isEncodingFlaw && !isScanned && !isVlm && !hasRawText && !totalChars) return '';
   if(!showOrigin && !isTrunc && !isStt && !isCc && !isParserFallback && !hasPresentation && !isEncodingFlaw && !isScanned && !isVlm && !hasRawText && !totalChars) return '';
@@ -666,7 +663,7 @@ function docMetaHtml(dc){
   if(showOrigin){
     const links=[];
     if(hasUrl) links.push('<a href="'+esc(dc.url)+'" target=_blank rel=noopener>' + rtr("ws.node.open_source") + '</a>');
-    if(canAccessRaw && dc.has_raw_file) links.push('<a href="/document/raw?id='+encodeURIComponent(dc.id)+'" target=_blank rel=noopener><span data-icon="doc"></span> ' + rtr("ws.node.open_raw") + '</a>');
+    if(hasRawLink) links.push('<a href="'+esc(rawHref)+'" target=_blank rel=noopener><span data-icon="doc"></span> ' + rtr("ws.node.open_raw") + '</a>');
     if(isStt) links.push('<a href="#" class="stt-link" onclick="openSttReader();return false;" title="' + rtr("reader.open_transcript_title") + '">' + rtr("ws.ctx.open_transcript") + '</a>');
     if(hasPresentation) links.push('<a href="'+esc(presentation.public_url)+'" target=_blank rel=noopener>' + esc(rtr('ws.node.open_presentation_pdf')) + '</a>');
     h+=links.length?links.join(' '):'<span></span>';
@@ -1650,23 +1647,17 @@ function updatePresentationView(docId){
     return;
   }
 
-  if(toolsEl){
-    toolsEl.style.display = 'flex';
-  }
-  if(empty) empty.style.display = 'none';
-  if(frame) frame.style.display = 'block';
-  const targetUrl = '/p/presentation?id=' + encodeURIComponent(targetId) + readerKbQuery() + '&embed=true';
-  if(frame.getAttribute('data-doc-id') !== targetId){
-    frame.setAttribute('data-doc-id', targetId);
-    frame.src = targetUrl;
-    frame.onload = function(){
-      // The deck is on another origin (usercontent host or sandbox, security review XSS-1): the workspace talks to it only with postMessage.
-      postPresentationMessage(frame, {type: 'cb-theme-change', theme: document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light'});
-      syncPresentationCoords();
-    };
-  } else {
-    syncPresentationCoords();
-  }
+  // Presentations are sealed: `/p/presentation` answers 410 or 404, so the workspace builds no deck URL. If presentations return, they mount at `/silvercord/{token}/presentation` (`U8`).
+  if(toolsEl) toolsEl.style.display = 'none';
+  const sealedCoordsEl = document.getElementById('presentation-coords');
+  if(sealedCoordsEl) sealedCoordsEl.textContent = '';
+  frame.removeAttribute('data-doc-id');
+  frame.src = 'about:blank';
+  if(empty) empty.style.display = 'flex';
+  frame.style.display = 'none';
+  if(emptyTitle) emptyTitle.textContent = rtr("ws.presentation.empty_title");
+  if(emptyMsg) emptyMsg.textContent = '';
+  if(genBtn) genBtn.style.display = 'none';
 }
 
 function postPresentationMessage(frame, message){
@@ -1692,89 +1683,19 @@ function presentationDownloadPdf(){
     alert(rtr("reader.pres.pdf_owner_only"));
     return;
   }
-  const targetId = (typeof curReaderDoc !== 'undefined' && curReaderDoc) ||
-                   (typeof activeDoc !== 'undefined' && activeDoc);
-  if(!targetId) return;
-
-  const btn = document.getElementById('presentation-download-btn');
-  if(btn) btn.disabled = true;
-
-  let printFrame = document.getElementById('presentation-print-frame');
-  if(!printFrame){
-    printFrame = document.createElement('iframe');
-    printFrame.id = 'presentation-print-frame';
-    printFrame.style.position = 'fixed';
-    printFrame.style.right = '0';
-    printFrame.style.bottom = '0';
-    printFrame.style.width = '0';
-    printFrame.style.height = '0';
-    printFrame.style.border = '0';
-    printFrame.style.opacity = '0.01';
-    printFrame.style.pointerEvents = 'none';
-    document.body.appendChild(printFrame);
-  }
-
-  const printUrl = '/p/presentation?id=' + encodeURIComponent(targetId) + readerKbQuery() + '&print-pdf&embed=true';
-  printFrame.src = printUrl;
-
-  // The deck is on another origin: the HUD of the deck prints itself when reveal.js is ready.
-  printFrame.onload = () => {
-    postPresentationMessage(printFrame, {type: 'cb-command', command: 'print'});
-    if(btn) btn.disabled = false;
-  };
+  // Presentations are sealed: no deck URL exists to print, and the tool bar is hidden.
 }
 
-async function presentationShare(){
+function presentationShare(){
   if(typeof isPresentationEnabledForActiveTheme === 'function' && !isPresentationEnabledForActiveTheme()){
     alert(rtr("reader.pres.off_db"));
     return;
   }
-  const targetId = (typeof curReaderDoc !== 'undefined' && curReaderDoc) ||
-                   (typeof activeDoc !== 'undefined' && activeDoc);
-  if(!targetId) return;
+  // Presentations are sealed: no `/p/presentation` share link exists. If presentations return, the share link is `/silvercord/{token}/presentation` (`U8`).
   const sb = document.getElementById('presentation-sharebox');
   if(!sb) return;
   sb.className = 'sharebox on';
-  sb.innerHTML = '<span class="pt">' + rtr("reader.share.making") + '</span>';
-  try{
-    const r = await fetch(readerApiEndpoint('kb.share'), {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({doc_id: targetId})
-    });
-    if(r.status === 401 || r.status === 404){
-      if(typeof canWrite === 'function' && canWrite()){
-        if(typeof expireWriteAccess === 'function') expireWriteAccess();
-        sb.innerHTML = '<span class="pt">' + rtr("ws.common.session_expired") + '</span>';
-      } else {
-        sb.innerHTML = '<span class="pt">' + rtr("reader.share.unavailable") + '</span>';
-      }
-      return;
-    }
-    const d = await r.json();
-    if(d.error || !d.path){
-      sb.innerHTML = '<span class="pt">' + esc(rtr('reader.share.failed', { reason: d.error || rtr('reader.pres.unknown') })) + '</span>';
-      return;
-    }
-    const token = d.token || (d.path.includes('s=') ? d.path.split('s=')[1] : '');
-    const url = token
-      ? location.origin + '/p/presentation?s=' + encodeURIComponent(token)
-      : location.origin + '/p/presentation?id=' + encodeURIComponent(targetId) + readerKbQuery();
-    let copied = false;
-    try {
-      if(navigator.clipboard && navigator.clipboard.writeText){
-        await navigator.clipboard.writeText(url);
-        copied = true;
-      }
-    }catch(_){}
-    if(typeof window.gtag === 'function'){
-      try{ window.gtag('event', 'share', { method: 'link', content_type: 'presentation', item_id: targetId }); }catch(_){}
-    }
-    sb.innerHTML = '<input id="pres-shareurl" readonly value="' + esc(url) + '" onclick="this.select()"/>' +
-      '<button onclick="copyPresentationShare()">' + (copied ? rtr("reader.copied") : rtr("reader.copy")) + '</button>';
-  }catch(e){
-    sb.innerHTML = '<span class="pt">' + esc(rtr('reader.share.failed', { reason: String(e) })) + '</span>';
-  }
+  sb.innerHTML = '<span class="pt">' + rtr("reader.share.unavailable") + '</span>';
 }
 
 function copyPresentationShare(){

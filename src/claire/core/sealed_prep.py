@@ -10,7 +10,7 @@ from typing import Final, NoReturn
 
 BASELINE_COMMIT: Final[str] = "e4aa3d10"
 BASELINE_SCHEMAS: Final[dict[str, int]] = {"claire_db": 96, "client_db": 26, "auth_db": 12}
-VALID_PREPARED_ITEMS: Final[frozenset[int]] = frozenset({1, 2, 3, 4, 5, 8, 9})
+VALID_PREPARED_ITEMS: Final[frozenset[int]] = frozenset({2, 3, 4, 5, 8, 9})
 DEFAULT_NON_GOALS_WHILE_SEALED: Final[tuple[str, ...]] = (
     "No live routes or HTTP handlers.",
     "No database migrations or schema version changes.",

@@ -536,28 +536,6 @@ html.is-embedded #cb-hud, body.is-embedded #cb-hud {
     urlObj.searchParams.delete('embed');
     shareUrl = urlObj.toString();
 
-    const docId = urlObj.searchParams.get('id');
-    const existingToken = urlObj.searchParams.get('s');
-    if (docId && !existingToken) {
-      try {
-        const r = await fetch('/share', {
-          method: 'POST',
-          headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({doc_id: docId})
-        });
-        if (r.ok) {
-          const d = await r.json();
-          if (d.path) {
-            const pUrl = new URL(d.path, window.location.origin);
-            const token = pUrl.searchParams.get('s');
-            if (token) {
-              shareUrl = window.location.origin + '/p/presentation?s=' + encodeURIComponent(token);
-            }
-          }
-        }
-      } catch(_) {}
-    }
-
     let copied = false;
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {

@@ -22,7 +22,6 @@ from claire.ops.sealed_registry import EXPECTED_PREPARED_ITEMS, list_sealed_prep
 from claire.federation.fedify_phase3_prep import FedifyPhase3ContractService
 from claire.store import auth_db, client_db
 from claire.store import db as dbm
-from claire.store.permalinks_prep import LegacyLinkMigrationPlanner
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -120,7 +119,7 @@ def test_sealed_operations_fail_closed_without_changing_the_databases(tmp_path: 
     before_digests = {path: _digest(path) for path in paths}
 
     specs = list_sealed_preparations()
-    assert len(specs) == 8
+    assert len(specs) == 7
     assert {spec.item_number for spec in specs} == EXPECTED_PREPARED_ITEMS
     assert all(spec.sealed and spec.baseline_commit == "e4aa3d10" for spec in specs)
 
@@ -128,7 +127,6 @@ def test_sealed_operations_fail_closed_without_changing_the_databases(tmp_path: 
         (lambda: AccountIngestLimitService().get_account_policy(1), "PREP-3-DATA-STORE-DS3-ACCOUNT-LIMIT"),
         (lambda: AccountIngestLimitService().check_ingest_allowance(1, extraction_mode="client"), "PREP-3-DATA-STORE-DS3-ACCOUNT-LIMIT"),
         (lambda: FedifyPhase3ContractService().list_liked_collection(actor_public_id="x"), "PREP-5-FEDIFY-PHASE3-FN8"),
-        (lambda: LegacyLinkMigrationPlanner().inventory_legacy_builders(), "PREP-1-PERMALINKS-A2-A3"),
     )
     for operation, feature_id in operations:
         with pytest.raises(SealedPreparationError) as exc_info:

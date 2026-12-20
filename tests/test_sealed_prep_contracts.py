@@ -1,4 +1,4 @@
-"""Contract tests for the sealed preparation scaffolds (items 1, 2, 3, 4, 5, 8, and 9).
+"""Contract tests for the sealed preparation scaffolds (items 2, 3, 4, 5, 8, and 9).
 
 The scaffolds must stay inert: each callable fails closed with ``SealedPreparationError``, each anchor exists on disk, and no live runtime entrypoint imports a scaffold.
 """
@@ -36,7 +36,6 @@ from claire.store.db import SCHEMA_VERSION
 ROOT = Path(__file__).resolve().parents[1]
 
 PREP_MODULES: tuple[str, ...] = (
-    "claire.store.permalinks_prep",
     "claire.api.mcp_prep",
     "claire.core.account_ingest_limit_prep",
     "claire.federation.client_prep",
@@ -49,11 +48,6 @@ PREP_MODULES: tuple[str, ...] = (
 # Every sealed callable that the scaffolds must expose. The introspection test compares this set with the callables that it finds.
 EXPECTED_SEALED_CALLABLES: frozenset[str] = frozenset(
     {
-        "claire.store.permalinks_prep.LegacyLinkMigrationPlanner.inventory_legacy_builders",
-        "claire.store.permalinks_prep.LegacyLinkMigrationPlanner.build_canonical_href",
-        "claire.store.permalinks_prep.DeliveredObjectUrlUpdater.plan_url_update_backfill",
-        "claire.store.permalinks_prep.DeliveredObjectUrlUpdater.enqueue_url_update",
-        "claire.store.permalinks_prep.DeliveredObjectUrlUpdater.record_mastodon_verification",
         "claire.api.mcp_prep.UploadLinkIssuer.issue_upload_link",
         "claire.api.mcp_prep.UploadLinkIssuer.consume_upload_link",
         "claire.api.mcp_prep.CoworkAdapterContract.resolve_adapter_capabilities",
@@ -109,7 +103,6 @@ SEALED_FILES: frozenset[str] = frozenset(
     {
         "src/claire/core/sealed_prep.py",
         "src/claire/ops/sealed_registry.py",
-        "src/claire/store/permalinks_prep.py",
         "src/claire/api/mcp_prep.py",
         "src/claire/core/account_ingest_limit_prep.py",
         "src/claire/federation/client_prep.py",
@@ -167,9 +160,10 @@ def _call_with_dummy_arguments(target: Any, owner_instance: Any | None) -> None:
 
 
 def test_registry_covers_exactly_the_prepared_items() -> None:
-    assert EXPECTED_PREPARED_ITEMS == frozenset({1, 2, 3, 4, 5, 8, 9})
+    assert EXPECTED_PREPARED_ITEMS == frozenset({2, 3, 4, 5, 8, 9})
     assert EXPECTED_PREPARED_ITEMS == VALID_PREPARED_ITEMS
     assert {spec.item_number for spec in SEALED_PREPARATION_SPECS} == EXPECTED_PREPARED_ITEMS
+    assert 1 not in {spec.item_number for spec in SEALED_PREPARATION_SPECS}
     assert 6 not in {spec.item_number for spec in SEALED_PREPARATION_SPECS}
     assert 7 not in {spec.item_number for spec in SEALED_PREPARATION_SPECS}
     assert len(SEALED_PREPARATION_SPECS) == len(PREP_MODULES)
@@ -196,6 +190,7 @@ def test_list_sealed_preparations_filters_by_item_number() -> None:
     assert list_sealed_preparations() == SEALED_PREPARATION_SPECS
     assert {spec.feature_id for spec in list_sealed_preparations(9)} == {"PREP-9A-RENDITIONS-REPUTATION-ROUTING", "PREP-9B-CHAOS-MIGRATION-INDEX-SPATIAL"}
     assert [spec.feature_id for spec in list_sealed_preparations(3)] == ["PREP-3-DATA-STORE-DS3-ACCOUNT-LIMIT"]
+    assert list_sealed_preparations(1) == ()
     assert list_sealed_preparations(6) == ()
     assert list_sealed_preparations(7) == ()
 
@@ -247,7 +242,7 @@ def test_require_unsealed_always_raises() -> None:
 def test_sealed_feature_spec_validates_its_fields() -> None:
     valid: dict[str, Any] = {
         "feature_id": "PREP-TEST",
-        "item_number": 1,
+        "item_number": 2,
         "title": "title",
         "design_docs": ("docs/design/x.md",),
         "current_code_anchors": ("src/claire/x.py",),
@@ -255,6 +250,7 @@ def test_sealed_feature_spec_validates_its_fields() -> None:
     }
     assert SealedFeatureSpec(**valid).sealed is True
     invalid_cases: tuple[tuple[str, Any], ...] = (
+        ("item_number", 1),
         ("item_number", 6),
         ("item_number", 7),
         ("sealed", False),

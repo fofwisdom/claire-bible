@@ -469,9 +469,9 @@ def create_app(
 
     account_routes = build_account_routes(s, runtime_cfg, settings_getter=_get_current_settings)
 
-    def _kb_actor(request: Request, kb: KnowledgeBaseInfo) -> kb_access.Actor:
-        """The requester for the capability matrix (design Sections 6.2 and 6.6)."""
-        principal = request_principal(request)
+    def _kb_actor(request: Request, kb: KnowledgeBaseInfo, principal: Principal | None = None) -> kb_access.Actor:
+        """The requester for the capability matrix (design Sections 6.2 and 6.6). ``principal`` is the session that a public route validated itself; without it the principal of the request decides."""
+        principal = principal if principal is not None else request_principal(request)
         membership: tuple[str, str] | None = None
         if kb.is_shared and principal.account_id is not None:
             conn = dbm.connect_existing(s.db_file, readonly=True)
@@ -489,7 +489,7 @@ def create_app(
             membership=membership,
         )
 
-    def _kb_decide(request: Request, kb: KnowledgeBaseInfo, capability: str) -> str:
+    def _kb_decide(request: Request, kb: KnowledgeBaseInfo, capability: str, principal: Principal | None = None) -> str:
         """One function decides each capability (design Section 6.9 rule 1). ``capability`` is a route capability (Section 6.2 rule 5)."""
         if capability == kb_access.NO_KB:
             raise RuntimeError("the route declares no knowledge base capability")
@@ -503,7 +503,7 @@ def create_app(
             owner_account_id=kb.account_id,
             is_public=kb.is_public,
             capability=capability,
-            actor=_kb_actor(request, kb),
+            actor=_kb_actor(request, kb, principal),
             single_mode=request_namespace(request).mode == "single",
             archived=kb.is_shared and kb.state == "archived",
         )
@@ -6661,13 +6661,16 @@ def create_app(
 
         def _address() -> dict[str, Any] | None:
             # The address of the entity (``/entity/{token}``) and its link access, for the actions "copy link" and "link access" of the context panel.
+            can_write = request_auth_scope(request) in ("owner", "write")
             try:
-                conn = dbm.connect_existing(theme_settings.db_file)
+                conn = dbm.connect_existing(theme_settings.db_file, readonly=not can_write)
             except sqlite3.OperationalError:
                 return None
             try:
-                token = permalinks.ensure_entity(conn, node_id)
-                conn.commit()
+                # A readonly or anonymous read never writes: it reads the row that the creation of the entity made.
+                token = permalinks.ensure_entity(conn, node_id) if can_write else permalinks.token_of(conn, "entity", node_id)
+                if can_write:
+                    conn.commit()
                 if token is None:
                     return None
                 return {"path": permalinks.entity_path(token), "link_access": permalinks.link_access(conn, "entity", node_id), "kb_public": bool(theme.is_public)}
@@ -6707,51 +6710,12 @@ def create_app(
             raise HTTPException(status_code=404, detail="not found")
         return JSONResponse({"token": token, "path": permalinks.entity_path(token), "link_access": value, "kb_id": theme.id})
 
-    async def document_export_route(request: Request) -> Response:
-        """Export of one document as a file (RD24, MD-3). ``format=markdown`` (or ``md``) is the only format: the AsciiDoc body becomes Markdown with a YAML front matter header. Read-only. The access rule is the rule of ``GET /document``. The federation client offers it in the context menu of an item."""
-        from urllib.parse import quote as _quote
-
-        from ..store.queries import document_detail
-
-        document_id = request.query_params.get("id", "").strip()
-        if not document_id:
-            return JSONResponse({"error": "id required"}, status_code=400)
-        fmt = request.query_params.get("format", "markdown").strip().lower()
-        if fmt not in ("markdown", "md"):
-            return JSONResponse({"error": "unsupported_format", "formats": ["markdown"]}, status_code=400)
-        theme, theme_settings = _get_theme_settings(request)
-        include_hidden = _sees_hidden(request, theme)
-        hides_sources = _hides_sources(request, theme)
-
-        def _load() -> dict[str, Any] | None:
-            conn = dbm.connect_existing(theme_settings.db_file, readonly=True)
-            try:
-                report = document_detail(conn, document_id, include_hidden=include_hidden, kb_id=theme.id)
-                if report is not None and hides_sources:
-                    report = _apply_source_rule(conn, theme, [report])[0]
-                return report
-            finally:
-                conn.close()
-
-        report = await asyncio.to_thread(_load)
-        if report is None:
-            return JSONResponse({"error": "not_found"}, status_code=404)
-        from ..store.account_time_zone import stored_account_zone
-
-        # U7: the dates of the file are in the time zone of the account that asks for it; without an account or a zone they are UTC.
-        zone = await asyncio.to_thread(stored_account_zone, s.db_file, request_principal(request).account_id)
-        body = get_document_renderer().document_markdown(report, zone=zone)
-        ascii_name = re.sub(r"[^A-Za-z0-9._-]+", "-", f"claire-{document_id}").strip("-") + ".md"
-        title_name = _quote((str(report.get("title") or document_id).strip() or document_id)[:120] + ".md", safe="")
-        return Response(
-            body,
-            media_type="text/markdown; charset=utf-8",
-            headers={
-                "Content-Disposition": f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{title_name}",
-                "Cache-Control": "no-store",
-                "X-Content-Type-Options": "nosniff",
-            },
-        )
+    def _document_address(token: str | None, *, link_access: bool, kb_public: bool) -> dict[str, Any] | None:
+        """The ``address`` object of ``GET /document``: the token and the paths of the document and of its two representations. ``None`` when the document has no row."""
+        if token is None:
+            return None
+        path = permalinks.permalink_path(token)
+        return {"token": token, "path": path, "raw_path": f"{path}/raw", "export_markdown_path": f"{path}/export/markdown", "link_access": bool(link_access), "kb_public": bool(kb_public)}
 
     async def document_detail_route(request: Request) -> JSONResponse:
         from ..extract.rendition_templates import ADDITIONAL_RENDITION_TEMPLATES, PRIMARY_RENDITION_TEMPLATE
@@ -6780,6 +6744,8 @@ def create_app(
                     rep["kb_id"] = t_info.id
                     rep["theme_label"] = t_info.label
                     rep["can_edit_worldview"] = _can_edit_worldview(request, t_info)
+                    # Read-only: the address token is read, never made, on this connection (PERMALINK_UNIFICATION_DESIGN.md PR-D1).
+                    rep["address"] = _document_address(permalinks.token_of(conn, "document", document_id), link_access=permalinks.link_access(conn, "document", document_id), kb_public=bool(t_info.is_public))
                     if t_info.is_shared:
                         if t_info.number is not None:
                             rep["kb_number"] = ids.format_public_id(t_info.number)
@@ -6827,20 +6793,26 @@ def create_app(
 
         if report is None:
             raise HTTPException(status_code=404, detail="not found")
+        if report.get("address") is None and request_auth_scope(request) in ("owner", "write"):
+            # A document made by a path without the eager row (an import) gets its row at the first read of an account that can write. A readonly or anonymous read never writes.
+            late_token = await asyncio.to_thread(permalinks.ensure_document_token, theme_settings.db_file, document_id, theme.id)
+            report["address"] = _document_address(late_token, link_access=False, kb_public=bool(theme.is_public))
         return JSONResponse(report)
 
-    async def document_raw_route(request: Request) -> Response:
-        # 이 경로의 모든 응답(오류 포함)에 붙는 보안 헤더. 전역 미들웨어는 기존 헤더를 덮어쓰지 않는다.
-        raw_security_headers = {
+    def _raw_response_headers() -> dict[str, str]:
+        """The headers of each answer of ``/silvercord/{token}/raw`` (errors too). The global middleware does not overwrite an existing header. The source file is untrusted data for the account that asks: it is never cached and never indexed."""
+        return {
             "Content-Security-Policy": "sandbox; default-src 'none'",
             "X-Content-Type-Options": "nosniff",
+            "X-Robots-Tag": "noindex, nofollow",
+            "Cache-Control": "private, no-store",
+            "Referrer-Policy": "strict-origin-when-cross-origin",
+            "Vary": "Cookie",
         }
-        doc_id = request.query_params.get("id", "").strip()
-        if not doc_id:
-            return PlainTextResponse("Missing document id", status_code=400, headers=raw_security_headers)
 
-        theme, theme_settings = _get_theme_settings(request)
-        raw_sees_hidden = _sees_hidden(request, theme)
+    async def _serve_document_raw(theme: KnowledgeBaseInfo, theme_settings: Settings, doc_id: str, raw_sees_hidden: bool) -> Response:
+        """The source file of one document of ``theme`` (``permalink_raw_route`` decides the access before it calls this)."""
+        raw_security_headers = _raw_response_headers()
 
         class _DocumentNotExtracted(Exception):
             pass
@@ -6966,7 +6938,6 @@ def create_app(
 
         headers = {
             "Content-Disposition": f"{disposition}; filename=\"{safe_name}\"; filename*=UTF-8''{quoted_name}",
-            "Cache-Control": "private, no-cache, no-store, must-revalidate",
             **raw_security_headers,
         }
         if media_type == "application/pdf":
@@ -8013,6 +7984,41 @@ def create_app(
     def _viewer_has_account(principal: Any) -> bool:
         return principal is not None and principal.account_id is not None and principal.scope != "anonymous"
 
+    def _own_server_reply_target(iri: str) -> tuple[str | None] | None:
+        """Resolve a reply target of a note to an address of this server (PERMALINK_UNIFICATION_DESIGN.md PR-D5, U10). ``None``: the IRI is not an object of this server. ``(None,)``: it is one, but its target is not public now (private, removed, hidden, or unknown), thus no link. ``(path,)``: the ``/silvercord/{token}`` path of a ``public`` or ``unlisted`` note, or of a published document that is not hidden in a public knowledge base."""
+        from ..store import federation_notes as notes_store
+
+        origins = [o.rstrip("/") for o in dict.fromkeys([runtime_cfg.public_origin, getattr(s, "public_url", "") or ""]) if o]
+        conn = dbm.connect_existing(s.db_file, readonly=True)
+        client = _open_optional_client_readonly()
+        try:
+            public_id = next((pid for pid in (portable.local_object_public_id(conn, o, iri, client_conn=client) for o in origins) if pid is not None), None)
+            if public_id is None:
+                return None
+            if client is not None:
+                note = notes_store.get_note(client, public_id)
+                if note is not None:
+                    if note.deleted_at is not None or note.visibility not in ("public", "unlisted"):
+                        return (None,)
+                    token = permalinks.token_of(conn, "note", public_id)
+                    return (None,) if token is None else (permalinks.permalink_path(token),)
+            row = conn.execute(
+                "SELECT o.document_id, d.id FROM federation_objects o JOIN knowledge_bases k ON k.id = o.kb_id JOIN documents d ON d.id = o.document_id AND d.kb_id = o.kb_id "
+                "WHERE o.public_id=? AND o.withdrawn_at IS NULL AND k.is_public=1 AND COALESCE(d.hidden, 0)=0 AND COALESCE(d.extraction_status, 'extracted') != 'pending'",
+                (public_id,),
+            ).fetchone()
+            if row is None:
+                return (None,)
+            token = permalinks.token_of(conn, "document", str(row[0]))
+            row_link = None if token is None else permalinks.resolve(conn, token)
+            if row_link is None or row_link.gone_at is not None:
+                return (None,)
+            return (permalinks.permalink_path(token),)
+        finally:
+            conn.close()
+            if client is not None:
+                client.close()
+
     def _note_item_page(found: permalinks.Permalink, *, viewer_account: bool = False) -> Response:
         """The item view of a note (PERMALINK_UNIFICATION_DESIGN.md Section 6): the author, the time, and the text. A note is public. ``viewer_account``: the viewer has an account of this server; the page then has the mark for the translation control and is not for a shared cache."""
         import nh3
@@ -8058,17 +8064,27 @@ def create_app(
         if note.in_reply_to_iri:
             # Only an http(s) IRI becomes a link; another value shows as text (security review 2026-12-14, XSS-3).
             reply_target = html.escape(note.in_reply_to_iri)
-            if urlsplit(note.in_reply_to_iri.strip()).scheme.lower() in ("http", "https"):
+            own_reply = _own_server_reply_target(note.in_reply_to_iri.strip())
+            if own_reply is not None:
+                # An object of this server: a public target links to its permalink, any other target shows as text without a link (PR-D5, U10). The object path of a private or removed item is never a link.
+                own_path = own_reply[0]
+                if own_path is not None:
+                    own_href = permalinks.permalink_url(origin, own_path.rsplit("/", 1)[-1]) if origin else own_path
+                    reply_target = f'<a href="{html.escape(own_path, quote=True)}" rel="nofollow">{html.escape(own_href)}</a>'
+            elif urlsplit(note.in_reply_to_iri.strip()).scheme.lower() in ("http", "https"):
                 reply_target = f'<a href="{html.escape(note.in_reply_to_iri.strip(), quote=True)}" rel="nofollow noopener noreferrer">{reply_target}</a>'
             reply = f'<div class="ni-reply">{html.escape(_t("home.note_page.reply_to"))}: {reply_target}</div>'
         from ..i18n import browser_catalog_json
 
+        # An unlisted note is for the ones who have its address: search engines must not index it (PR-D5). A public note is indexable.
+        robots = "noindex, nofollow" if note.visibility == "unlisted" else "index, follow"
         locale = get_locale()
         published_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(float(note.published_at)))
         template_path = Path(__file__).resolve().parent / "templates" / "note_item.html"
         page = string.Template(template_path.read_text(encoding="utf-8")).safe_substitute(
             lang=html.escape(locale, quote=True),
             title=html.escape(f"{display_name}: {excerpt[:80]}", quote=True),
+            robots=robots,
             description=html.escape(excerpt, quote=True),
             url=html.escape(permalinks.permalink_url(origin, found.token) if origin else permalinks.permalink_path(found.token), quote=True),
             object_url=html.escape(f"{origin}{portable.object_portable_path(note.public_id, portable_did=author.portable_did, portable_path=note.portable_path)}", quote=True),
@@ -8089,8 +8105,8 @@ def create_app(
         )
         if viewer_account:
             page = page.replace("</head>", VIEWER_ACCOUNT_META + "</head>", 1)
-            return HTMLResponse(page, headers={"Referrer-Policy": "strict-origin-when-cross-origin", "Vary": "Accept, Cookie", "Cache-Control": "private, no-store"})
-        return HTMLResponse(page, headers={"Referrer-Policy": "strict-origin-when-cross-origin", "Vary": "Accept"})
+            return HTMLResponse(page, headers={"Referrer-Policy": "strict-origin-when-cross-origin", "Vary": "Accept, Cookie", "Cache-Control": "private, no-store", "X-Robots-Tag": robots})
+        return HTMLResponse(page, headers={"Referrer-Policy": "strict-origin-when-cross-origin", "Vary": "Accept", "X-Robots-Tag": robots})
 
     def _note_object_path(public_id: int) -> str | None:
         from ..store import federation_notes as notes_store
@@ -8710,6 +8726,102 @@ def create_app(
         if is_member or (readable_kb and not pending and not bool(doc_meta.get("hidden"))):
             return await _workspace_view(request, kb, token=found.token, kind="document", target=found.target, readable=True)
         return await _workspace_view(request, kb, token=found.token, kind="document", target=found.target, readable=False)
+
+    def _principal_sees_hidden(request: Request, kb: KnowledgeBaseInfo, principal: Principal | None) -> bool:
+        """Hidden documents for the session of a public route: in a personal knowledge base only for its account; in a shared knowledge base only for reviewers (the rule of ``_sees_hidden``)."""
+        if kb.is_shared:
+            return _kb_decide(request, kb, "review", principal) == "allow"
+        return principal is not None and principal.account_id is not None and principal.account_id == kb.account_id and principal.scope != "anonymous"
+
+    async def permalink_raw_route(request: Request) -> Response:
+        """``GET/HEAD /silvercord/{token}/raw``: the source file of a document (PERMALINK_UNIFICATION_DESIGN.md PR-D2, U8). The rule is the one of the old ``/document/raw``: a session with the scope ``write`` or ``owner`` and the capability ``read`` of the knowledge base. Link access never opens it. Each answer that is not the file is 404, so that a caller learns nothing about the document; an alias is 308 and a removed document is 410."""
+        headers = _raw_response_headers()
+        token = str(request.path_params.get("token", ""))
+        if not permalinks.plausible_token(token):
+            return PlainTextResponse("Not Found", status_code=404, headers=headers)
+        found, doc_meta, gone, _pending = await asyncio.to_thread(_load_document_permalink, token, with_detail=False)
+        if found is None or found.kind != "document":
+            return PlainTextResponse("Not Found", status_code=404, headers=headers)
+        if found.alias is not None:
+            return RedirectResponse(f"{permalinks.permalink_path(found.token)}/raw", status_code=308, headers=headers)
+        if found.gone_at is not None or gone or doc_meta is None:
+            return PlainTextResponse("Gone", status_code=410, headers=headers)
+        try:
+            kb = theme_mgr.get_kb(int(found.kb_id or 0))
+            kb_settings = theme_mgr.get_settings_for_kb(kb.id, s)
+        except KnowledgeBaseNotFound:
+            return PlainTextResponse("Not Found", status_code=404, headers=headers)
+        principal = await resolve_optional_session_principal(runtime_cfg, request.scope)
+        if principal is None or principal.scope not in ("owner", "write") or _kb_decide(request, kb, "read", principal) != "allow":
+            return PlainTextResponse("Not Found", status_code=404, headers=headers)
+        return await _serve_document_raw(kb, kb_settings, found.target, _principal_sees_hidden(request, kb, principal))
+
+    async def permalink_export_route(request: Request) -> Response:
+        """``GET/HEAD /silvercord/{token}/export/{format}``: one document as a file (RD24, MD-3; PERMALINK_UNIFICATION_DESIGN.md PR-D2, U8). ``markdown`` is the only format: the AsciiDoc body becomes Markdown with a YAML front matter header. ``md`` is 308 to ``markdown``; another format is 400. The rule is the one of the old ``/document/export``: a member of the knowledge base, or a reader of a readable knowledge base. Link access never opens it."""
+        from urllib.parse import quote as _quote
+
+        from ..store.queries import document_detail
+
+        token = str(request.path_params.get("token", ""))
+        fmt = str(request.path_params.get("format", ""))
+        base_headers = {"X-Robots-Tag": "noindex, nofollow", "Referrer-Policy": "strict-origin-when-cross-origin", "Vary": "Cookie"}
+        if not permalinks.plausible_token(token):
+            return JSONResponse({"error": "not_found"}, status_code=404, headers=base_headers)
+        if fmt == "md":
+            return RedirectResponse(f"{permalinks.permalink_path(token)}/export/markdown", status_code=308, headers=base_headers)
+        if fmt != "markdown":
+            return JSONResponse({"error": "unsupported_format", "formats": ["markdown"]}, status_code=400, headers=base_headers)
+        found, doc_meta, gone, pending = await asyncio.to_thread(_load_document_permalink, token, with_detail=False)
+        if found is None or found.kind != "document":
+            return JSONResponse({"error": "not_found"}, status_code=404, headers=base_headers)
+        if found.alias is not None:
+            return RedirectResponse(f"{permalinks.permalink_path(found.token)}/export/{fmt}", status_code=308, headers=base_headers)
+        if found.gone_at is not None or gone or doc_meta is None:
+            return JSONResponse({"error": "gone"}, status_code=410, headers=base_headers)
+        try:
+            kb = theme_mgr.get_kb(int(found.kb_id or 0))
+            kb_settings = theme_mgr.get_settings_for_kb(kb.id, s)
+        except KnowledgeBaseNotFound:
+            return JSONResponse({"error": "not_found"}, status_code=404, headers=base_headers)
+        principal = await resolve_optional_session_principal(runtime_cfg, request.scope)
+        is_member = await asyncio.to_thread(_principal_is_kb_member, principal, kb)
+        readable_kb = _kb_decide(request, kb, "read") == "allow"
+        if not (is_member or readable_kb):
+            return JSONResponse({"error": "not_found"}, status_code=404, headers=base_headers)
+        include_hidden = _principal_sees_hidden(request, kb, principal)
+        if not include_hidden and (pending or doc_meta.get("hidden")):
+            return JSONResponse({"error": "not_found"}, status_code=404, headers=base_headers)
+        hides_sources = bool(kb.is_personal and kb.account_id is not None and not (principal is not None and principal.account_id == kb.account_id and principal.scope != "anonymous"))
+        document_id = found.target
+
+        def _load() -> dict[str, Any] | None:
+            conn = dbm.connect_existing(kb_settings.db_file, readonly=True)
+            try:
+                report = document_detail(conn, document_id, include_hidden=include_hidden, kb_id=kb.id)
+                if report is not None and hides_sources:
+                    report = _apply_source_rule(conn, kb, [report])[0]
+                return report
+            finally:
+                conn.close()
+
+        report = await asyncio.to_thread(_load)
+        if report is None:
+            return JSONResponse({"error": "not_found"}, status_code=404, headers=base_headers)
+        from ..store.account_time_zone import stored_account_zone
+
+        # U7: the dates of the file are in the time zone of the account that asks for it; without an account or a zone they are UTC.
+        zone = await asyncio.to_thread(stored_account_zone, s.db_file, principal.account_id if principal is not None else None)
+        body = get_document_renderer().document_markdown(report, zone=zone)
+        ascii_name = f"claire-{found.token}.md"
+        title_name = _quote((str(report.get("title") or found.token).strip() or found.token)[:120] + ".md", safe="")
+        response_headers = {
+            **base_headers,
+            "Content-Disposition": f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{title_name}",
+            "X-Content-Type-Options": "nosniff",
+        }
+        if principal is not None or not kb.is_public:
+            response_headers["Cache-Control"] = "private, no-store"
+        return Response(body, media_type="text/markdown; charset=utf-8", headers=response_headers)
 
     def _opinion_frame_url_fn(object_iri: str) -> Any:
         from . import usercontent
@@ -9724,16 +9836,12 @@ def create_app(
         Route("/api/syndication/mediation", syndication_mediation_route, methods=["GET", "HEAD"]),
         Route("/graph", graph_data, methods=["GET"]),
         Route("/read", workspace_view_page_route, methods=["GET", "HEAD"]),
-        Route("/read/{doc_id}", workspace_view_page_route, methods=["GET", "HEAD"]),
-        Route("/graph/{entity_id}", workspace_view_page_route, methods=["GET", "HEAD"]),
         Route("/node", node_detail, methods=["GET"]),
         Route("/documents", documents_list_route, methods=["GET"]),
         Route("/image", image_route, methods=["GET"]),
         Route("/images/{filename:path}", presentation_image_route, methods=["GET", "HEAD"]),
         Route("/p/images/{filename:path}", presentation_image_route, methods=["GET", "HEAD"]),
         Route("/document", document_detail_route, methods=["GET"]),
-        Route("/document/export", document_export_route, methods=["GET"]),
-        Route("/document/raw", document_raw_route, methods=["GET", "HEAD"]),
         Route("/document/seen", document_seen_route, methods=["POST"]),
         Route("/document/pin", document_pin_route, methods=["POST"]),
         Route("/document/hide", document_hide_route, methods=["POST"]),
@@ -9753,6 +9861,8 @@ def create_app(
         Route("/share", stop_share_route, methods=["DELETE"]),
         Route("/silvercord/{token}", permalink_route, methods=["GET", "HEAD"]),
         Route("/silvercord/{token}/workspace", permalink_workspace_route, methods=["GET", "HEAD"]),
+        Route("/silvercord/{token}/raw", permalink_raw_route, methods=["GET", "HEAD"]),
+        Route("/silvercord/{token}/export/{format}", permalink_export_route, methods=["GET", "HEAD"]),
         Route("/silvercord/{token}/graph", permalink_graph_route, methods=["GET", "HEAD"]),
         Route("/silvercord/{token}/renditions/{template}", permalink_rendition_route, methods=["GET", "HEAD"]),
         Route("/silvercord/{token}/renditions/remote/{key}", permalink_remote_rendition_route, methods=["GET", "HEAD"]),

@@ -185,6 +185,8 @@ test('Unified Document View: typography, marks, prefs sync, DQ1-DQ5, heading rai
   });
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect.poll(() => page.evaluate(() => window.claireDebug?.stabilized)).toBe(true);
+  // 홈 has no list pane, so the test enters 문서 first.
+  await page.locator('#centertab-reader').click();
   await page.locator('#doclist .docitem').filter({ hasText: '테스트 문서 1' }).click();
   await expect(page.locator('#rbody .doc-content').last()).toBeVisible();
   await expect(page.locator('#reader')).toHaveAttribute('aria-busy', 'false');

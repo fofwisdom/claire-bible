@@ -228,7 +228,7 @@
     } else if (totalChars > 0) {
       charTip = translate(o, "reader.char_tip", { count: totalChars.toLocaleString() });
     }
-    var hasRawLink = showOrigin && canAccessRaw && Boolean(dc.has_raw_file);
+    var hasRawLink = showOrigin && canAccessRaw && Boolean(dc.has_raw_file) && Boolean(o.rawHref || (dc.address && dc.address.raw_path));
     var hasRawText = Boolean(trunc.rawChars > 0 || dc.has_raw_file || (dc.raw_text && String(dc.raw_text).length > 0));
     var exModel = String(dc.extraction_model || "").trim();
     var exProvider = String(dc.extraction_provider || "").trim();
@@ -246,8 +246,9 @@
       if (hasUrl) {
         links.push('<a href="' + esc(dc.url) + '" target="_blank" rel="noopener">' + esc(translate(o, "reader.open_source")) + "</a>");
       }
-      if (canAccessRaw && dc.has_raw_file) {
-        var rawHref = o.rawHref || ("/document/raw?id=" + encodeURIComponent(dc.id || ""));
+      // The raw file lives under the permalink (`U8`): without `dc.address` the link is omitted.
+      var rawHref = o.rawHref || (dc.address && dc.address.raw_path) || "";
+      if (canAccessRaw && dc.has_raw_file && rawHref) {
         links.push('<a href="' + esc(rawHref) + '" target="_blank" rel="noopener">' + iconHtml("doc") + " " + esc(translate(o, "reader.open_raw")) + "</a>");
       }
       if (trunc.isStt) {

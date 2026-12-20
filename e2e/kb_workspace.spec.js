@@ -60,6 +60,9 @@ test('the shared knowledge base bar of the workspace: join request, withdraw, jo
   await expect(page.locator('#home-flow')).toBeHidden();
   await expect(page.locator('#home-shared-manage')).toBeVisible();
   await expect(page.locator('#home-shared-members')).toBeVisible();
+  // The Home view has no list pane, and #shared-kb-bar sits in #docs, so the test enters 문서 first.
+  await expect(bar).toBeHidden();
+  await page.locator('#centertab-reader').click();
   await expect(bar).toBeVisible();
   await page.locator('#hamburger-btn').click();
   await expect(page.locator('#pop-hamburger-menu')).toBeVisible();
@@ -134,7 +137,7 @@ test('the shared knowledge base bar: a refused join shows a text, an archived kn
   await authenticateOwner(page, 'kbwspace2');
   const kb = kbItem(101, { label: 'Modern History', role: null, membership_state: null, join_policy: 'open' });
   await installBarApi(page, kb, { banned: true });
-  await page.goto('/kb/101/', { waitUntil: 'domcontentloaded' });
+  await page.goto('/kb/101/read', { waitUntil: 'domcontentloaded' });
   const bar = page.locator('#shared-kb-bar');
   await expect(bar.locator('[data-kb-act="join"]')).toHaveText('가입');
   await expect(bar.locator('[data-kb-act="fork"]')).toHaveCount(0);
@@ -147,11 +150,11 @@ test('the shared knowledge base bar: a refused join shows a text, an archived kn
 
   // An archived knowledge base where the account is a member: no direct contribution; leave stays. A banned account has no join control.
   Object.assign(kb, { state: 'archived', role: 'member', membership_state: 'active' });
-  await page.goto('/kb/101/', { waitUntil: 'domcontentloaded' });
+  await page.goto('/kb/101/read', { waitUntil: 'domcontentloaded' });
   await expect(bar.locator('[data-kb-act="leave"]')).toBeVisible();
   await expect(bar.locator('[data-kb-act="direct"], [data-kb-act="join"], [data-kb-act="fork"]')).toHaveCount(0);
   Object.assign(kb, { state: 'active', role: null, membership_state: 'banned' });
-  await page.goto('/kb/101/', { waitUntil: 'domcontentloaded' });
+  await page.goto('/kb/101/read', { waitUntil: 'domcontentloaded' });
   await expect(bar.locator('.claire-note.danger')).toContainText('차단했습니다');
   await expect(bar.locator('.shared-kb-bar-head .claire-tag.danger')).toHaveText('차단됨');
   await expect(bar.locator('[data-kb-act="join"], [data-kb-act="direct"], [data-kb-act="leave"]')).toHaveCount(0);

@@ -22,7 +22,12 @@
 
   function isShareRoutePath(pathname) {
     const p = String(pathname || (global.location && global.location.pathname) || '/');
-    return p.startsWith('/p/') || p.startsWith('/silvercord/') || p.startsWith('/entity/');
+    // The Workspace boots on `/entity/{token}` with the meta "claire-open-item" = "entity:{id}" (`PR-D1`): the graph view parameters (?lens=&trail=&anchor=&pair=) stay valid there. A standalone entity link page has no such meta.
+    if (p.startsWith('/entity/')) {
+      const meta = global.document && global.document.querySelector ? global.document.querySelector('meta[name="claire-open-item"]') : null;
+      return !(meta && String(meta.content || '').startsWith('entity:'));
+    }
+    return p.startsWith('/p/') || p.startsWith('/silvercord/');
   }
 
   function utf8ByteLength(str) {
@@ -768,6 +773,11 @@
     let contradictionsReqSeq = 0;
     let activeWitnessGroup = null;
     let lastEntityDetail = null;
+    let homeMiniHoverId = null;
+    let homeMiniRafId = null;
+    let homeMiniWrapEl = null;
+    let homeMiniCanvasEl = null;
+    let homeMiniLastOpts = null;
     const expandedObsIds = new Set();
     const expandedRelIds = new Set();
     const expandedPatternIds = new Set();
@@ -2242,10 +2252,238 @@
       return { hubs, bridges, recent };
     }
 
+    function stopHomeMiniMapLoop() {
+      if (homeMiniRafId != null) {
+        global.cancelAnimationFrame(homeMiniRafId);
+        homeMiniRafId = null;
+      }
+    }
+
+    function setHomeMiniMapHover(id) {
+      const next = id == null ? null : String(id);
+      if (homeMiniHoverId === next) return;
+      homeMiniHoverId = next;
+      if (homeMiniWrapEl && homeMiniCanvasEl && homeMiniCanvasEl.isConnected) {
+        paintHomeMiniMapFrame(homeMiniWrapEl, homeMiniCanvasEl, global.performance ? global.performance.now() : Date.now());
+      }
+    }
+
+    function paintHomeMiniMapFrame(wrap, canvas, ts) {
+      if (!wrap || !canvas || !miniCoords || !miniCoords.points.length) return;
+      const w = Math.max(120, wrap.clientWidth || 220);
+      const h = Math.max(120, wrap.clientHeight || 220);
+      const dpr = Math.min(2, global.devicePixelRatio || 1);
+      if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+        canvas.width = Math.round(w * dpr);
+        canvas.height = Math.round(h * dpr);
+      }
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+
+      const pts = miniCoords.points;
+      const pad = 18;
+      const hintEl = global.document.getElementById('home-minimap-hint');
+      const reserve = hintEl ? Math.min(h / 2, hintEl.offsetHeight + 12) : 0;
+      const drawH = Math.max(80, h - reserve);
+      const spanX = miniCoords.spanX;
+      const spanY = miniCoords.spanY;
+      const scale = Math.min((w - pad * 2) / spanX, (drawH - pad * 2) / spanY);
+      const ox = (w - spanX * scale) / 2 - miniCoords.minX * scale;
+      const oy = (drawH - spanY * scale) / 2 - miniCoords.minY * scale;
+
+      const dark = global.document.documentElement.getAttribute('data-theme') === 'dark';
+      const count = pts.length;
+      const unit = Math.max(0.75, Math.min(2.4, Math.sqrt((w * drawH) / (count * 26))));
+      const hovered = homeMiniHoverId || (viewState && viewState.hoverId) || null;
+      const selId = viewState && viewState.selectedNodeId;
+      const activeFocusId = hovered || selId || null;
+      const activeFocusIdx = activeFocusId != null && miniCoords.idxById.has(activeFocusId) ? miniCoords.idxById.get(activeFocusId) : -1;
+      const neighborSet = activeFocusIdx >= 0 ? new Set() : null;
+      if (neighborSet) {
+        neighborSet.add(activeFocusIdx);
+        for (let k = 0; k < miniCoords.ea.length; k++) {
+          const ai = miniCoords.ea[k];
+          const bi = miniCoords.eb[k];
+          if (ai === activeFocusIdx) neighborSet.add(bi);
+          else if (bi === activeFocusIdx) neighborSet.add(ai);
+        }
+      }
+
+      // Draw faint background edges in one batched stroke for large graphs
+      const bgAlpha = activeFocusIdx >= 0 ? 0.08 : Math.max(0.06, Math.min(0.22, 50 / Math.max(1, miniCoords.ea.length)));
+      ctx.strokeStyle = dark ? ('rgba(139,148,158,' + bgAlpha + ')') : ('rgba(101,109,118,' + bgAlpha + ')');
+      ctx.lineWidth = Math.max(0.45, Math.min(0.75, unit * 0.42));
+      ctx.beginPath();
+      for (let k = 0; k < miniCoords.ea.length; k++) {
+        if (miniCoords.backboneSet.has(k)) continue;
+        const pa = pts[miniCoords.ea[k]];
+        const pb = pts[miniCoords.eb[k]];
+        if (!pa || !pb) continue;
+        ctx.moveTo(pa.x * scale + ox, pa.y * scale + oy);
+        ctx.lineTo(pb.x * scale + ox, pb.y * scale + oy);
+      }
+      ctx.stroke();
+
+      // Draw Option C endpoint-colored gradient backbone edges + flowing particles
+      const reduced = isReducedMotion();
+      const tFlow = reduced ? 0 : (ts * 0.00018);
+      const drawEdges = miniCoords.backboneEdges;
+      let particleCount = 0;
+      for (let i = 0; i < drawEdges.length; i++) {
+        const edgeIdx = drawEdges[i];
+        const ai = miniCoords.ea[edgeIdx];
+        const bi = miniCoords.eb[edgeIdx];
+        const pa = pts[ai];
+        const pb = pts[bi];
+        if (!pa || !pb) continue;
+        const ax = pa.x * scale + ox;
+        const ay = pa.y * scale + oy;
+        const bx = pb.x * scale + ox;
+        const by = pb.y * scale + oy;
+        const isHot = activeFocusIdx >= 0 && (ai === activeFocusIdx || bi === activeFocusIdx);
+        const isDim = activeFocusIdx >= 0 && !isHot;
+        const ca = colorForGroup(pa.group);
+        const cb = colorForGroup(pb.group);
+        const grad = ctx.createLinearGradient(ax, ay, bx, by);
+        grad.addColorStop(0, ca);
+        grad.addColorStop(1, cb);
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(bx, by);
+        ctx.strokeStyle = grad;
+        ctx.lineWidth = isHot ? 1.55 : 0.9;
+        ctx.globalAlpha = isDim ? 0.12 : (isHot ? 0.92 : (dark ? 0.56 : 0.44));
+        ctx.stroke();
+
+        if (!reduced && !isDim && (particleCount < 18 || isHot)) {
+          particleCount++;
+          const p = (tFlow + i * 0.17) % 1;
+          const fx = ax + (bx - ax) * p;
+          const fy = ay + (by - ay) * p;
+          ctx.beginPath();
+          ctx.arc(fx, fy, isHot ? 2.1 : 1.45, 0, Math.PI * 2);
+          ctx.fillStyle = p < 0.5 ? ca : cb;
+          ctx.globalAlpha = isHot ? 0.95 : 0.72;
+          ctx.fill();
+        }
+      }
+
+      // Draw hovered node incident edges if not already in backbone
+      if (activeFocusIdx >= 0) {
+        for (let k = 0; k < miniCoords.ea.length; k++) {
+          if (miniCoords.backboneSet.has(k)) continue;
+          const ai = miniCoords.ea[k];
+          const bi = miniCoords.eb[k];
+          if (ai !== activeFocusIdx && bi !== activeFocusIdx) continue;
+          const pa = pts[ai];
+          const pb = pts[bi];
+          if (!pa || !pb) continue;
+          const ax = pa.x * scale + ox;
+          const ay = pa.y * scale + oy;
+          const bx = pb.x * scale + ox;
+          const by = pb.y * scale + oy;
+          const ca = colorForGroup(pa.group);
+          const cb = colorForGroup(pb.group);
+          const grad = ctx.createLinearGradient(ax, ay, bx, by);
+          grad.addColorStop(0, ca);
+          grad.addColorStop(1, cb);
+          ctx.beginPath();
+          ctx.moveTo(ax, ay);
+          ctx.lineTo(bx, by);
+          ctx.strokeStyle = grad;
+          ctx.lineWidth = 1.4;
+          ctx.globalAlpha = 0.85;
+          ctx.stroke();
+        }
+      }
+
+      // Draw nodes: SHAPE_SQUARE hubs (rounded rect), SHAPE_CIRCLE satellites
+      const accent = readCssTokens().accent;
+      for (let i = 0; i < miniCoords.order.length; i++) {
+        const p = miniCoords.order[i];
+        const cx = p.x * scale + ox;
+        const cy = p.y * scale + oy;
+        const isHot = activeFocusIdx >= 0 && p.idx === activeFocusIdx;
+        const isDim = neighborSet && !neighborSet.has(p.idx);
+        const col = colorForGroup(p.group);
+        const baseRad = p.isHub
+          ? Math.max(4.5, Math.min(7.2, unit * (1.7 + Math.sqrt(p.degree) * 0.25)))
+          : Math.max(2.0, Math.min(4.8, unit * (0.95 + Math.sqrt(p.degree) * 0.18)));
+        const r = isHot ? baseRad + 2.0 : baseRad;
+        ctx.globalAlpha = isDim ? 0.16 : (count > 600 && !p.isHub && p.degree <= 1 ? 0.58 : 1);
+        ctx.fillStyle = col;
+        if (p.isHub) {
+          const cr = r * 0.34;
+          ctx.beginPath();
+          if (typeof ctx.roundRect === 'function') {
+            ctx.roundRect(cx - r, cy - r, r * 2, r * 2, cr);
+          } else {
+            ctx.rect(cx - r, cy - r, r * 2, r * 2);
+          }
+          ctx.fill();
+        } else {
+          ctx.beginPath();
+          ctx.arc(cx, cy, r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        if (isHot || (selId && p.id === selId)) {
+          ctx.beginPath();
+          ctx.arc(cx, cy, r + 3.5, 0, Math.PI * 2);
+          ctx.strokeStyle = isHot ? col : accent;
+          ctx.lineWidth = 1.6;
+          ctx.globalAlpha = 0.9;
+          ctx.stroke();
+        }
+      }
+
+      // Draw crisp single-line label halos for top hubs and hovered node
+      ctx.globalAlpha = 1;
+      ctx.font = '600 10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans KR", sans-serif';
+      ctx.textBaseline = 'middle';
+      const halo = dark ? '#0d1117' : '#ffffff';
+      const fg = dark ? '#e6edf3' : '#1f2328';
+      const labelIds = miniCoords.topHubIds;
+      for (let i = 0; i < labelIds.length; i++) {
+        const idx = labelIds[i];
+        const p = pts[idx];
+        if (!p || !p.label) continue;
+        if (neighborSet && !neighborSet.has(idx) && idx !== activeFocusIdx) continue;
+        const cx = p.x * scale + ox;
+        const cy = p.y * scale + oy;
+        const tx = Math.min(w - 72, cx + 10);
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = halo;
+        ctx.strokeText(p.label, tx, cy);
+        ctx.fillStyle = fg;
+        ctx.fillText(p.label, tx, cy);
+      }
+      if (activeFocusIdx >= 0 && !labelIds.includes(activeFocusIdx)) {
+        const p = pts[activeFocusIdx];
+        if (p && p.label) {
+          const cx = p.x * scale + ox;
+          const cy = p.y * scale + oy;
+          const tx = Math.min(w - 72, cx + 10);
+          ctx.lineWidth = 3;
+          ctx.strokeStyle = halo;
+          ctx.strokeText(p.label, tx, cy);
+          ctx.fillStyle = fg;
+          ctx.fillText(p.label, tx, cy);
+        }
+      }
+    }
+
     function drawHomeMiniMap(wrapEl, canvasEl, opts) {
       const wrap = wrapEl || global.document.getElementById('home-minimap');
       const canvas = canvasEl || global.document.getElementById('home-minimap-canvas');
-      if (!wrap || !canvas || !model || !model.primaryCount) return;
+      if (!wrap || !canvas || !model || !model.primaryCount) {
+        stopHomeMiniMapLoop();
+        return;
+      }
+      homeMiniWrapEl = wrap;
+      homeMiniCanvasEl = canvas;
+      homeMiniLastOpts = opts || homeMiniLastOpts;
 
       const n = model.primaryCount;
       const key = String((opts && opts.themeKey) || '0') + ':' + n + ':' + model.edges.length + ':' + (intel && intel.source ? intel.source : 'c');
@@ -2259,98 +2497,94 @@
         }
         if (!hx || hx.length < n) return;
         const points = new Array(n);
+        const idxById = new Map();
+        let minX = Infinity;
+        let maxX = -Infinity;
+        let minY = Infinity;
+        let maxY = -Infinity;
         for (let i = 0; i < n; i++) {
           const nd = model.nodes[i];
+          const px = Number.isFinite(hx[i]) ? hx[i] : 0;
+          const py = Number.isFinite(hy[i]) ? hy[i] : 0;
+          if (px < minX) minX = px;
+          if (px > maxX) maxX = px;
+          if (py < minY) minY = py;
+          if (py > maxY) maxY = py;
+          idxById.set(String(nd.id), i);
           points[i] = {
-            id: nd.id,
+            idx: i,
+            id: String(nd.id),
+            label: nd.label || '',
             group: nd.group,
             degree: nd.degree || 0,
-            x: Number.isFinite(hx[i]) ? hx[i] : 0,
-            y: Number.isFinite(hy[i]) ? hy[i] : 0,
+            x: px,
+            y: py,
+            isHub: false,
           };
+        }
+        const byDegDesc = points.slice().sort((a, b) => (b.degree - a.degree) || a.id.localeCompare(b.id));
+        const hubLimit = Math.min(Math.max(3, Math.ceil(n * 0.08)), 8);
+        const topHubIds = [];
+        for (let i = 0; i < Math.min(hubLimit, byDegDesc.length); i++) {
+          if (byDegDesc[i].degree > 0 || i < 3) {
+            byDegDesc[i].isHub = true;
+            if (i < 4) topHubIds.push(byDegDesc[i].idx);
+          }
         }
         const ea = [];
         const eb = [];
+        const scored = [];
         for (let k = 0; k < model.edges.length; k++) {
           const e = model.edges[k];
           if (e.isBridge || e.isRemoteEdge || e.fromIdx >= n || e.toIdx >= n) continue;
+          const idx = ea.length;
           ea.push(e.fromIdx);
           eb.push(e.toIdx);
+          const score = (points[e.fromIdx].degree || 0) + (points[e.toIdx].degree || 0);
+          scored.push({ idx, score });
         }
-        const order = points.slice().sort((a, b) => a.degree - b.degree);
-        miniCoords = { points, ea, eb, order };
+        scored.sort((a, b) => b.score - a.score);
+        const maxBackbone = Math.min(90, scored.length);
+        const backboneEdges = new Array(maxBackbone);
+        const backboneSet = new Set();
+        for (let i = 0; i < maxBackbone; i++) {
+          backboneEdges[i] = scored[i].idx;
+          backboneSet.add(scored[i].idx);
+        }
+        const order = points.slice().sort((a, b) => (a.isHub ? 1 : 0) - (b.isHub ? 1 : 0) || (a.degree - b.degree));
+        miniCoords = {
+          points,
+          idxById,
+          ea,
+          eb,
+          backboneEdges,
+          backboneSet,
+          order,
+          topHubIds,
+          minX,
+          maxX,
+          minY,
+          maxY,
+          spanX: Math.max(1e-3, maxX - minX),
+          spanY: Math.max(1e-3, maxY - minY),
+        };
         miniCacheKey = key;
       }
 
-      const w = Math.max(120, wrap.clientWidth || 220);
-      const h = Math.max(120, wrap.clientHeight || 170);
-      const dpr = Math.min(2, global.devicePixelRatio || 1);
-      if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
-        canvas.width = Math.round(w * dpr);
-        canvas.height = Math.round(h * dpr);
-      }
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, w, h);
-
-      let minX = Infinity;
-      let maxX = -Infinity;
-      let minY = Infinity;
-      let maxY = -Infinity;
-      for (let i = 0; i < miniCoords.points.length; i++) {
-        const p = miniCoords.points[i];
-        if (p.x < minX) minX = p.x;
-        if (p.x > maxX) maxX = p.x;
-        if (p.y < minY) minY = p.y;
-        if (p.y > maxY) maxY = p.y;
-      }
-      const pad = 12;
-      const hintEl = global.document.getElementById('home-minimap-hint');
-      const reserve = hintEl ? Math.min(h / 2, hintEl.offsetHeight + 10) : 0;
-      const drawH = h - reserve;
-      const spanX = Math.max(1e-3, maxX - minX);
-      const spanY = Math.max(1e-3, maxY - minY);
-      const scale = Math.min((w - pad * 2) / spanX, (drawH - pad * 2) / spanY);
-      const ox = (w - spanX * scale) / 2 - minX * scale;
-      const oy = (drawH - spanY * scale) / 2 - minY * scale;
-
-      const dark = global.document.documentElement.getAttribute('data-theme') === 'dark';
-      const count = miniCoords.points.length;
-      const unit = Math.max(0.45, Math.min(2.2, Math.sqrt((w * drawH) / (count * 22))));
-      const edgeAlpha = Math.max(0.06, Math.min(0.28, 60 / Math.max(1, miniCoords.ea.length)));
-      ctx.strokeStyle = dark ? ('rgba(139,148,158,' + edgeAlpha + ')') : ('rgba(101,109,118,' + edgeAlpha + ')');
-      ctx.lineWidth = Math.max(0.4, Math.min(0.8, unit * 0.5));
-      ctx.beginPath();
-      for (let k = 0; k < miniCoords.ea.length; k++) {
-        const pa = miniCoords.points[miniCoords.ea[k]];
-        const pb = miniCoords.points[miniCoords.eb[k]];
-        if (!pa || !pb) continue;
-        ctx.moveTo(pa.x * scale + ox, pa.y * scale + oy);
-        ctx.lineTo(pb.x * scale + ox, pb.y * scale + oy);
-      }
-      ctx.stroke();
-
-      const accent = readCssTokens().accent;
-      const selId = viewState && viewState.selectedNodeId;
-      for (let i = 0; i < miniCoords.order.length; i++) {
-        const p = miniCoords.order[i];
-        const cx = p.x * scale + ox;
-        const cy = p.y * scale + oy;
-        const rad = Math.min(6, unit * (1 + Math.sqrt(p.degree) * 0.28));
-        ctx.beginPath();
-        ctx.arc(cx, cy, rad, 0, Math.PI * 2);
-        ctx.fillStyle = colorForGroup(p.group);
-        ctx.globalAlpha = (count > 600 && p.degree <= 1) ? 0.55 : 1;
-        ctx.fill();
-        ctx.globalAlpha = 1;
-        if (selId && p.id === selId) {
-          ctx.beginPath();
-          ctx.arc(cx, cy, rad + 2.5, 0, Math.PI * 2);
-          ctx.strokeStyle = accent;
-          ctx.lineWidth = 1.6;
-          ctx.stroke();
-        }
+      paintHomeMiniMapFrame(wrap, canvas, global.performance ? global.performance.now() : Date.now());
+      stopHomeMiniMapLoop();
+      if (!isReducedMotion() && global.document.body && global.document.body.dataset.centerView === 'home') {
+        const tick = (ts) => {
+          if (!homeMiniCanvasEl || !homeMiniCanvasEl.isConnected || !global.document.body || global.document.body.dataset.centerView !== 'home') {
+            homeMiniRafId = null;
+            return;
+          }
+          if (homeMiniWrapEl.clientWidth > 20 && homeMiniWrapEl.clientHeight > 20) {
+            paintHomeMiniMapFrame(homeMiniWrapEl, homeMiniCanvasEl, ts);
+          }
+          homeMiniRafId = global.requestAnimationFrame(tick);
+        };
+        homeMiniRafId = global.requestAnimationFrame(tick);
       }
     }
 
@@ -2939,6 +3173,41 @@
       }
     }
 
+    function refitForDockResize(forceFit) {
+      if (!engine) return;
+      relayout(true);
+      if (forceFit || !engine._userCameraOverride) {
+        engine.fit({ animation: false });
+      }
+      rememberCamera();
+    }
+
+    function openAuditTab(subTab) {
+      auditSubTab = subTab === 'schema_mismatch' ? 'schema_mismatch' : 'conflict';
+      setWorkspaceTab('audit');
+    }
+
+    function getHealthSummary() {
+      const units = (intel && Array.isArray(intel.units)) ? intel.units.filter(u => u.isMacro) : [];
+      const cData = currentContradictionsData();
+      const cGroups = (cData && Array.isArray(cData.groups)) ? cData.groups : [];
+      const conflicts = cData
+        ? Number(cData.conflicts_count != null ? cData.conflicts_count : cGroups.filter(g => g.category !== 'schema_mismatch').length)
+        : (intel && intel.contradictions ? intel.contradictions.totalGroups : 0);
+      const mismatchGroups = cData
+        ? Number(cData.schema_mismatches_count != null ? cData.schema_mismatches_count : cGroups.filter(g => g.category === 'schema_mismatch').length)
+        : 0;
+      const mismatchRows = cData ? Number(cData.schema_mismatch_rows_count || 0) : 0;
+      return {
+        clusters: units.length,
+        conflicts,
+        mismatchGroups,
+        mismatchRows,
+        hasContradictions: Boolean(cData),
+        hasIntelligence: Boolean(intel),
+      };
+    }
+
     function setWorkspaceTab(tab) {
       const valid = ['detail', 'audit', 'paths', 'candidates'];
       workspaceTab = valid.includes(tab) ? tab : 'detail';
@@ -3045,6 +3314,7 @@
         contradictionsCache = { kbKey: kbRef, loading: false, data: normalizeClientContradictions(), error: String(err), fetchedAt: Date.now() };
       }
       updateAuditBadge();
+      if (typeof hooks.onHomeHealthChanged === 'function') hooks.onHomeHealthChanged();
       if (workspaceTab === 'audit') renderEntityWorkspace(lastEntityDetail);
       if (workspaceTab === 'detail' && (!lastEntityDetail || lastEntityDetail.error || !lastEntityDetail.id)) renderEntityWorkspace(lastEntityDetail);
     }
@@ -3076,6 +3346,9 @@
 
     function selectEntityFromWorkspace(id) {
       if (!id) return;
+      if (typeof global.restoreEntityDockIfMaximized === 'function') {
+        global.restoreEntityDockIfMaximized();
+      }
       if (typeof global.selectEntity === 'function') {
         global.selectEntity(id);
       } else {
@@ -3926,6 +4199,9 @@
       openWitnessSubgraph,
       renderEntityWorkspace,
       setWorkspaceTab,
+      openAuditTab,
+      getHealthSummary,
+      ensureContradictionsLoaded,
       getWorkspaceTab: () => workspaceTab,
       setDockView,
       getDockView: () => dockView,
@@ -3963,9 +4239,12 @@
       renderNodeGuideInto,
       getInsightLists,
       drawHomeMiniMap,
+      setHomeMiniMapHover,
+      stopHomeMiniMapLoop,
       updateNodeLabel,
       relayout,
       relayoutPreservingCamera,
+      refitForDockResize,
       zoomBy,
       fitContext,
       resetCamera,

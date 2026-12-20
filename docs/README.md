@@ -30,7 +30,7 @@ docs/
 │   ├── JEV_SHADOW_EVALUATION_DESIGN.md    # Jev shadow 전용(필터·하이브리드 제거), 정기 평가의 엔티티 쌍 검토 백엔드 구현(→ GRAPH_BUNDLE_REVIEW.md §5.5), 이용자 판정 프런트엔드·R7 미구현, 평가 결과 JEV_EVALUATION.md
 │   ├── KNOWLEDGE_FEDERATION_DESIGN.md     # 서버 간 지식 연합, KF0–KF6 구현, 남은 일 KA1–KA5, 루트 페이지 최근 활동 형태는 design/prototypes/recent_activity_prototypes.html 평가 대기(KD15)
 │   ├── MULTI_ACCOUNT_NAMESPACE_AND_SINGLE_FQDN_DESIGN.md  # P0–P7 구현, 남은 계획은 폐기(2026-11-19): /explore 통합 뷰는 /directory·/themes로, 계정 간 발행 본문은 기여로 대체
-│   ├── PERMALINK_UNIFICATION_DESIGN.md    # 문서·노트의 고유 주소 /silvercord/{주소 토큰}(ActivityPub 종류 전용), 엔티티 주소 /entity/{주소 토큰}, 용어 규칙(엔티티·노드·그래프·관계), 소유자 결정 완료(2026-11-23), 일부 구현(→ implementation/PERMALINKS.md)
+│   ├── PERMALINK_UNIFICATION_DESIGN.md    # 문서·노트의 고유 주소 /silvercord/{주소 토큰}(ActivityPub 종류 전용), 엔티티 주소 /entity/{주소 토큰}, 용어 규칙(엔티티·노드·그래프·관계), Rev. 6 재설계 확정(2026-12-20, `PR-D1`–`PR-D6`: 단일 주소 `U7` 복원·`U8` 표현 하위 경로·레거시 웹 경로 제거·A3 일괄 백필 폐기·노트 뷰 보완·식별자 2계층 유지, `PU1`–`PU5` 구현 대기; 현재 상태 → implementation/PERMALINKS.md)
 │   ├── PUBLIC_DOMAIN_BLOCK_LIST_DESIGN.md  # [폐기/대체됨] 구 `federation_domain_blocks` 기반 공개 차단 목록 제안 — `FEDERATED_SERVER_MANAGEMENT_DESIGN.md`(`SD6`) 및 `FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`(`FN7b`)로 대체됨
 │   ├── RAUTHY_AUTH_CUTOVER_DESIGN.md      # [폐기/대체됨] 구 Rauthy 사이드카 전환 설계 — `BUILTIN_MCP_OAUTH21_AND_RAUTHY_RETIREMENT_DESIGN.md` (`BO1`–`BO9`)로 완전 대체 및 퇴역
 │   ├── SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md  # 공유 지식베이스·컬렉션 테마 초안 (CT 결정), 작업 기준 시각 프로토타입은 design/prototypes/console_modern_prototype.html (지식 연합·콘솔 배치 설계와 공용)

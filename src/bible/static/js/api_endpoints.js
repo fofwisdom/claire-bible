@@ -7,7 +7,6 @@
     "kb.documentSeen": "/document/seen",
     "kb.documentPin": "/document/pin",
     "kb.documentTitle": "/document/title",
-    "kb.documentExport": "/document/export",
     "kb.documentPresentation": "/document/presentation",
     "kb.documentPresentationGenerate": "/document/presentation/generate",
     "kb.share": "/share",

@@ -14,13 +14,11 @@ from ..extract.renditions_and_routing_prep import SEALED_SPEC as _RENDITIONS_SPE
 from ..federation.client_prep import SEALED_SPEC as _FEDERATION_CLIENT_SPEC
 from ..federation.fedify_phase3_prep import SEALED_SPEC as _FEDIFY_PHASE3_SPEC
 from ..store.embedding_evolution_prep import SEALED_SPEC as _EMBEDDING_SPEC
-from ..store.permalinks_prep import SEALED_SPEC as _PERMALINKS_SPEC
 from .roadmap_infra_prep import SEALED_SPEC as _ROADMAP_INFRA_SPEC
 
-EXPECTED_PREPARED_ITEMS: Final[frozenset[int]] = frozenset({1, 2, 3, 4, 5, 8, 9})
+EXPECTED_PREPARED_ITEMS: Final[frozenset[int]] = frozenset({2, 3, 4, 5, 8, 9})
 
 SEALED_PREPARATION_SPECS: Final[tuple[SealedFeatureSpec, ...]] = (
-    _PERMALINKS_SPEC,
     _MCP_SPEC,
     _ACCOUNT_LIMIT_SPEC,
     _FEDERATION_CLIENT_SPEC,

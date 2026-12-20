@@ -5544,6 +5544,20 @@ def _document_minhash_json(doc: Document) -> str | None:
     return json.dumps(sig) if sig else None
 
 
+def _ensure_permalink_row(conn: sqlite3.Connection, kind: str, target: str, *, kb_id: int, entity_type: str | None = None, norm_name: str | None = None) -> None:
+    """Make the address row of a new document or entity inside the open write transaction. A database without the registry table has no row to make."""
+    from . import permalinks
+
+    try:
+        if kind == "entity":
+            permalinks.ensure(conn, "entity", target, kb_id=kb_id, identity=permalinks.entity_identity(str(entity_type or ""), str(norm_name or "")))
+        else:
+            permalinks.ensure_document(conn, target, kb_id)
+    except sqlite3.OperationalError as exc:
+        if "no such table" not in str(exc):
+            raise
+
+
 def insert_document(conn: sqlite3.Connection, doc: Document, kb_id: int = 0, *, extraction_status: str = "extracted", raw_chars: int | None = None) -> None:
     status_val = str(extraction_status or "extracted")
     if status_val not in DOCUMENT_EXTRACTION_STATUSES:
@@ -5586,6 +5600,8 @@ def insert_document(conn: sqlite3.Connection, doc: Document, kb_id: int = 0, *, 
             key, SOURCE_ID_VERSION if key is not None else None,
         ),
     )
+    # The address token is made with the row, in the same transaction (PERMALINK_UNIFICATION_DESIGN.md Section 11, PR-D1): a read of the document never has to write.
+    _ensure_permalink_row(conn, "document", doc.id, kb_id=int(kb_id))
     conn.commit()
 
 
@@ -6338,6 +6354,7 @@ def upsert_entity(
             "INSERT INTO entities_fts(entity_id,name,body) VALUES (?,?,?)",
             (ent.id, ent.name, body),
         )
+        _ensure_permalink_row(conn, "entity", ent.id, kb_id=int(kb_id), entity_type=ent.type, norm_name=ent.norm_name)
         if commit:
             conn.commit()
 

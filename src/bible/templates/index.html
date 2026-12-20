@@ -208,10 +208,27 @@
               </div>
               <p id="home-kb-desc" class="home-kb-desc" hidden></p>
               <p id="home-facts" class="home-facts" role="status" aria-live="polite"></p>
+              <div id="home-health-strip" class="uh-health-grid" role="group" data-i18n-aria-label="home.health.aria" aria-label="${t:home.health.aria}" hidden>
+                <button type="button" class="uh-health-cell" id="home-health-clusters-btn" data-home-health="clusters">
+                  <span class="uh-health-val" id="home-health-clusters-val">—</span>
+                  <span class="uh-health-lbl" data-i18n="home.health.clusters">${t:home.health.clusters}</span>
+                </button>
+                <button type="button" class="uh-health-cell" id="home-health-conflicts-btn" data-home-health="conflicts">
+                  <span class="uh-health-val" id="home-health-conflicts-val">—</span>
+                  <span class="uh-health-lbl" data-i18n="home.health.conflicts">${t:home.health.conflicts}</span>
+                </button>
+                <button type="button" class="uh-health-cell" id="home-health-mismatches-btn" data-home-health="mismatches">
+                  <span class="uh-health-val" id="home-health-mismatches-val">—</span>
+                  <span class="uh-health-lbl" data-i18n="home.health.mismatches">${t:home.health.mismatches}</span>
+                </button>
+              </div>
             </div>
             <div class="home-cards">
           <section class="home-card" id="home-recent" aria-labelledby="home-recent-title" hidden>
-            <header><h2 id="home-recent-title" data-i18n="home.recent.title">Recent ingestion</h2></header>
+            <header>
+              <h2 id="home-recent-title" data-i18n="home.recent.title">Recent ingestion</h2>
+              <button type="button" class="home-card-link" id="home-recent-all-btn" data-i18n="home.recent.view_all" onclick="setCenterView('reader')">${t:home.recent.view_all}</button>
+            </header>
             <div id="home-recent-list" role="list"></div>
           </section>
           <section class="home-card home-mapcard" id="home-map" aria-labelledby="home-map-title" hidden>
@@ -222,9 +239,18 @@
             <div class="home-map-body">
               <div class="home-mini" id="home-minimap" role="button" tabindex="0" onclick="openEntitiesWithGraphDock()" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openEntitiesWithGraphDock();}">
                 <canvas id="home-minimap-canvas"></canvas>
-                <div class="home-mini-hint" id="home-minimap-hint" data-i18n="home.map.mini_hint">Click to open the full interactive graph</div>
+                <div class="uh-minimap-legend" id="home-minimap-legend" aria-hidden="true">
+                  <span class="uh-legend-item"><span class="uh-legend-dot hub"></span><span data-i18n="home.map.legend_hub">${t:home.map.legend_hub}</span></span>
+                  <span class="uh-legend-item"><span class="uh-legend-dot"></span><span data-i18n="home.map.legend_entity">${t:home.map.legend_entity}</span></span>
+                </div>
+                <div class="home-mini-hint" id="home-minimap-hint" data-i18n="home.map.mini_hint">${t:home.map.mini_hint}</div>
               </div>
-              <div class="home-map-cols" id="home-map-lists">
+              <div class="uh-map-tabs" id="home-map-tabs" role="tablist" data-i18n-aria-label="home.map.tabs_aria" aria-label="${t:home.map.tabs_aria}">
+                <button type="button" class="ws-btn ws-btn-sm" role="tab" aria-selected="false" data-home-map-tab="hubs" data-i18n="home.map.tab_hubs">${t:home.map.tab_hubs}</button>
+                <button type="button" class="ws-btn ws-btn-sm" role="tab" aria-selected="false" data-home-map-tab="bridges" data-i18n="home.map.tab_bridges">${t:home.map.tab_bridges}</button>
+                <button type="button" class="ws-btn ws-btn-sm" role="tab" aria-selected="false" data-home-map-tab="recent" data-i18n="home.map.tab_recent">${t:home.map.tab_recent}</button>
+              </div>
+              <div class="home-map-cols" id="home-map-lists" data-map-view="all">
                 <div class="home-map-col" id="home-map-col-hubs" data-map-list="hubs">
                   <div class="home-map-col-head"><span data-i18n="home.map.hubs">Hubs</span><span class="home-map-col-sub" data-i18n="home.map.hubs_sub">Most connections</span></div>
                   <div class="home-map-col-rows" id="home-map-hubs-rows" role="list"></div>
@@ -488,8 +514,8 @@
     <div id="entity-dock-head" class="entity-dock-head">
       <strong class="entity-dock-title" data-i18n="ws.dock.title">${t:ws.dock.title}</strong>
       <div class="entity-dock-tools">
-        <button id="dock-width-toggle" type="button" class="ws-btn ws-btn-sm" aria-pressed="false" onclick="toggleEntityDockWidth()" data-i18n="ws.dock.width_wide">${t:ws.dock.width_wide}</button>
-        <button id="entity-dock-close" type="button" class="ws-btn ws-btn-sm" onclick="closeEntityDock()" aria-label="${t:ws.dock.close}" title="${t:ws.dock.close}"><svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
+        <button id="dock-width-toggle" type="button" class="ws-btn ws-btn-sm entity-dock-icon-btn" aria-pressed="false" onclick="toggleEntityDockWidth()" title="${t:ws.dock.width_wide_title}" aria-label="${t:ws.dock.width_wide_title}"><svg id="dock-width-toggle-icon" class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.5 2.5h4v4M13.5 2.5 9 7M6.5 13.5h-4v-4M2.5 13.5 7 9"/></svg></button>
+        <button id="entity-dock-close" type="button" class="ws-btn ws-btn-sm entity-dock-icon-btn" onclick="closeEntityDock()" aria-label="${t:ws.dock.close}" title="${t:ws.dock.close}"><svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
       </div>
     </div>
     <div id="dock-tabs" class="dock-tabs" role="tablist" aria-label="${t:ws.dock.aria}">

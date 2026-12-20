@@ -104,10 +104,14 @@ test('tablet and desktop layouts do not squeeze the graph into three fixed colum
   await expect(page.locator('#worktabs')).toBeHidden();
   await expect(page.locator('#bar #ctxbtn, #bar #morebtn')).toHaveCount(0);
   await expect(page.locator('#graphdocnav')).toBeHidden();
-  await expect(page.locator('#docs')).toBeVisible();
   await expect(page.locator('body')).toHaveAttribute('data-center-view', 'home');
+  // 홈 has no side panes: #docs, #detailpane, and #entity-dock are hidden.
+  await expect(page.locator('#docs')).toBeHidden();
+  await expect(page.locator('#detailpane')).toBeHidden();
+  await expect(page.locator('#entity-dock')).toBeHidden();
   await expect(page.locator('#homewrap')).toBeVisible();
   await page.locator('#centertab-graph').click();
+  await expect(page.locator('#docs')).toBeVisible();
   await expect(page.locator('#entity-workspace')).toBeVisible();
   await expect(page.locator('#detailpane')).toBeHidden();
   const dock = page.locator('#entity-dock');
@@ -161,7 +165,8 @@ test('context panel stays closed without selection, opens on demand, and has one
   await expect(detailPane).toHaveAttribute('aria-hidden', 'true');
   await expect(page.locator('#bar #ctxbtn, #bar #morebtn')).toHaveCount(0);
 
-  // 2. Open a document in reader -> #detailpane opens on demand (>= 300px). While it is open, its own close button is the only visible control for it.
+  // 2. Open a document in reader -> #detailpane opens on demand (>= 300px). While it is open, its own close button is the only visible control for it. 홈 hides #docs, so the test enters 문서 first.
+  await page.locator('#centertab-reader').click();
   await page.locator('.docitem').first().click();
   await expect(page.locator('body')).not.toHaveClass(/ctx-closed/);
   await expect(detailPane).toBeVisible();
@@ -912,6 +917,8 @@ test('retired decision stream UI and heatmap matrix artifacts are absent on comp
   await expect(page.locator('#matrix-legend')).toHaveCount(0);
   await expect(page.locator('#matrix-cell-inspect-bar')).toHaveCount(0);
 
+  // 홈 hides #docs, so the test enters 문서 to reach the document list.
+  await page.locator('#centertab-reader').click();
   const doc2Item = page.locator('#doclist .docitem').filter({ hasText: '테스트 문서 2' });
   await expect(doc2Item).toBeVisible();
   await doc2Item.click();
@@ -1356,6 +1363,7 @@ test('opening a pending document enters the factual cockpit and auto-opens reade
   });
 
   await waitForClaire(page);
+  await page.locator('#centertab-reader').click();
   const doc2Item = page.locator('#doclist .docitem').filter({ hasText: '테스트 문서 2' });
   await expect(doc2Item).toBeVisible();
   await doc2Item.click();
@@ -1519,10 +1527,11 @@ test.describe('document list with server pages', () => {
     await expect.poll(() => page.locator('#doclist').evaluate(el => el.scrollTop)).toBe(0);
     await expect(page.locator('#listtopbtn')).toBeHidden();
 
-    // Switching back to home keeps the document list and its rendered rows.
+    // Switching back to home keeps the document list and its rendered rows in the DOM, but 홈 hides #docs.
     await page.evaluate(() => setCenterView('home'));
     await expect(page.locator('#docs')).toHaveAttribute('data-list', 'docs');
-    await expect(page.locator('#doclist')).toBeVisible();
+    await expect(page.locator('#docs')).toBeHidden();
+    await expect(page.locator('#doclist')).toBeHidden();
     await expect(items).toHaveCount(68);
     expect(pageErrors).toEqual([]);
   });
@@ -2156,17 +2165,23 @@ test('narrow screen botnav switches views and opens list drawer and context bott
   await expect(page.locator('#centertab-group')).toBeHidden();
   await expect(page.locator('#palettetrigger')).toBeVisible();
   await expect(page.locator('#botnav-home')).toBeVisible();
-  await expect(page.locator('#botnav-list')).toBeVisible();
   await expect(page.locator('#botnav-reader')).toBeVisible();
   await expect(page.locator('#botnav-graph')).toBeVisible();
-  await expect(page.locator('#botnav-context')).toBeVisible();
 
   await page.locator('#botnav-home').click();
   await expect(page.locator('body')).toHaveAttribute('data-center-view', 'home');
   await expect(page.locator('#homewrap')).toBeVisible();
   await expect(page.locator('#botnav-home')).toHaveAttribute('aria-current', 'page');
+  // 홈 has no list pane and no context panel, so the list and context buttons are hidden.
+  await expect(page.locator('#botnav-list')).toBeHidden();
+  await expect(page.locator('#botnav-context')).toBeHidden();
+  await expect(page.locator('#docs')).toBeHidden();
 
-  // Open list drawer, check modal dialog semantics and inert center, then close via Escape.
+  // Open list drawer in 문서, check modal dialog semantics and inert center, then close via Escape.
+  await page.locator('#botnav-reader').click();
+  await expect(page.locator('body')).toHaveAttribute('data-center-view', 'reader');
+  await expect(page.locator('#botnav-list')).toBeVisible();
+  await expect(page.locator('#botnav-context')).toBeVisible();
   const listBtn = page.locator('#botnav-list');
   await listBtn.click();
   const docs = page.locator('#docs');
@@ -2249,17 +2264,16 @@ test('home overview knowledge map lists, entity context selection, mini map, and
   expect(miniBox.width).toBeGreaterThan(50);
   expect(miniBox.height).toBeGreaterThan(50);
 
-  // Clicking an entity row opens the context panel without leaving the home view.
+  // Clicking an entity row opens 엔티티 with the graph dock and the entity detail: 홈 has no context panel.
   await hubRows.nth(0).click();
-  await expect(page.locator('body')).toHaveAttribute('data-center-view', 'home');
-  await expect(page.locator('body')).not.toHaveClass(/ctx-closed/);
-  await expect(page.locator('#panel')).toContainText('허브 엔티티');
-  // The open context panel makes the home container narrow, so User Home shows its tabs. The knowledge base tab is selected because the person used that panel, and the mini map stays visible.
-  await expect(page.locator('#home-tab-kb')).toBeVisible();
-  await expect(page.locator('#home-tab-kb')).toHaveAttribute('aria-selected', 'true');
-  await expect(page.locator('#home-minimap')).toBeVisible();
+  await expect(page.locator('body')).toHaveAttribute('data-center-view', 'graph');
+  await expect(page.locator('#entity-dock')).toHaveAttribute('aria-hidden', 'false');
+  await expect(page.locator('#entws-body h1.entws-hero-title')).toContainText('허브 엔티티');
 
-  // Clicking the mini map opens the interactive graph view.
+  // Back on 홈, clicking the mini map opens the interactive graph view.
+  await page.locator('#centertab-home').click();
+  await expect(page.locator('body')).toHaveAttribute('data-center-view', 'home');
+  await expect(page.locator('#home-minimap')).toBeVisible();
   await page.locator('#home-minimap').click();
   await expect(page.locator('body')).toHaveAttribute('data-center-view', 'graph');
   await expect(page.locator('#netwrap')).toBeVisible();
@@ -2296,6 +2310,7 @@ test.describe('document context panel (HW-3)', () => {
     page.on('pageerror', error => pageErrors.push(error.message));
     await page.setViewportSize({ width: 1280, height: 800 });
     await waitForClaire(page);
+    await page.locator('#centertab-reader').click();
 
     // 1. Open doc-page-1 from the document list (has summary, detail, and shared entity across 40 docs)
     const docPage1 = page.locator('#doclist .docitem').filter({ hasText: '페이징 자료 01' });
@@ -2477,6 +2492,7 @@ test.describe('document context panel (HW-3)', () => {
     page.on('pageerror', error => pageErrors.push(error.message));
     await page.setViewportSize({ width: 1280, height: 800 });
     await waitForClaire(page);
+    await page.locator('#centertab-reader').click();
 
     // 1. Select document 1 in document list and verify local graph in Links tab
     await page.locator('#doclist .docitem').filter({ hasText: '테스트 문서 1' }).click();
@@ -2614,6 +2630,7 @@ test.describe('document context panel (HW-3)', () => {
     page.on('pageerror', error => pageErrors.push(error.message));
     await page.setViewportSize({ width: 1280, height: 800 });
     await waitForClaire(page);
+    await page.locator('#centertab-reader').click();
 
     // 1. Open test document 1 in reader
     await page.locator('#doclist .docitem').filter({ hasText: '테스트 문서 1' }).click();
@@ -2813,6 +2830,7 @@ test.describe('document context panel (HW-3)', () => {
     expect(await page.evaluate(() => typeof window.renderPlainText + ' ' + typeof window.applyMathRendering)).toBe('function function');
 
     // doc-page-1 has a summary and a body: the summary is one paragraph of plain text, the body is the HTML of the server.
+    await page.locator('#centertab-reader').click();
     await page.locator('#doclist .docitem').filter({ hasText: '페이징 자료 01' }).click();
     await expect(page.locator('#reader')).toHaveAttribute('aria-busy', 'false');
     const blocks = page.locator('#rbody .doc-content');
@@ -2863,23 +2881,23 @@ test.describe('document context panel (HW-3)', () => {
     await expect(entws.locator('h1.entws-hero-title')).toContainText('온톨로지 개요');
     await expect(hubRows).toHaveCount(5);
 
-    // 4. In home view, clicking an entity row in the home knowledge map opens entity detail in #panel and preserves home view (#listswitch is retired)
+    // 4. In home view (no side panes), clicking an entity row in the home knowledge map opens 엔티티 with the graph dock and the entity detail.
     await page.locator('#centertab-home').click();
     await expect(page.locator('body')).toHaveAttribute('data-center-view', 'home');
-    await expect(page.locator('body')).toHaveClass(/ctx-closed/);
-    await expect(page.locator('#docs')).toHaveAttribute('data-list', 'docs');
+    await expect(page.locator('#docs')).toBeHidden();
+    await expect(page.locator('#detailpane')).toBeHidden();
 
     const homeHubRow = page.locator('#home-map-hubs-rows .home-map-row').first();
     await expect(homeHubRow).toBeVisible();
     await homeHubRow.click();
-    await expect(page.locator('body')).toHaveAttribute('data-center-view', 'home');
-    await expect(page.locator('body')).not.toHaveClass(/ctx-closed/);
-    await expect(page.locator('#panel h2')).toContainText('허브 엔티티');
+    await expect(page.locator('body')).toHaveAttribute('data-center-view', 'graph');
+    await expect(page.locator('#entity-dock')).toHaveAttribute('aria-hidden', 'false');
+    await expect(entws.locator('h1.entws-hero-title')).toContainText('허브 엔티티');
 
-    // Press Escape deselects entity in home view and closes context panel
+    // Press Escape deselects the entity and restores the ontology overview
     await page.keyboard.press('Escape');
-    await expect(page.locator('body')).toHaveAttribute('data-center-view', 'home');
-    await expect(page.locator('body')).toHaveClass(/ctx-closed/);
+    await expect(page.locator('body')).toHaveAttribute('data-center-view', 'graph');
+    await expect(entws.locator('h1.entws-hero-title')).toContainText('온톨로지 개요');
 
     // 5. In reader view, entity detail displays back link to document context panel
     await page.locator('#centertab-reader').click();
@@ -2978,23 +2996,22 @@ test.describe('document context panel (HW-3)', () => {
     await page.evaluate(() => renderGraphInsights());
     await expect(entws.locator('h1.entws-hero-title')).toContainText('온톨로지 개요');
 
-    // 11. Cross-view verification: return to home view, select entity, press Escape closes panel
+    // 11. Cross-view verification: return to home view (no side panes), select an entity in the knowledge map, and Escape restores the overview in 엔티티
     await page.locator('#centertab-home').click();
     await expect(page.locator('body')).toHaveAttribute('data-center-view', 'home');
-    await expect(page.locator('body')).toHaveClass(/ctx-closed/);
+    await expect(page.locator('#docs')).toBeHidden();
+    await expect(page.locator('#detailpane')).toBeHidden();
 
     const homeMapRows = page.locator('#home-map-hubs-rows .home-map-row');
     await expect(homeMapRows.first()).toBeVisible();
     await homeMapRows.first().click();
-    await expect(page.locator('body')).toHaveAttribute('data-center-view', 'home');
-    await expect(page.locator('body')).not.toHaveClass(/ctx-closed/);
-    await expect(page.locator('#panel h2')).toContainText('허브 엔티티');
-    await expect(page.locator('#panel .backlink')).toBeHidden();
+    await expect(page.locator('body')).toHaveAttribute('data-center-view', 'graph');
+    await expect(entws.locator('h1.entws-hero-title')).toContainText('허브 엔티티');
+    await expect(page.locator('#entws-body .backlink')).toHaveCount(0);
 
     await page.keyboard.press('Escape');
-    await expect(page.locator('body')).toHaveAttribute('data-center-view', 'home');
-    await expect(page.locator('body')).toHaveClass(/ctx-closed/);
-    await expect(page.locator('#panel .ctx-doc-head')).toBeHidden();
+    await expect(page.locator('body')).toHaveAttribute('data-center-view', 'graph');
+    await expect(entws.locator('h1.entws-hero-title')).toContainText('온톨로지 개요');
 
     expect(pageErrors).toEqual([]);
   });
@@ -3010,19 +3027,25 @@ test.describe('document context panel (HW-3)', () => {
     await expect(page.locator('body')).toHaveAttribute('data-center-view', 'home');
     await expect(page.locator('body')).not.toHaveClass(/drawer-open/);
     await openHomeKnowledgeTab(page);
+    await expect(page.locator('#botnav-list')).toBeHidden();
+    await expect(page.locator('#botnav-context')).toBeHidden();
 
+    // 홈 has no context sheet: an entity row opens 엔티티 with the entity detail.
     const homeMapHubRow = page.locator('#home-map-hubs-rows .home-map-row').first();
     await expect(homeMapHubRow).toBeVisible();
     await homeMapHubRow.click();
 
-    await expect(page.locator('body')).toHaveAttribute('data-center-view', 'home');
-    await expect(page.locator('body')).toHaveClass(/drawer-open/);
-    await expect(page.locator('#panel h2')).toContainText('허브 엔티티');
+    await expect(page.locator('body')).toHaveAttribute('data-center-view', 'graph');
+    await expect(page.locator('#entws-body h1.entws-hero-title')).toContainText('허브 엔티티');
 
-    // Press Escape on mobile deselects entity and closes bottom sheet
+    // Press Escape on mobile deselects the entity; the dock sheet that opened with the entity closes with its own button.
     await page.keyboard.press('Escape');
-    await expect(page.locator('body')).toHaveAttribute('data-center-view', 'home');
+    await expect(page.locator('body')).toHaveAttribute('data-center-view', 'graph');
     await expect(page.locator('body')).not.toHaveClass(/drawer-open/);
+    if ((await page.locator('#entity-dock').getAttribute('aria-hidden')) === 'false') {
+      await page.locator('#entity-dock-close').click();
+      await expect(page.locator('#entity-dock')).toHaveAttribute('aria-hidden', 'true');
+    }
 
     // 2. In mobile Entity mode, #entws-body shows the ontology overview and #botnav-context opens #entity-dock
     await page.locator('#botnav-graph').click();
@@ -3150,6 +3173,7 @@ test.describe('command palette (HW-7)', () => {
     await expect(page.locator('#bar input')).toHaveCount(0);
 
     // Documents: the filter is below the list switch. "/" is text in the field and is not a shortcut. Ctrl+K opens the palette from the field too.
+    await page.locator('#centertab-reader').click();
     const q = page.locator('#docs #q');
     await expect(q).toBeVisible();
     await expect(q).toHaveAttribute('placeholder', /제목·초록/);
@@ -3227,6 +3251,7 @@ test('the home button from the reader view goes to the home view without the gra
   page.on('pageerror', error => pageErrors.push(error.message));
   await page.setViewportSize({ width: 1400, height: 900 });
   await waitForClaire(page);
+  await page.locator('#centertab-reader').click();
   await page.locator('#doclist .docitem').first().click();
   await expect(page.locator('body')).toHaveAttribute('data-center-view', 'reader');
   // Record each value of data-center-view from here.
@@ -3251,7 +3276,8 @@ test('WebUI purge menu and command palette dry-run and purge a document for owne
   await authenticateWithCookie(page, 'e2e-purgedoc1-token-0123456789abc', '/');
   await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
 
-  // 1. Open doc-1 in reader, then open hamburger menu and check retired #dedupbtn absence and #purgebtn visibility.
+  // 1. Open doc-1 in reader (홈 has no list pane), then open hamburger menu and check retired #dedupbtn absence and #purgebtn visibility.
+  await page.locator('#centertab-reader').click();
   await page.locator('#doclist .docitem').filter({ hasText: '테스트 문서 1' }).first().click();
   await expect(page.locator('body')).toHaveAttribute('data-center-view', 'reader');
   await page.locator('#hamburger-btn').click();

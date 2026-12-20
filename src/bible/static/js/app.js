@@ -781,21 +781,38 @@ let entityDockOpen = Boolean(
 let entityDockWide = false;
 try { entityDockWide = localStorage.getItem('claireEntityDockWide') === '1'; } catch (_) {}
 
+const DOCK_ICON_MAXIMIZE_D = 'M9.5 2.5h4v4M13.5 2.5 9 7M6.5 13.5h-4v-4M2.5 13.5 7 9';
+const DOCK_ICON_RESTORE_D = 'M9 7h4V3M9 7l4.5-4.5M7 9H3v4M7 9l-4.5 4.5';
+
+function setDockWidthToggleIcon(maximized){
+  const svg = document.getElementById('dock-width-toggle-icon');
+  if(!svg) return;
+  let path = svg.querySelector('path');
+  if(!path){
+    path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    svg.replaceChildren(path);
+  }
+  path.setAttribute('d', maximized ? DOCK_ICON_RESTORE_D : DOCK_ICON_MAXIMIZE_D);
+}
+
 function syncEntityDockUI(){
   const isNarrow = compactMQ.matches || mobileMQ.matches;
   const dockEl = document.getElementById('entity-dock');
+  const docsEl = document.getElementById('docs');
+  const entwsEl = document.getElementById('entity-workspace');
   const toggleBtn = document.getElementById('toggle-entity-dock-btn');
   const toggleLbl = document.getElementById('toggle-entity-dock-label');
   const widthBtn = document.getElementById('dock-width-toggle');
   const onGraph = (centerView === 'graph');
+  const maximized = onGraph && entityDockOpen && entityDockWide;
   document.body.classList.toggle('entity-dock-open', onGraph && entityDockOpen);
   document.body.classList.toggle('entity-dock-closed', !onGraph || !entityDockOpen);
-  document.body.classList.toggle('entity-dock-wide', onGraph && entityDockOpen && entityDockWide);
+  document.body.classList.toggle('entity-dock-wide', maximized);
   if(dockEl){
     const visible = onGraph && entityDockOpen;
     dockEl.setAttribute('aria-hidden', visible ? 'false' : 'true');
     dockEl.inert = !visible;
-    if(isNarrow && visible){
+    if((isNarrow || maximized) && visible){
       dockEl.setAttribute('role', 'dialog');
       dockEl.setAttribute('aria-modal', 'true');
     } else {
@@ -803,14 +820,56 @@ function syncEntityDockUI(){
       dockEl.removeAttribute('aria-modal');
     }
   }
+  if(onGraph && maximized){
+    if(docsEl){ docsEl.setAttribute('aria-hidden', 'true'); docsEl.inert = true; }
+    if(entwsEl){ entwsEl.setAttribute('aria-hidden', 'true'); entwsEl.inert = true; }
+  } else if(onGraph){
+    if(entwsEl){ entwsEl.setAttribute('aria-hidden', 'false'); entwsEl.inert = false; }
+  }
   if(toggleBtn){
     toggleBtn.setAttribute('aria-pressed', (onGraph && entityDockOpen) ? 'true' : 'false');
     if(toggleLbl) toggleLbl.textContent = tr((onGraph && entityDockOpen) ? 'ws.dock.close' : 'ws.dock.open');
   }
   if(widthBtn){
+    const titleText = tr(entityDockWide ? 'ws.dock.width_default_title' : 'ws.dock.width_wide_title');
     widthBtn.setAttribute('aria-pressed', entityDockWide ? 'true' : 'false');
-    widthBtn.textContent = tr(entityDockWide ? 'ws.dock.width_default' : 'ws.dock.width_wide');
+    widthBtn.setAttribute('title', titleText);
+    widthBtn.setAttribute('aria-label', titleText);
+    setDockWidthToggleIcon(entityDockWide);
   }
+}
+
+function refitGraphAfterDockResize(forceFit = true){
+  const wg = WG();
+  if(wg && typeof wg.refitForDockResize === 'function'){
+    wg.refitForDockResize(forceFit);
+    rememberGraphCamera();
+  } else {
+    relayoutPreservingCamera();
+  }
+}
+
+function scheduleGraphRefitAfterDockResize(forceFit = true){
+  refitGraphAfterDockResize(forceFit);
+  requestAnimationFrame(() => {
+    refitGraphAfterDockResize(forceFit);
+    requestAnimationFrame(() => {
+      refitGraphAfterDockResize(forceFit);
+    });
+  });
+  setTimeout(() => {
+    refitGraphAfterDockResize(forceFit);
+  }, 240);
+}
+
+function restoreEntityDockIfMaximized(){
+  if(!entityDockWide) return false;
+  entityDockWide = false;
+  try { localStorage.setItem('claireEntityDockWide', '0'); } catch (_) {}
+  syncEntityDockUI();
+  syncWorkspaceLayout();
+  scheduleGraphRefitAfterDockResize(true);
+  return true;
 }
 
 function openEntityDock(opts = {}){
@@ -831,6 +890,10 @@ function openEntityDock(opts = {}){
 }
 function closeEntityDock(){
   entityDockOpen = false;
+  if(entityDockWide){
+    entityDockWide = false;
+    try { localStorage.setItem('claireEntityDockWide', '0'); } catch (_) {}
+  }
   syncEntityDockUI();
   syncWorkspaceLayout();
 }
@@ -842,7 +905,8 @@ function toggleEntityDockWidth(){
   entityDockWide = !entityDockWide;
   try { localStorage.setItem('claireEntityDockWide', entityDockWide ? '1' : '0'); } catch (_) {}
   syncEntityDockUI();
-  requestAnimationFrame(() => { relayoutPreservingCamera(); });
+  syncWorkspaceLayout();
+  scheduleGraphRefitAfterDockResize(true);
 }
 function toggleEntwsFilters(){
   const btn = document.getElementById('entws-filter-toggle');
@@ -865,6 +929,7 @@ window.openEntityDock = openEntityDock;
 window.closeEntityDock = closeEntityDock;
 window.toggleEntityDock = toggleEntityDock;
 window.toggleEntityDockWidth = toggleEntityDockWidth;
+window.restoreEntityDockIfMaximized = restoreEntityDockIfMaximized;
 window.toggleEntwsFilters = toggleEntwsFilters;
 window.openEntitiesWithGraphDock = openEntitiesWithGraphDock;
 
@@ -1241,11 +1306,15 @@ function syncWorkspaceLayout(){
     const b = document.getElementById(id);
     if(b) b.hidden = ctxShown || !hasContext();
   });
+  const onHome = (centerView === 'home');
   const docsPane = document.getElementById('docs');
-  const docOpenNarrow = mobileMQ.matches && typeof docDrawerOpen !== 'undefined' && docDrawerOpen;
-  const ctxOpenNarrow = mobileMQ.matches && isDrawerActive;
+  const docOpenNarrow = !onHome && mobileMQ.matches && typeof docDrawerOpen !== 'undefined' && docDrawerOpen;
+  const ctxOpenNarrow = !onHome && mobileMQ.matches && isDrawerActive;
   if(docsPane){
-    if(!mobileMQ.matches){
+    if(onHome){
+      docsPane.setAttribute('aria-hidden', 'true');
+      docsPane.inert = true;
+    }else if(!mobileMQ.matches){
       docsPane.setAttribute('aria-hidden', 'false');
       docsPane.inert = false;
     }
@@ -1258,6 +1327,10 @@ function syncWorkspaceLayout(){
     }
   }
   if(dp){
+    if(onHome){
+      dp.setAttribute('aria-hidden', 'true');
+      dp.inert = true;
+    }
     if(ctxOpenNarrow){
       dp.setAttribute('role', 'dialog');
       dp.setAttribute('aria-modal', 'true');
@@ -1274,13 +1347,26 @@ function syncWorkspaceLayout(){
     if(centerView === name) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
   });
   const bList = document.getElementById('botnav-list');
-  if(bList) bList.setAttribute('aria-expanded', docOpenNarrow ? 'true' : 'false');
+  if(bList){
+    bList.hidden = onHome;
+    bList.disabled = onHome;
+    bList.setAttribute('aria-expanded', docOpenNarrow ? 'true' : 'false');
+  }
   const bCtx = document.getElementById('botnav-context');
   if(bCtx){
+    bCtx.hidden = onHome;
+    bCtx.disabled = onHome;
     bCtx.setAttribute('aria-controls', centerView === 'graph' ? 'entity-dock' : 'detailpane');
     bCtx.setAttribute('aria-expanded', centerView === 'graph' ? (entityDockOpen ? 'true' : 'false') : (ctxOpenNarrow ? 'true' : 'false'));
   }
   syncEntityDockUI();
+  if(onHome){
+    const wg = WG();
+    if(wg && typeof wg.drawHomeMiniMap === 'function') drawHomeMiniMap();
+  } else {
+    const wg = WG();
+    if(wg && typeof wg.stopHomeMiniMapLoop === 'function') wg.stopHomeMiniMapLoop();
+  }
   if(centerView === 'graph'){
     const wg = WG();
     if(wg && typeof wg.renderEntityWorkspace === 'function') wg.renderEntityWorkspace(currentNodeData && currentNodeData.id === selectedNodeId ? currentNodeData : null);
@@ -1693,6 +1779,12 @@ document.addEventListener('keydown',e=>{
       closeDocDrawer(true);
       return;
     }
+    if(centerView === 'graph' && entityDockOpen && entityDockWide){
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      restoreEntityDockIfMaximized();
+      return;
+    }
     if(selectedNodeId){
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -1818,7 +1910,8 @@ function configureWorkspaceGraph(){
     onOpenDetailPane: () => openDetailPane(),
     onSyncWorkspaceLayout: () => syncWorkspaceLayout(),
     onEntityListChanged: () => renderEntityList(),
-    onHomeMapChanged: () => { if(typeof renderHomeMap === 'function' && centerView === 'home') renderHomeMap(); },
+    onHomeMapChanged: () => { if(typeof renderHomeMap === 'function' && centerView === 'home') renderHomeMap(); if(typeof renderHomeHealthStrip === 'function' && centerView === 'home') renderHomeHealthStrip(); },
+    onHomeHealthChanged: () => { if(typeof renderHomeHealthStrip === 'function' && centerView === 'home') renderHomeHealthStrip(); },
     onShowNodePop: (id, x, y) => showNodePop(id, x, y),
     onHideNodePop: () => hideNodePop(),
     onNodeSelect: (id, opts) => {
@@ -5464,11 +5557,19 @@ function setEntityHoverHighlight(id){
   if(window.ClaireLocalGraph && typeof window.ClaireLocalGraph.setEntityHoverHighlight === 'function'){
     window.ClaireLocalGraph.setEntityHoverHighlight(id);
   }
+  const wg = WG();
+  if(centerView === 'home' && wg && typeof wg.setHomeMiniMapHover === 'function'){
+    wg.setHomeMiniMapHover(id);
+  }
 }
 
 function clearEntityHoverHighlight(){
   if(window.ClaireLocalGraph && typeof window.ClaireLocalGraph.clearEntityHoverHighlight === 'function'){
     window.ClaireLocalGraph.clearEntityHoverHighlight();
+  }
+  const wg = WG();
+  if(centerView === 'home' && wg && typeof wg.setHomeMiniMapHover === 'function'){
+    wg.setHomeMiniMapHover(null);
   }
 }
 window.setEntityHoverHighlight = setEntityHoverHighlight;
@@ -6470,32 +6571,88 @@ function getGraphInsightLists(){
   return wg ? wg.getInsightLists() : null;
 }
 
-function renderMapRowsHtml(items, unitKey, valueFn, extraClass = ''){
+function renderMapRowsHtml(items, unitKey, valueFn, extraClass = '', isHub = false){
   return items.map(n => {
     const color = TYPE_COLORS[n.group] || '#8b949e';
     const val = tr(unitKey, {count: valueFn(n)});
     const cls = 'home-map-row' + (extraClass ? (' ' + extraClass) : '');
-    return '<button type="button" class="' + cls + '" role="listitem" data-home-ent="' + esc(n.id) + '" data-insight-ent="' + esc(n.id) + '" onmouseenter="setEntityHoverHighlight(' + jsArg(n.id) + ')" onmouseleave="clearEntityHoverHighlight()" onfocus="setEntityHoverHighlight(' + jsArg(n.id) + ')" onblur="clearEntityHoverHighlight()"><span class="home-map-dot" style="background:' + esc(color) + '"></span><span class="home-map-name">' + esc(n.label || n.id) + '</span><span class="home-map-val">' + esc(val) + '</span></button>';
+    const dotCls = isHub ? 'home-map-dot hub' : 'home-map-dot';
+    return '<button type="button" class="' + cls + '" role="listitem" data-home-ent="' + esc(n.id) + '" data-insight-ent="' + esc(n.id) + '" onmouseenter="setEntityHoverHighlight(' + jsArg(n.id) + ')" onmouseleave="clearEntityHoverHighlight()" onfocus="setEntityHoverHighlight(' + jsArg(n.id) + ')" onblur="clearEntityHoverHighlight()"><span class="' + dotCls + '" style="background:' + esc(color) + '"></span><span class="home-map-name">' + esc(n.label || n.id) + '</span><span class="home-map-val">' + esc(val) + '</span></button>';
   }).join('');
 }
-function renderHomeMapRows(el, items, unitKey, valueFn){
+function renderHomeMapRows(el, items, unitKey, valueFn, isHub = false){
   if(!el) return;
-  el.innerHTML = renderMapRowsHtml(items, unitKey, valueFn);
+  el.innerHTML = renderMapRowsHtml(items, unitKey, valueFn, '', isHub);
 }
 function renderHomeMap(){
   const card = document.getElementById('home-map'); if(!card) return;
+  if(isPrivateKbVisitorHome()){
+    card.hidden = true;
+    const wg = WG();
+    if(wg && typeof wg.stopHomeMiniMapLoop === 'function') wg.stopHomeMiniMapLoop();
+    return;
+  }
   const insights = getGraphInsightLists();
   if(!insights){ card.hidden = true; return; }
   card.hidden = false;
   const { hubs, bridges, recent } = insights;
-  renderHomeMapRows(document.getElementById('home-map-hubs-rows'), hubs, 'home.map.connections_unit', n => n.degree || 0);
-  renderHomeMapRows(document.getElementById('home-map-bridges-rows'), bridges, 'home.map.docs_unit', n => (n.sources || []).length);
+  renderHomeMapRows(document.getElementById('home-map-hubs-rows'), hubs, 'home.map.connections_unit', n => n.degree || 0, true);
+  renderHomeMapRows(document.getElementById('home-map-bridges-rows'), bridges, 'home.map.docs_unit', n => (n.sources || []).length, false);
   const colRecent = document.getElementById('home-map-col-recent');
   if(colRecent){
     colRecent.hidden = !recent.length;
-    if(recent.length) renderHomeMapRows(document.getElementById('home-map-recent-rows'), recent, 'home.map.connections_unit', n => n.degree || 0);
+    if(recent.length) renderHomeMapRows(document.getElementById('home-map-recent-rows'), recent, 'home.map.connections_unit', n => n.degree || 0, false);
   }
+  const recentTab = document.querySelector('[data-home-map-tab="recent"]');
+  if(recentTab) recentTab.hidden = !recent.length;
   drawHomeMiniMap();
+}
+function isPrivateKbVisitorHome(){
+  if(AUTH_SCOPE === 'owner') return false;
+  const theme = (typeof findTheme === 'function') ? findTheme(activeThemeId) : null;
+  const sharedKb = isSharedWorkspace() ? sharedKbCache.kb : null;
+  if(theme && theme.is_public === false) return true;
+  if(sharedKb && sharedKb.is_public === false) return true;
+  return false;
+}
+function renderHomeHealthStrip(){
+  const strip = document.getElementById('home-health-strip');
+  if(!strip) return;
+  if(isPrivateKbVisitorHome()){
+    strip.hidden = true;
+    return;
+  }
+  const wg = WG();
+  if(!wg || typeof wg.getHealthSummary !== 'function'){
+    strip.hidden = true;
+    return;
+  }
+  const summary = wg.getHealthSummary();
+  if(!summary || !summary.hasIntelligence){
+    strip.hidden = true;
+    return;
+  }
+  if(!summary.hasContradictions && typeof wg.ensureContradictionsLoaded === 'function'){
+    wg.ensureContradictionsLoaded(false);
+  }
+  const clustersEl = document.getElementById('home-health-clusters-val');
+  const conflictsEl = document.getElementById('home-health-conflicts-val');
+  const mismatchesEl = document.getElementById('home-health-mismatches-val');
+  if(clustersEl){
+    clustersEl.textContent = String(summary.clusters || 0);
+  }
+  if(conflictsEl){
+    const c = Number(summary.conflicts || 0);
+    conflictsEl.textContent = String(c);
+    conflictsEl.classList.toggle('danger', c > 0);
+  }
+  if(mismatchesEl){
+    const mg = Number(summary.mismatchGroups || 0);
+    const mr = Number(summary.mismatchRows || 0);
+    mismatchesEl.textContent = mg > 0 ? (mr > 0 ? (mg + ' · ' + mr) : String(mg)) : (summary.hasContradictions ? '0' : '—');
+    mismatchesEl.classList.toggle('warn', mg > 0);
+  }
+  strip.hidden = false;
 }
 
 function renderGraphInsights(){
@@ -6709,6 +6866,7 @@ function renderHome(){
       return '<button type="button" class="home-row" role="listitem" data-home-doc="' + esc(d.id) + '"><span class="home-row-kind">' + esc(d.source_type || '') + '</span><span class="home-row-main"><span class="home-row-title">' + esc(d.title || tr('home.recent.untitled')) + '</span><span class="home-row-sub">' + esc(sub) + '</span></span></button>';
     }).join('');
   }
+  renderHomeHealthStrip();
   renderHomeMap();
   renderHomeThemes();
   renderHomeMaintenance();
@@ -6793,10 +6951,46 @@ function loadHomeStats(){
 (function(){
   const wrap = document.getElementById('homewrap');
   if(wrap) wrap.addEventListener('click', e => {
+    const mapTab = e.target.closest('[data-home-map-tab]');
+    if(mapTab){
+      const key = mapTab.dataset.homeMapTab;
+      const lists = document.getElementById('home-map-lists');
+      const cur = lists ? lists.getAttribute('data-map-view') : 'all';
+      const next = cur === key ? 'all' : key;
+      if(lists) lists.setAttribute('data-map-view', next);
+      document.querySelectorAll('[data-home-map-tab]').forEach(btn => {
+        const active = btn.dataset.homeMapTab === next;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-selected', active ? 'true' : 'false');
+      });
+      return;
+    }
+    const healthBtn = e.target.closest('[data-home-health]');
+    if(healthBtn){
+      const target = healthBtn.dataset.homeHealth;
+      openEntitiesWithGraphDock();
+      const wg = WG();
+      if(target === 'conflicts' && wg && typeof wg.openAuditTab === 'function'){
+        wg.openAuditTab('conflict');
+      } else if(target === 'mismatches' && wg && typeof wg.openAuditTab === 'function'){
+        wg.openAuditTab('schema_mismatch');
+      } else if(target === 'clusters'){
+        selectedNodeId = null;
+        currentNodeData = null;
+        if(wg && typeof wg.setSelectedNode === 'function') wg.setSelectedNode(null);
+        if(wg && typeof wg.setWorkspaceTab === 'function') wg.setWorkspaceTab('detail');
+      }
+      return;
+    }
     const docRow = e.target.closest('[data-home-doc]');
     if(docRow){ selectDoc(docRow.dataset.homeDoc); return; }
     const entRow = e.target.closest('[data-home-ent]');
-    if(entRow && entRow.dataset.homeEnt){ loadNode(entRow.dataset.homeEnt, true, false); return; }
+    if(entRow && entRow.dataset.homeEnt){
+      const id = entRow.dataset.homeEnt;
+      openEntitiesWithGraphDock();
+      loadNode(id, true, true);
+      return;
+    }
     const copyBtn = e.target.closest('[data-home-copy]');
     if(copyBtn && copyBtn.dataset.homeCopy && navigator.clipboard && navigator.clipboard.writeText){
       navigator.clipboard.writeText(copyBtn.dataset.homeCopy).catch(() => {});
