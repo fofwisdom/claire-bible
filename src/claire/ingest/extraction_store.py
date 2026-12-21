@@ -44,7 +44,7 @@ from ..store.vectors import EmbedPin, VectorStore
 
 CommitMode = Literal["per_entity", "atomic", "simulate"]
 PathName = Literal["api", "agent"]
-RelationVerdict = Literal["store", "store_provisional", "drop_endpoint", "drop_self_loop", "drop_domain_range", "drop_cycle"]
+RelationVerdict = Literal["store", "store_provisional", "drop_endpoint", "drop_self_loop", "drop_domain_range", "drop_cycle", "drop_disjoint"]
 
 # The verdicts that store the relation. Each other verdict drops it (the API path counts it in `relations_rejected`; the agent dry run gives an error, `D12`).
 STORE_VERDICTS: frozenset[str] = frozenset({"store", "store_provisional"})
@@ -579,6 +579,10 @@ def _plan_relation(conn: sqlite3.Connection, index: int, er: ExtractedRelation, 
         return _result("drop_cycle", str(exc))
     except TBoxSelfLoopError as exc:
         return _result("drop_self_loop", str(exc))
+    except tbox_inference.TBoxValidationError as exc:
+        if exc.code == "tbox_disjoint_relation":
+            return _result("drop_disjoint", str(exc))
+        raise
     accepted_edges.append((source.node, target.node, ev.canonical_type))
     return _result("store_provisional" if ev.provisional else "store", None, canonical=ev.canonical_type)
 
@@ -872,7 +876,7 @@ def apply_extraction(conn: sqlite3.Connection, plan: StorePlan, judgements: Judg
         from ..store import pair_review
 
         pair_review.enqueue_results(conn, kb_id=kb_id, document_id=doc_id, results=report.resolution_results)
-    decision_keys: dict[str, Any] = {"resolution_log": [d.to_dict() for d in decisions], "has_decision_stream": bool(decisions)}
+    decision_keys: dict[str, Any] = {"resolution_log": [d.to_dict() for d in decisions], "has_decision_stream": bool(decisions), "tbox_version": tbox.TBOX_VERSION}
     decision_removed: list[str] = ["heatmap_matrix"]
     _write_meta(conn, plan, report, set_keys=decision_keys, remove_keys=decision_removed, commit=True)
 
@@ -884,6 +888,7 @@ def apply_extraction(conn: sqlite3.Connection, plan: StorePlan, judgements: Judg
     emit_progress(f"관계(Relation) 검증 및 적재 ({len(plan.relations)}개)")
 
     # The plan picked the endpoints (`D15`). The store validates each relation again with the resolved entities, because a merge can change an endpoint (`D17`): a relation that fails is dropped and counted.
+    accepted_resolved_edges: list[tuple[str, str, str]] = []
     for rel in plan.relations:
         src = _resolved_endpoint(conn, kb_id=kb_id, resolved=resolved, index=rel.source_index, ref_id=rel.source_ref_id)
         tgt = _resolved_endpoint(conn, kb_id=kb_id, resolved=resolved, index=rel.target_index, ref_id=rel.target_ref_id)
@@ -894,10 +899,11 @@ def apply_extraction(conn: sqlite3.Connection, plan: StorePlan, judgements: Judg
             _drop_relation(report, rel.index, "relation_self_loop")
             continue
         try:
-            ev = tbox_inference.validate_edge_for_commit(conn, kb_id=kb_id, source_id=src.id, target_id=tgt.id, rel_type=rel.rtype, source_type=src.type, target_type=tgt.type, provisional=rel.proposed_type is not None, check_cycle=True)
+            ev = tbox_inference.validate_edge_for_commit(conn, kb_id=kb_id, source_id=src.id, target_id=tgt.id, rel_type=rel.rtype, source_type=src.type, target_type=tgt.type, provisional=rel.proposed_type is not None, check_cycle=True, extra_edges=accepted_resolved_edges)
         except tbox_inference.TBoxValidationError as exc:
             _drop_relation(report, rel.index, exc.code)
             continue
+        accepted_resolved_edges.append((src.id, tgt.id, ev.canonical_type))
         if rel.proposed_type is not None:
             dbm.log_proposal(conn, "relation_type", rel.proposed_type, context=f"{rel.source_name}->{rel.target_name}", document_id=doc_id, kb_id=kb_id)
             report.proposals += 1
@@ -1014,7 +1020,10 @@ def apply_extraction(conn: sqlite3.Connection, plan: StorePlan, judgements: Judg
                         report.cross_relations_added += 1
                         report.cross_linked_relations.append(f"{s_name} -> {t_name} ({rtype})")
                         if judgement.direction == "bidirectional":
-                            gstore.add_edge(t_id, s_id, rtype, confidence=judgement.confidence, sources=[doc_id], origin="cross_linked", materialize_symmetry=True)
+                            try:
+                                gstore.add_edge(t_id, s_id, rtype, confidence=judgement.confidence, sources=[doc_id], origin="cross_linked", materialize_symmetry=True, strict=True)
+                            except (tbox_inference.TBoxValidationError, ValueError) as exc:
+                                log_entry["reverse_edge_reject"] = exc.code if isinstance(exc, tbox_inference.TBoxValidationError) else "entity_missing"
 
     # The record of the relation judgements of this run replaces the record of an earlier run (DECISIONS_SHADOW_DESIGN.md Section 4.1, `D18`).
     relation_keys: dict[str, Any] = {}
@@ -1264,7 +1273,7 @@ def start_contribution_revisions(conn: sqlite3.Connection, settings: Any, *, kb_
             return
         from ..collaboration import contributions
 
-        contributions.start_revisions(conn, Path(settings.data_dir), root_kb_id=kb_id, root_document_id=document_id)
+        contributions.start_revisions(conn, Path(settings.data_dir), root_kb_id=kb_id, root_document_id=document_id, force_if_extraction_changed=True)
     except Exception as exc:  # noqa: BLE001
         logging.getLogger("claire.contributions").warning("revisions of document %s did not start: %s", document_id, type(exc).__name__)
 

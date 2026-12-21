@@ -145,7 +145,7 @@ def tempfile_dir():
 
 
 def test_extract_v15_one_prompt_and_the_judgement_prompts_by_worldview():
-    assert PROMPT_VERSION == "extract-v16"
+    assert PROMPT_VERSION == "extract-v17"
     schema = ExtractionResult.extraction_json_schema()
     assert "worldview_hint" not in schema["properties"]
     for unit in ("ExtractedEntity", "ExtractedRelation"):

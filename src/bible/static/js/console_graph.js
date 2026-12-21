@@ -117,6 +117,7 @@
       CUI.field({ label: tr("console.js.admin.graph.kb"), controlHtml: kbSelectHtml("admin-graph-tbox-kb", "admin-graph-tbox-kb-open", kbs, true, "all") }) +
       CUI.field({ label: tr("console.js.admin.graph.tbox_hops"), controlHtml: hopsHtml }) +
       "</div>" +
+      CUI.toggleRow({ id: "admin-graph-tbox-migrate-legacy", label: tr("console.js.admin.graph.tbox_migrate_legacy"), desc: tr("console.js.admin.graph.tbox_migrate_legacy_hint"), checked: false }) +
       CUI.actions(
         CUI.btn(tr("console.js.admin.graph.tbox_dry_run"), { id: "admin-graph-tbox-dry-run" }) +
         CUI.btn(tr("console.js.admin.graph.tbox_apply"), { id: "admin-graph-tbox-apply", variant: "accent" }) +
@@ -131,6 +132,7 @@
     var msgKey = data.dry_run ? "console.js.admin.graph.tbox_dry_run_done" : "console.js.admin.graph.tbox_apply_done";
     var kpis = [
       { label: tr("console.js.admin.graph.tbox_kpi_backfilled"), value: num(data.backfilled_propositions), attrs: { "data-tbox-kpi": "backfilled" } },
+      { label: tr("console.js.admin.graph.tbox_kpi_migrated"), value: num(data.legacy_migrated || 0), attrs: { "data-tbox-kpi": "migrated" } },
       { label: tr("console.js.admin.graph.tbox_kpi_symmetry"), value: num(data.symmetry_added), attrs: { "data-tbox-kpi": "symmetry" } },
       { label: tr("console.js.admin.graph.tbox_kpi_transitive"), value: num(data.transitive_added), attrs: { "data-tbox-kpi": "transitive" } },
       { label: tr("console.js.admin.graph.tbox_kpi_contradictions"), value: num(data.contradictions_found), attrs: { "data-tbox-kpi": "contradictions" } },
@@ -146,6 +148,7 @@
     var applyBtn = document.getElementById("admin-graph-tbox-apply");
     var kbSel = document.getElementById("admin-graph-tbox-kb");
     var hopsSel = document.getElementById("admin-graph-tbox-hops");
+    var migrateEl = document.getElementById("admin-graph-tbox-migrate-legacy");
     var out = document.getElementById("admin-graph-tbox-result");
     var box = document.getElementById("admin-graph-tbox-output");
     function runReconcile(dryRun) {
@@ -156,7 +159,8 @@
       request("POST", "/api/admin/graph/tbox/reconcile", {
         kb: kbSel.value,
         max_hops: parseInt(hopsSel.value, 10) || 2,
-        dry_run: dryRun
+        dry_run: dryRun,
+        migrate_legacy: !!(migrateEl && migrateEl.checked)
       }).then(function (r) {
         if (dryBtn) dryBtn.disabled = false;
         if (applyBtn) applyBtn.disabled = false;

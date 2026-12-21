@@ -224,7 +224,7 @@ Git 저장소 최신 커밋을 가져와 이미지를 다시 빌드하고, 실�
 | :--- | :--- | :--- | :--- |
 | `audit` | `./cb-manuscript app audit [<target>] [--check {all,graph,residuals}] [--heal] [--json]` | `uv run claire audit [...]` | **[통합 감사]** 지식그래프 무결성, 오염 잔재, 툼스톤 위반 전수 점검. `--heal`은 끊긴 참조 정리 |
 | `doctor` | `./cb-manuscript app doctor [--heal \| --apply] [--yes] [--json]` | `uv run claire doctor [...]` | 지식그래프 무결성(고아 노드/엣지, FTS 불일치) 진단. `--heal`은 끊긴 참조 정리 (`audit --check graph`의 별칭) |
-| `tbox-reconcile` | `./cb-manuscript app tbox-reconcile [--kb <kb>] [--max-hops {2\|3}] [--json]` / `./cb-manuscript app --advanced tbox-reconcile --apply [--kb <kb>] [--max-hops {2\|3}] [--yes] [--json]` | `uv run claire tbox-reconcile [...]` | 선언적 TBox 대칭(`RULE_SYMMETRY`)·유한 추이(`RULE_TRANSITIVE`) 추론 및 모순 태깅(`RULE_CONTRADICTION`) 실행. 기본은 읽기 전용 dry-run이며 호스트 `--apply`는 `--advanced` 필요(§3.21) |
+| `tbox-reconcile` | `./cb-manuscript app tbox-reconcile [--kb <kb>] [--max-hops {2\|3}] [--migrate-legacy] [--json]` / `./cb-manuscript app --advanced tbox-reconcile --apply [--kb <kb>] [--max-hops {2\|3}] [--migrate-legacy] [--yes] [--json]` | `uv run claire tbox-reconcile [...]` | 선언적 TBox 대칭(`RULE_SYMMETRY`)·유한 추이(`RULE_TRANSITIVE`) 추론, 구버전 `part_of (Person -> Org)` → `member_of` 변환(`--migrate-legacy`), 모순 태깅(`RULE_CONTRADICTION`) 실행. 기본은 읽기 전용 dry-run이며 호스트 `--apply`는 `--advanced` 필요(§3.21) |
 | `preflight` | `./cb-manuscript app preflight` | `uv run claire preflight` | 파이썬 환경, 설정값, Gemini API Key, sqlite-vec 모듈, DB 연결 사전 점검. Notes (not start blockers): a `TZ` value other than `UTC` in the process environment or in the env file has no effect and can be removed; when `CLAIRE_LOG_DIR` is not set, the process writes no log file |
 | `health` | `./cb-manuscript app health` | `uv run claire health` | DB, 큐(Queue), Inbox 상태를 담은 건강 진단 JSON 출력. 누적 에러 시 `degraded: true` 반환 (주의: 호스트 컨테이너 생존 확인은 `./cb-manuscript health`) |
 | `liveness` | `./cb-manuscript app liveness` | `uv run claire liveness` | Read-only schema check per unique physical knowledge DB file (`claire.db`) plus `auth.db` and `client.db` store status (Degraded 시 비정상 종료 안 함) |
@@ -339,7 +339,7 @@ FTS5 전문 검색과 벡터 임베딩 코사인 유사도를 결합한 하이�
 | 명령 | 호스트 실행 (`./cb-manuscript app`) | 로컬 가상환경 (`uv run claire`) | 설명 |
 | :--- | :--- | :--- | :--- |
 | `reprocess` | `./cb-manuscript app reprocess [<target>] [-c {all,summary,detail,graph,format}] [-s {all,missing,corrupted,tables}] [--apply] [--json]` | `uv run claire reprocess [...]` | **[통합 재처리]** 요약, 상세, 그래프, 포맷 등 파생 데이터 일괄 갱신 엔진 |
-| `regenerate` | `./cb-manuscript app regenerate [<target>] [--kb <ref> \| -t <theme>] [--tables] [--model <name>] [--exclude-model <name>] [--since <ts>] [--all-themes] [--summary] [--detail] [--graph] [--graph-only] [--reset-graph] [--all] [--apply] [--force] [--yes] [--effort <level>]` | `uv run claire regenerate [...]` | 특정 문서 또는 표(Table)·모델·기간 조건 문서 컴포넌트(요약/상세/그래프) 선택적 LLM 재생성, `--graph-only` 그래프 전용 재추출, `--reset-graph` 대상 KB 전체 그래프 초기화 재구축 (기본: dry-run, 실행: `--apply`) |
+| `regenerate` | `./cb-manuscript app regenerate [<target>] [--kb <ref> \| -t <theme>] [--tables] [--contradictions] [--shared-kb-sources <kb>] [--model <name>] [--exclude-model <name>] [--since <ts>] [--all-themes] [--summary] [--detail] [--graph] [--graph-only] [--reset-graph] [--all] [--apply] [--force] [--yes] [--effort <level>]` | `uv run claire regenerate [...]` | 특정 문서 또는 표(Table)·모순/스키마 불일치·공유 KB 기여 원본·모델·기간 조건 문서 컴포넌트(요약/상세/그래프) 선택적 LLM 재생성, `--graph-only` 그래프 전용 재추출, `--reset-graph` 대상 KB 전체 그래프 초기화 재구축 (기본: dry-run, 실행: `--apply`) |
 | `judge-worldview` | `./cb-manuscript app judge-worldview <doc_id> \| --all --kb <ref> \| --list --kb <ref> [--json]` | `uv run claire judge-worldview [...]` | **[code]** 개인 지식 베이스에서 세계관(현실/허구)이 미판정인 문서의 저장된 추출을 판정한다. 문서마다 서버 LLM 호출 1회, 본문 변경 없음 (`--list`: 대상 목록만, 호출 없음) |
 | `summary-regenerate`| `./cb-manuscript app summary-regenerate [<target>] [--tables] [--apply] [--force] [--effort <level>]` | `uv run claire summary-regenerate [...]` | `reprocess -c summary`의 단축 Alias |
 | `format-migrate` | `./cb-manuscript app format-migrate [--format adoc] [--apply] [--yes] [--json]` | `uv run claire format-migrate [...]` | 문서 렌더링 포맷 진단 및 일괄 변환 (기본: dry-run, 실행: `--apply`) |
@@ -375,6 +375,8 @@ FTS5 전문 검색과 벡터 임베딩 코사인 유사도를 결합한 하이�
   ./cb-manuscript app regenerate --corrupted --summary           # 오염된 요약 일괄 스캔
   ./cb-manuscript app regenerate --tables --all                  # 표 포함 문서 일괄 진단 (Dry-run)
   ./cb-manuscript app regenerate --tables --all --apply          # 표 포함 문서 요약/상세/그래프 일괄 재생성
+  ./cb-manuscript app regenerate --kb personal --contradictions --graph-only          # 활성 모순·스키마 불일치 근거 문서만 진단 (Dry-run)
+  ./cb-manuscript app regenerate --all-themes --shared-kb-sources <18-digit-kb-number> --contradictions --graph-only # 공유 KB 모순을 일으키는 개인 KB 원본 문서 진단 (Dry-run)
   ./cb-manuscript app regenerate --all-themes --model gemini-4-hydrogen-medium --since 2026-11-25T13:53:44+09:00 --all # 특정 모델/시점 이후 전체 개인 KB 감사 (Dry-run)
   ./cb-manuscript app regenerate <target> --all --apply          # 특정 문서 전체 재생성
   ./cb-manuscript app regenerate --kb <18-digit-kb-number> --graph-only --reset-graph           # 공유 KB 그래프 전용 초기화 재구축 미리보기 (Dry-run)
@@ -396,10 +398,12 @@ FTS5 전문 검색과 벡터 임베딩 코사인 유사도를 결합한 하이�
   * `--reset-graph`: **[code]** 대상 KB의 그래프 파생 데이터를 초기화한 뒤 추출 완료 문서를 오래된 순으로 전량 재구축한다(`src/claire/ingest/service.py::IngestService.regenerate_components`).
     * **Dry-run 미리보기 (`reset_scope`)**: `--apply` 없이 실행하면 `src/claire/store/db.py::inspect_graph_reset_scope`로 삭제·보존 건수(`entities`, `relations`, `embeddings`, `propositions`, `proposition_evidence`, `proposals`, `outbound_bridges_preserved`/`ingest`, `inbound_bridges`, `extractions_preserved`, `renditions_preserved`)를 계산해 출력한다.
     * **자동 SQLite 체크포인트**: `--apply` 시 초기화 전에 `src/claire/store/db.py::checkpoint_database`로 `data/backups/pre_reset_graph_kb<id>_<ts>.db`에 단일 파일 스냅샷을 먼저 만든다. `--graph-only --reset-graph`는 `src/claire/store/db.py::reset_graph_only`로 그래프 파생 테이블과 `documents.meta["resolution_log"]`만 지우고 요약·상세·정리본·퍼머링크를 남긴다. 또한 `src/claire/store/layer_bridges.py::snapshot_preserved_outbound_bridges`·`restore_preserved_outbound_bridges`로 수동·수락된 송신 브리지를 복원하고 `rebind_inbound_bridges_for_target_kb`로 수신 브리지를 새 엔티티에 다시 연결한다. 출력 `Outbound bridges` 줄은 `restored`, `unmatched`, `refused`(새 추출의 세계관 규칙이 거부해 복원하지 않은 브리지) 수를 보여 준다.
-    * **Fail-closed 가드 (`C1`)**: 명시적 `--kb` 또는 `-t/--theme`가 필수이며 `--reset-graph` 실행에서는 레이블 부분 일치를 끄고 정확 일치만 허용한다(`strict_kb_match=True`). `--all-themes`, 단건/부분 필터(`target`, `--token`, `--doc-id`, `--corrupted`, `--missing`, `--tables`, `--model`, `--exclude-model`, `--since`), 또는 컴포넌트 미지정(`--graph-only`/`--graph`/`--all` 중 하나 필요)은 실행 전 종료 코드 `1`로 차단한다. `--reset-graph --apply`는 비대화형(non-TTY) 환경에서 `--yes`가 없으면 즉시 거부하고, 대화형 TTY에서도 `y/N` 확인을 요구한다. 배치 중 개별 문서가 실패해도 나머지 문서를 계속 재구축하고 최종 종료 코드 `1`을 반환한다.
+    * **Fail-closed 가드 (`C1`)**: 명시적 `--kb` 또는 `-t/--theme`가 필수이며 `--reset-graph` 실행에서는 레이블 부분 일치를 끄고 정확 일치만 허용한다(`strict_kb_match=True`). `--all-themes`, 단건/부분 필터(`target`, `--token`, `--doc-id`, `--corrupted`, `--missing`, `--tables`, `--contradictions`, `--shared-kb-sources`, `--model`, `--exclude-model`, `--since`), 또는 컴포넌트 미지정(`--graph-only`/`--graph`/`--all` 중 하나 필요)은 실행 전 종료 코드 `1`로 차단한다. `--reset-graph --apply`는 비대화형(non-TTY) 환경에서 `--yes`가 없으면 즉시 거부하고, 대화형 TTY에서도 `y/N` 확인을 요구한다. 배치 중 개별 문서가 실패해도 나머지 문서를 계속 재구축하고 최종 종료 코드 `1`을 반환한다.
   * `--all`: 요약, 상세, 그래프 전체 동시 재생성.
   * `--corrupted`: AsciiDoc/마크업 문법 잔존으로 오염된 요약을 가진 문서를 전체 DB에서 자동 탐지.
   * `--tables`, `--has-tables`: 마크다운(`|...|`), AsciiDoc(`|===`), HTML(`<table>`) 표가 포함된 문서를 전체 DB에서 자동 탐지하여 일괄 대상으로 지정.
+  * `--contradictions`: **[code]** 활성 TBox 모순(`contradiction_groups` / `contradiction_group_members` 또는 `propositions.contradiction_group_id IS NOT NULL`)과 스키마 불일치의 근거 문서를 자동 스캔해 대상으로 지정한다(`src/claire/ingest/service.py::IngestService.regenerate_components(only_contradictions=True)`).
+  * `--shared-kb-sources <kb>`: **[code]** 지정한 공유 KB(18자리 번호, 내부 ID, 또는 레이블)에 기여된 비동결 활성(`state IN ('visible', 'hidden')`, `updates_frozen = 0`) 항목의 개인 KB 원본 문서를 대상으로 지정한다(`shared_kb_id`). `--contradictions`와 함께 주면 공유 KB 복사본이 활성 모순이나 스키마 불일치를 뒷받침하는 원본 문서만 선택한다. 공유 KB가 아닌 KB를 주면 종료 코드 `1`로 거부한다.
   * `--model <name>`: 최신 추출 또는 `model_lineage` 기록에 지정된 모델명이 포함된 문서만 대상으로 필터링.
   * `--exclude-model <name>`: 지정된 모델명과 다른 모델로 추출되었거나 `model_lineage`가 혼재된 문서만 대상으로 필터링.
   * `--since <ts>`: 지정된 시각(ISO-8601 또는 Unix epoch 초) 이후에 추출·수집된 문서만 대상으로 필터링. A value without an offset is UTC.
@@ -1034,17 +1038,18 @@ The states of a target of `contribute submit`: `visible` (merged), `pending` (wa
 
 * **실행 표면 (`[코드]`, `PRINCIPLES.md` C5, `ops/cb_manuscript.py::APP_ONE_OFF_COMMANDS`, `ops/cb_manuscript.py::_app_guard_reason`)**:
   ```bash
-  ./cb-manuscript app tbox-reconcile [--kb <kb>] [--max-hops {2|3}] [--json]
-  ./cb-manuscript app --advanced tbox-reconcile --apply [--kb <kb>] [--max-hops {2|3}] [--yes] [--json]
-  uv run claire tbox-reconcile [--kb <kb>] [--apply | --dry-run] [--max-hops {2|3}] [--yes] [--json]
+  ./cb-manuscript app tbox-reconcile [--kb <kb>] [--max-hops {2|3}] [--migrate-legacy] [--json]
+  ./cb-manuscript app --advanced tbox-reconcile --apply [--kb <kb>] [--max-hops {2|3}] [--migrate-legacy] [--yes] [--json]
+  uv run claire tbox-reconcile [--kb <kb>] [--apply | --dry-run] [--max-hops {2|3}] [--migrate-legacy] [--yes] [--json]
   ```
   - **[code]** On the host, `_app_guard_reason` blocks `tbox-reconcile --apply` as a maintenance command that modifies persistent data. Thus, `--apply` requires `./cb-manuscript app --advanced tbox-reconcile --apply ...`. Dry-run runs without `--advanced`.
 * **동작 및 옵션 (`[코드]`)**:
-  - **Default dry-run (`--dry-run`)**: **[code]** Opens the existing database read-only (`src/claire/store/db.py::connect_existing(..., readonly=True)`) and checks `src/claire/store/db.py::require_current_schema` (fails if missing or not at current `SCHEMA_VERSION` = `95` / `SCHEMA_LINEAGE`). Writes nothing.
-  - **`--apply`**: **[code]** Uses `needs_init` gating so multi-KB databases already at current `SCHEMA_VERSION` (`95`) and `SCHEMA_LINEAGE` do not re-run `init_db` across unrelated KBs. The command backfills unmirrored relation propositions and adds missing 1-hop `RULE_SYMMETRY` and bounded `RULE_TRANSITIVE` edges. It also tags or clears `contradiction_group_id` with `RULE_CONTRADICTION`.
+  - **Default dry-run (`--dry-run`)**: **[code]** Opens the existing database read-only (`src/claire/store/db.py::connect_existing(..., readonly=True)`) and checks `src/claire/store/db.py::require_current_schema` (fails if missing or not at current `SCHEMA_VERSION` = `97` / `SCHEMA_LINEAGE`). Writes nothing.
+  - **`--apply`**: **[code]** Uses `needs_init` gating so multi-KB databases already at current `SCHEMA_VERSION` (`97`) and `SCHEMA_LINEAGE` do not re-run `init_db` across unrelated KBs. The command backfills unmirrored relation propositions, optionally migrates legacy `part_of (Person -> Org)` propositions to `member_of`, adds missing 1-hop `RULE_SYMMETRY` and bounded `RULE_TRANSITIVE` edges, prunes stale `RULE_TRANSITIVE_*` rows, and tags or clears `contradiction_group_id` with `RULE_CONTRADICTION`.
   - **`--kb <kb>`**: **[code]** Accepts `"personal"`, an external 18-digit KB number, an internal ID, or an exact label. Omit `--kb` to scan all KBs independently.
   - **`--max-hops {2|3}`**: **[code]** Sets the transitivity hop limit (`2` default, `3` max).
-  - **`--yes`, `-y` / `--json`**: **[code]** Skips interactive prompts. With `--json`, prints `AgentOutput` wrapping `src/claire/ontology/inference.py::ReconcileSummary` (`backfilled_propositions`, `symmetry_added`, `transitive_added`, `contradictions_found`, `propositions_tagged`, `conflicts_cleared`, and `per_kb` `src/claire/ontology/inference.py::KBReconcileReport` items).
+  - **`--migrate-legacy`**: **[code]** Runs deterministic `src/claire/store/inference.py::migrate_legacy_relations` before symmetry, transitivity, and contradiction checks. It converts active non-provisional `part_of` propositions with `origin IN ('asserted', 'cross_linked')`, subject subclass of `Person`, and object subclass of `Org` into `member_of` propositions, copies `proposition_evidence`, marks original rows superseded, updates `relations`, and supersedes active `RULE_TRANSITIVE_*` `part_of` propositions whose subject is a `Person` subclass. Dry-run previews post-migration counts without writing to the database.
+  - **`--yes`, `-y` / `--json`**: **[code]** Skips interactive prompts. With `--json`, prints `AgentOutput` wrapping `src/claire/ontology/inference.py::ReconcileSummary` (`backfilled_propositions`, `legacy_migrated`, `symmetry_added`, `transitive_added`, `contradictions_found`, `propositions_tagged`, `conflicts_cleared`, and `per_kb` `src/claire/ontology/inference.py::KBReconcileReport` items). Text output includes `migrated=<n>`.
 
 ---
 

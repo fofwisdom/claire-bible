@@ -1113,7 +1113,26 @@ def remove(conn: sqlite3.Connection, data_dir: Path, *, kb_id: int, contribution
 # --- revisions (Section 9.5) -----------------------------------------------------------------------------------------
 
 
-def start_revisions(conn: sqlite3.Connection, data_dir: Path, *, root_kb_id: int, root_document_id: str) -> list[int]:
+def _extraction_digest(conn: sqlite3.Connection, document_id: str, kb_id: int) -> str | None:
+    """Return the sha256 digest of the latest extraction (prompt_version and raw_response) for one document, or None."""
+    row = conn.execute(
+        "SELECT prompt_version, raw_response FROM extractions WHERE document_id=? AND kb_id=? ORDER BY id DESC LIMIT 1",
+        (document_id, int(kb_id)),
+    ).fetchone()
+    if row is None or not str(row["raw_response"] or "").strip():
+        return None
+    payload = f"{row['prompt_version'] or ''}\x1f{row['raw_response']}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def start_revisions(
+    conn: sqlite3.Connection,
+    data_dir: Path,
+    *,
+    root_kb_id: int,
+    root_document_id: str,
+    force_if_extraction_changed: bool = False,
+) -> list[int]:
     """The content of a root document changed: start the revision of each contribution that follows it (Section 9.5 rules 2 to 4). Commits. Return the IDs of the new merge jobs.
 
     - A contribution with stopped updates, and a closed one (``removed``, ``rejected``), keeps its version.
@@ -1122,12 +1141,14 @@ def start_revisions(conn: sqlite3.Connection, data_dir: Path, *, root_kb_id: int
     - A pending contribution: the new version replaces the pending copy.
     - A contribution in ``failed``: its copy has no complete graph and no job, so the new version replaces the copy and a new merge job starts.
     - The newest version wins: a revision of the contribution that still waits is closed and its copy is purged, but a revision that waits with this same version stays and no second one starts.
+    - When ``force_if_extraction_changed`` is True, a copy with the same ``content_hash`` still starts a revision if the latest extraction digest of ``(prompt_version, raw_response)`` differs from the copy. The default False preserves Section 9.5 rule 1 (the same content makes no revision).
     - The firewall of KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9 applies to the latest extraction of the root, as for a first copy (``copy_document``). A version that is not of the knowledge type of K (``worldview_no_real_statement``, or ``worldview_firewall_blocked`` between two shared knowledge bases) stops the updates of the contribution with the reason ``wrong_knowledge_type``. A version that is not judged (``worldview_unjudged``) starts no revision and the updates stay on: the remedy is a judgement or a regeneration of the root, and the next version can pass.
     """
     root = conn.execute("SELECT content_hash FROM documents WHERE id=? AND kb_id=?", (root_document_id, int(root_kb_id))).fetchone()
     if root is None:
         return []
     content_hash = str(root["content_hash"] or "")
+    root_extraction_digest = _extraction_digest(conn, root_document_id, root_kb_id) if force_if_extraction_changed else None
     refusals: dict[Worldview | None, str | None] = {}
 
     def _refusal(target_type: Worldview | None) -> str | None:
@@ -1160,8 +1181,27 @@ def start_revisions(conn: sqlite3.Connection, data_dir: Path, *, root_kb_id: int
             continue
         current = conn.execute("SELECT content_hash FROM documents WHERE id=? AND kb_id=?", (row["document_id"], kb_id)).fetchone()
         same_as_copy = current is not None and str(current["content_hash"] or "") == content_hash
+        extraction_changed = False
+        if same_as_copy and force_if_extraction_changed and root_extraction_digest is not None:
+            if _extraction_digest(conn, old_copy, kb_id) != root_extraction_digest:
+                same_as_copy = False
+                extraction_changed = True
         # The revision that waits with this version, when the copy does not have it: it stays.
-        queued = None if same_as_copy else next((int(r["id"]) for r in kb_collab.list_revisions(conn, public_id) if r["state"] == "merging" and str(r["content_hash"] or "") == content_hash), None)
+        if same_as_copy:
+            queued = None
+        elif extraction_changed:
+            queued = next(
+                (
+                    int(r["id"])
+                    for r in kb_collab.list_revisions(conn, public_id)
+                    if r["state"] == "merging"
+                    and str(r["content_hash"] or "") == content_hash
+                    and _extraction_digest(conn, str(r["document_id"]), kb_id) == root_extraction_digest
+                ),
+                None,
+            )
+        else:
+            queued = next((int(r["id"]) for r in kb_collab.list_revisions(conn, public_id) if r["state"] == "merging" and str(r["content_hash"] or "") == content_hash), None)
         stale = _waiting_revision_copies(conn, public_id, keep=queued)
         if same_as_copy or queued is not None:
             # The copy has this version (Section 9.5 rule 1: the same content makes no revision), or its revision waits.
