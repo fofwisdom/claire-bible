@@ -65,7 +65,7 @@ The TCP listeners of the API get `TCP_NODELAY` (`sock.setsockopt` in the start c
 
 ## 4. Page delivery [code]
 
-The workspace page, the syndication page, and the shared document page name page bundles with a hash in the address; a browser gets a bundle one time for each release. The detail is in [`GRAPH_ENGINE.md`](GRAPH_ENGINE.md) §15.2 and §15.3. The page of a request has the markup, the values of the request, and the i18n catalog. On initial load of the syndication and workspace views, `GET /kb`, `GET /api/contributions`, `GET /documents`, and `GET /graph` serve cached responses (and `304 Not Modified` on `/kb` and `/api/contributions` without DB work when the `ETag` matches) via the caches of §3.2.
+The workspace page, the syndication page, and the shared document page name page bundles with a hash in the address; a browser gets a bundle one time for each release. The detail is in [`GRAPH_ENGINE.md`](GRAPH_ENGINE.md) §10.2 and §10.3. The page of a request has the markup, the values of the request, and the i18n catalog. On initial load of the syndication and workspace views, `GET /kb`, `GET /api/contributions`, `GET /documents`, and `GET /graph` serve cached responses (and `304 Not Modified` on `/kb` and `/api/contributions` without DB work when the `ETag` matches) via the caches of §3.2.
 
 ## 5. Client data loads [code]
 

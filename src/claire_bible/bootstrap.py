@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 import bible
 from bible import adoc, slides
-from bible.web import chrome, favicon, ui_themes
+from bible.web import chrome, favicon, ui_styles
 from claire.core.ports import configure_ports, ports_configured
 
 from .web import pages
@@ -131,8 +131,8 @@ class _WebUIRendererAdapter:
     def render_ingest_modals_html(self) -> str:
         return chrome.render_ingest_modals_html()
 
-    def render_graph_html(self, settings: Any = None, *, include_private: bool = True, theme: Any | None = None, host: str | None = None, request: Any | None = None, bootstrap: dict[str, str] | None = None, account_id: int | None = None) -> Any:
-        return pages.render_graph_html(settings, include_private=include_private, theme=theme, host=host, request=request, bootstrap=bootstrap, account_id=account_id)
+    def render_workspace_html(self, settings: Any = None, *, include_private: bool = True, kb: Any | None = None, host: str | None = None, request: Any | None = None, bootstrap: dict[str, str] | None = None, account_id: int | None = None) -> Any:
+        return pages.render_workspace_html(settings, include_private=include_private, kb=kb, host=host, request=request, bootstrap=bootstrap, account_id=account_id)
 
     def render_syndication_html(self, settings: Any = None, *, include_private: bool = True, theme: Any | None = None, host: str | None = None, auth_scope: str = "owner", request: Any | None = None) -> Any:
         return pages.render_syndication_html(settings, include_private=include_private, theme=theme, host=host, auth_scope=auth_scope, request=request)
@@ -145,7 +145,7 @@ class _WebUIRendererAdapter:
 
         return link_preview_card(doc, base_url=base_url)
 
-    def list_ui_themes(self) -> list[dict[str, str]]:
+    def list_ui_styles(self) -> list[dict[str, str]]:
         return [
             {
                 "id": meta.id,
@@ -154,25 +154,25 @@ class _WebUIRendererAdapter:
                 "author": meta.author,
                 "version": meta.version,
             }
-            for meta in ui_themes.list_ui_themes()
+            for meta in ui_styles.list_ui_styles()
         ]
 
-    def is_valid_ui_theme_id(self, theme_id: str) -> bool:
-        return ui_themes.is_valid_ui_theme_id(theme_id)
+    def is_valid_ui_style_id(self, style_id: str) -> bool:
+        return ui_styles.is_valid_ui_style_id(style_id)
 
-    def theme_override_href(self, theme_id: str) -> str | None:
-        if not theme_id or theme_id == ui_themes.DEFAULT_UI_THEME:
+    def style_override_href(self, style_id: str) -> str | None:
+        if not style_id or style_id == ui_styles.DEFAULT_UI_STYLE:
             return None
         try:
-            etag = ui_themes.theme_override_etag(theme_id)
+            etag = ui_styles.style_override_etag(style_id)
         except ValueError:
             return None
         if not etag:
             return None
-        return f"/static/css/themes/{theme_id}.css?v={etag}"
+        return f"/static/css/styles/{style_id}.css?v={etag}"
 
-    def compose_theme_css(self, theme_id: str = "default") -> str:
-        return ui_themes.compose_theme_css(theme_id, base_theme_path=bible.STATIC_DIR / "css" / "theme.css")
+    def compose_style_css(self, style_id: str = "default") -> str:
+        return ui_styles.compose_style_css(style_id, base_theme_path=bible.STATIC_DIR / "css" / "theme.css")
 
 
 def configure(*, force: bool = False) -> None:

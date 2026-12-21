@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="$html_lang">
+<html lang="$html_lang" data-ui-style="default">
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
@@ -7,7 +7,7 @@
 <meta name="color-scheme" content="light dark"/>
 <title>$title — Claire Bible</title>
 <script>
-  (function(){ try{ var t=localStorage.getItem('claireTheme')||'light'; document.documentElement.setAttribute('data-theme', t); }catch(e){ document.documentElement.setAttribute('data-theme','light'); } })();
+  (function(){var s='light';try{var k=localStorage.getItem('claireColorScheme');if(k!=='dark'&&k!=='light'){var old=localStorage.getItem('claireTheme');if(old==='dark'||old==='light'){k=old;localStorage.setItem('claireColorScheme',old);localStorage.removeItem('claireTheme');}}if(k==='dark'||k==='light')s=k;}catch(_){}document.documentElement.setAttribute('data-color-scheme',s);var m=document.querySelector('meta[name="color-scheme"]');if(m)m.setAttribute('content',s);})();
 </script>
 $i18n_bootstrap_html
 <script src="/static/js/interaction_timing.js"></script>

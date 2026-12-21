@@ -32,7 +32,7 @@ T = TypeVar("T")
 DB_BUSY_TIMEOUT_MS = 30000
 DB_BUSY_TIMEOUT_SEC = 30.0
 
-SCHEMA_VERSION = 97
+SCHEMA_VERSION = 98
 SCHEMA_LINEAGE = "claire-bible/common"
 PAIR_REVIEW_BACKFILL_KEY = "pair_review_backfill_v38"
 RETIRED_SCHEMA_VERSIONS = frozenset({12})
@@ -1894,6 +1894,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_v95_strip_heatmap_matrix(conn)
     _migrate_v96_contradiction_groups(conn)
     _migrate_v97_account_ui_theme(conn)
+    _migrate_v98_account_ui_style(conn)
     _migrate_v33_knowledge_federation_limits(conn)
     _migrate_judged_counts(conn)
     _purge_markdown_bodies(conn)
@@ -1961,7 +1962,8 @@ def _migrate_v15_accounts(conn: sqlite3.Connection) -> None:
             created_at REAL NOT NULL,
             activated_at REAL,
             delete_after REAL,
-            updated_at REAL NOT NULL
+            updated_at REAL NOT NULL,
+            ui_style TEXT
         )
         """
     )
@@ -4391,6 +4393,23 @@ def _migrate_v97_account_ui_theme(conn: sqlite3.Connection) -> None:
     """v97: add nullable ``accounts.ui_theme`` (NULL follows the server default UI theme). Idempotent."""
     if _table_exists(conn, "accounts"):
         _ensure_column(conn, "accounts", "ui_theme", "TEXT")
+
+
+def _migrate_v98_account_ui_style(conn: sqlite3.Connection) -> None:
+    """v98: rename UI theme preference to ``accounts.ui_style`` and ``server_settings.default_ui_style``. Idempotent."""
+    if _table_exists(conn, "accounts"):
+        _ensure_column(conn, "accounts", "ui_style", "TEXT")
+        if "ui_theme" in _column_names(conn, "accounts"):
+            conn.execute("UPDATE accounts SET ui_style = ui_theme WHERE ui_style IS NULL AND ui_theme IS NOT NULL")
+    if _table_exists(conn, "server_settings"):
+        has_new = conn.execute("SELECT 1 FROM server_settings WHERE key = 'default_ui_style'").fetchone()
+        if has_new is None:
+            old_row = conn.execute("SELECT value, updated_at, updated_by FROM server_settings WHERE key = 'default_ui_theme'").fetchone()
+            if old_row is not None:
+                conn.execute(
+                    "INSERT INTO server_settings (key, value, updated_at, updated_by) VALUES ('default_ui_style', ?, ?, ?)",
+                    (old_row[0], old_row[1], old_row[2]),
+                )
 
 
 _WORLDVIEW_SOURCE_DECL = "TEXT CHECK (worldview_source IN ('extracted', 'llm_judged', 'human_curated'))"

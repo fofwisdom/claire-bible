@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="${html_lang}"><head><meta charset="utf-8"/>
+<html lang="${html_lang}" data-ui-style="default"><head><meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <meta name="color-scheme" content="light dark"/>
 <meta name="text-scale" content="scale"/>
@@ -37,9 +37,7 @@
 <script src="/static/vendor/katex/katex.min.js" integrity="sha384-a1WQdjRj162i159OYq041X6I4K8NenkrI09LlPmiHg0YOb7CR+wJOraXwK9abpnE"></script>
 <script src="/static/vendor/katex/contrib/auto-render.min.js" integrity="sha384-bjyGPfbij8/NDKJhSGZNP/khQVgtHUE5exjm4Ydllo42FwIgYsdLO2lXGmRBf5Mz"></script>
 <script>
-  (function(){ try{ var t=localStorage.getItem('claireTheme')||'light';
-    document.documentElement.setAttribute('data-theme', t); }catch(e){
-    document.documentElement.setAttribute('data-theme','light'); } })();
+  (function(){var s='light';try{var k=localStorage.getItem('claireColorScheme');if(k!=='dark'&&k!=='light'){var old=localStorage.getItem('claireTheme');if(old==='dark'||old==='light'){k=old;localStorage.setItem('claireColorScheme',old);localStorage.removeItem('claireTheme');}}if(k==='dark'||k==='light')s=k;}catch(_){}document.documentElement.setAttribute('data-color-scheme',s);var m=document.querySelector('meta[name="color-scheme"]');if(m)m.setAttribute('content',s);})();
 
   // Watchdog of the loading state: after a network delay, a blocked CDN, or a runtime exception, the loading text does not stay. It is cleared in 2.5 seconds.
   // The loading text is the server translation of the page (the tj slots are JSON strings).
@@ -81,7 +79,7 @@
 <link rel=stylesheet href=/static/css/translation.css/>
 <link rel=stylesheet href=/static/css/mention_field.css/>
 </head>
-<body class="ro ctx-closed" data-auth-scope="unknown" data-active-pane="graph" data-center-view="home">
+<body class="ro ctx-closed" data-auth-scope="unknown" data-active-pane="entities" data-center-view="home">
 <!-- __COMMON_APPBAR__ -->
 <div id="format-warn-banner" class="status-banner banner-warning" role="status" aria-live="polite">
   <div class="status-banner-content">
@@ -203,7 +201,7 @@
           <div class="home-b-kb">
             <div class="uh-kb-summary-card" id="home-kb-summary">
               <div class="uh-kb-summary-head">
-                <h1 id="home-theme-label"></h1>
+                <h1 id="home-kb-label"></h1>
                 <div id="home-kb-tags" class="claire-tags home-kb-tags" hidden></div>
               </div>
               <p id="home-kb-desc" class="home-kb-desc" hidden></p>
@@ -227,7 +225,7 @@
           <section class="home-card" id="home-recent" aria-labelledby="home-recent-title" hidden>
             <header>
               <h2 id="home-recent-title" data-i18n="home.recent.title">Recent ingestion</h2>
-              <button type="button" class="home-card-link" id="home-recent-all-btn" data-i18n="home.recent.view_all" onclick="setCenterView('reader')">${t:home.recent.view_all}</button>
+              <button type="button" class="home-card-link" id="home-recent-all-btn" data-i18n="home.recent.view_all" onclick="setCenterView('documents')">${t:home.recent.view_all}</button>
             </header>
             <div id="home-recent-list" role="list"></div>
           </section>
@@ -293,9 +291,9 @@
         </div>
       </div>
     </section>
-    <section id="entity-workspace" class="workspace-pane" role="region" aria-label="${t:ws.view.graph_title}" tabindex="0">
+    <section id="entity-workspace" class="workspace-pane" role="region" aria-label="${t:ws.view.entities_title}" tabindex="0">
       <div id="entws-topbar" class="entws-topbar">
-        <div class="entws-tabs" role="tablist" aria-label="${t:ws.view.graph_title}">
+        <div class="entws-tabs" role="tablist" aria-label="${t:ws.view.entities_title}">
           <button type="button" id="entws-tab-detail" class="entws-tab-btn" role="tab" data-ws-tab="detail" aria-selected="true" onclick="ClaireWorkspaceGraph && ClaireWorkspaceGraph.setWorkspaceTab('detail')" data-i18n="ws.entws.tab_detail">${t:ws.entws.tab_detail}</button>
           <button type="button" id="entws-tab-audit" class="entws-tab-btn" role="tab" data-ws-tab="audit" aria-selected="false" onclick="ClaireWorkspaceGraph && ClaireWorkspaceGraph.setWorkspaceTab('audit')">
             <span data-i18n="ws.entws.tab_audit">${t:ws.entws.tab_audit}</span>
@@ -348,7 +346,7 @@
                 <span class="cockpit-pulse-dot" id="cockpit-pulse-dot"></span>
                 <span id="cockpit-status-text">${t:ws.cockpit.in_progress}</span>
               </span>
-              <span class="cockpit-theme-badge" id="cockpit-theme-badge">${t:ws.bar.theme_default}</span>
+              <span class="cockpit-theme-badge" id="cockpit-theme-badge">${t:ws.bar.kb_default}</span>
               <span class="cockpit-kind-badge" id="cockpit-kind-badge">${t:ws.cockpit.kind_ingest}</span>
             </div>
             <div class="cockpit-title-line">
@@ -445,7 +443,7 @@
       </div>
       <iframe id="presentation-frame" title="${t:ws.presentation.viewer}" allow="fullscreen" referrerpolicy="no-referrer"></iframe>
     </section>
-    <div id="reader" class="workspace-pane" role="region" aria-label="${t:ws.view.reader_title}">
+    <div id="reader" class="workspace-pane" role="region" aria-label="${t:ws.view.documents_title}">
       <div class="sheet" tabindex="-1">
         <div class="head">
           <h1 id="rtitle">${t:ws.reader.select_doc}</h1>
@@ -514,7 +512,7 @@
     <div id="entity-dock-head" class="entity-dock-head">
       <strong class="entity-dock-title" data-i18n="ws.dock.title">${t:ws.dock.title}</strong>
       <div class="entity-dock-tools">
-        <button id="dock-width-toggle" type="button" class="ws-btn ws-btn-sm entity-dock-icon-btn" aria-pressed="false" onclick="toggleEntityDockWidth()" title="${t:ws.dock.width_wide_title}" aria-label="${t:ws.dock.width_wide_title}"><svg id="dock-width-toggle-icon" class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.5 2.5h4v4M13.5 2.5 9 7M6.5 13.5h-4v-4M2.5 13.5 7 9"/></svg></button>
+        <button id="dock-maximize-toggle" type="button" class="ws-btn ws-btn-sm entity-dock-icon-btn" aria-pressed="false" onclick="toggleEntityDockMaximize()" title="${t:ws.dock.maximize_title}" aria-label="${t:ws.dock.maximize_title}"><svg id="dock-maximize-toggle-icon" class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.5 2.5h4v4M13.5 2.5 9 7M6.5 13.5h-4v-4M2.5 13.5 7 9"/></svg></button>
         <button id="entity-dock-close" type="button" class="ws-btn ws-btn-sm entity-dock-icon-btn" onclick="closeEntityDock()" aria-label="${t:ws.dock.close}" title="${t:ws.dock.close}"><svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
       </div>
     </div>
@@ -523,7 +521,7 @@
       <button type="button" id="dock-tab-bridge" class="dock-tab-btn" role="tab" data-dock-view="bridge" aria-selected="false" onclick="ClaireWorkspaceGraph && ClaireWorkspaceGraph.setDockView('bridge')" data-i18n="ws.dock.tab_bridge">${t:ws.dock.tab_bridge}</button>
       <button type="button" id="dock-tab-witness" class="dock-tab-btn" role="tab" data-dock-view="witness" aria-selected="false" onclick="ClaireWorkspaceGraph && ClaireWorkspaceGraph.setDockView('witness')" data-i18n="ws.dock.tab_witness">${t:ws.dock.tab_witness}</button>
       <button type="button" id="dock-tab-queue" class="dock-tab-btn" role="tab" data-dock-view="queue" aria-selected="false" onclick="ClaireWorkspaceGraph && ClaireWorkspaceGraph.setDockView('queue')">
-        <span data-i18n="ws.dock.tab_queue">${t:ws.dock.tab_queue}</span>
+        <span data-i18n="ws.dock.tab_selection">${t:ws.dock.tab_selection}</span>
         <span id="dock-queue-badge" class="entws-tab-badge" hidden>0</span>
       </button>
     </div>
@@ -557,7 +555,7 @@
             </div>
           </div>
           <div id="gctxrow"><button type="button" id="gctxbtn" hidden aria-controls="entity-dock" onclick="openContextPanel()" title="${t:ws.dock.open}" aria-label="${t:ws.dock.open}"><svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h11v9h-11zM10 3.5v9"/></svg></button></div>
-          <div id="net" aria-label="${t:ws.view.graph_title}"></div>
+          <div id="net" aria-label="${t:ws.view.entities_title}"></div>
           <div id="graphnotice" role="status" aria-live="polite"></div>
           <div id="degctl" aria-label="${t:ws.graph.degree_filter}">
             <label for="fslider" class="deg-label" title="${t:ws.graph.degree_min}">≥<b id="fmin">0</b></label>
@@ -579,15 +577,15 @@
       </div>
       <div id="dock-pane-bridge" class="dock-pane" data-dock-pane="bridge" hidden></div>
       <div id="dock-pane-witness" class="dock-pane" data-dock-pane="witness" hidden></div>
-      <div id="dock-pane-queue" class="dock-pane" data-dock-pane="queue" hidden></div>
+      <div id="dock-pane-selection" class="dock-pane" data-dock-pane="queue" hidden></div>
     </div>
   </aside>
 </div>
 <nav id="botnav" data-i18n-aria-label="nav.views">
   <button id="botnav-home" type="button" aria-current="page" onclick="enterHome({reason:'nav'})"><svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 8 8 3l5.5 5M4 7v6h3v-3.5h2V13h3V7"/></svg><span data-i18n="nav.home">Home</span></button>
   <button id="botnav-list" type="button" aria-expanded="false" aria-controls="docs" onclick="toggleListPane()"><svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4h11M2.5 8h11M2.5 12h11"/></svg><span data-i18n="nav.list">List</span></button>
-  <button id="botnav-reader" type="button" onclick="setCenterView('reader')"><svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5h5l3 3v8H4zM9 2.5v3h3M6 8.5h4M6 11h4"/></svg><span data-i18n="nav.reader">Reader</span></button>
-  <button id="botnav-graph" type="button" onclick="setCenterView('graph')"><svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4" cy="4" r="1.8"/><circle cx="12" cy="6" r="1.8"/><circle cx="7" cy="12" r="1.8"/><path d="M5.7 4.5 10.3 5.6M11 7.6 8.2 10.7M4.6 5.7 6.4 10.3"/></svg><span data-i18n="nav.graph">Graph</span></button>
+  <button id="botnav-documents" type="button" onclick="setCenterView('documents')"><svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5h5l3 3v8H4zM9 2.5v3h3M6 8.5h4M6 11h4"/></svg><span data-i18n="nav.documents">Documents</span></button>
+  <button id="botnav-entities" type="button" onclick="setCenterView('entities')"><svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4" cy="4" r="1.8"/><circle cx="12" cy="6" r="1.8"/><circle cx="7" cy="12" r="1.8"/><path d="M5.7 4.5 10.3 5.6M11 7.6 8.2 10.7M4.6 5.7 6.4 10.3"/></svg><span data-i18n="nav.entities">Entities</span></button>
   <button id="botnav-context" type="button" aria-expanded="false" aria-controls="detailpane" onclick="openContextPanel()"><svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h11v9h-11zM10 3.5v9"/></svg><span data-i18n="context.title">Context</span></button>
 </nav>
 <!-- A small summary popup at the mouse position when the pointer is on a node. -->
@@ -607,8 +605,8 @@
   window.__CLAIRE_CONFIG = {
     sourceBaseUrl: '__SOURCE_BASE_URL__',
     githubRepository: '__GITHUB_REPOSITORY__',
-    themeMode: '__THEME_MODE__',
-    themes: __THEMES_JSON__
+    kbMode: '__KB_MODE__',
+    kbs: __KBS_JSON__
   };
 </script>
 <script src=/static/js/interaction_timing.js></script>

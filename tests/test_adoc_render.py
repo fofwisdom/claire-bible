@@ -14,7 +14,7 @@ from claire.extract.prompts import (
 )
 from claire.extract.provider import MockProvider
 from bible.web.pages import inline_bundles
-from claire_bible.web.pages import GRAPH_HTML, shared_html
+from claire_bible.web.pages import WORKSPACE_HTML, shared_html
 from claire.ingest.pipeline import ensure_document_detail
 from claire.ontology.base import Document
 from bible.adoc import render_adoc_to_html
@@ -230,14 +230,14 @@ def test_graphview_detail_format_and_html():
     # unpkg asciidoctor CDN 스크립트 제거 확인 (Zero-eval)
     assert "unpkg.com/@asciidoctor/core" not in s_html
 
-    # GRAPH_HTML 검증
-    assert "convertAsciidocToHtml" not in GRAPH_HTML
-    assert "renderPlainText" in GRAPH_HTML
-    assert ".admonitionblock" in GRAPH_HTML
-    assert ".quoteblock" in GRAPH_HTML
-    assert "format-warn-banner" in GRAPH_HTML
+    # WORKSPACE_HTML 검증
+    assert "convertAsciidocToHtml" not in WORKSPACE_HTML
+    assert "renderPlainText" in WORKSPACE_HTML
+    assert ".admonitionblock" in WORKSPACE_HTML
+    assert ".quoteblock" in WORKSPACE_HTML
+    assert "format-warn-banner" in WORKSPACE_HTML
     # unpkg asciidoctor CDN 스크립트 제거 확인 (Zero-eval)
-    assert "unpkg.com/@asciidoctor/core" not in GRAPH_HTML
+    assert "unpkg.com/@asciidoctor/core" not in WORKSPACE_HTML
 
     conn.close()
 
@@ -951,10 +951,10 @@ $$Y = \\sum_{o} \\lambda_o \\sum_{t} \\omega_{o,t} y_{o,t}$$
 
 
 def test_graphview_and_shared_html_katex_integration():
-    """GRAPH_HTML 및 shared_html 에 KaTeX 의존성 및 렌더링 파이프라인이 정상 통합되었는지 검증."""
+    """WORKSPACE_HTML 및 shared_html 에 KaTeX 의존성 및 렌더링 파이프라인이 정상 통합되었는지 검증."""
     shared = inline_bundles(shared_html({"title": "수식 문서", "detail": "경제 모형 $\\lambda_o$ 및 stem:[E = mc^2]"}))
 
-    for page in (GRAPH_HTML, shared):
+    for page in (WORKSPACE_HTML, shared):
         assert "katex.min.css" in page
         assert "katex.min.js" in page
         assert "auto-render.min.js" in page
@@ -1070,7 +1070,7 @@ def test_browser_has_no_asciidoc_converter_and_shows_summary_as_plain_text():
     for name in ("convertAsciidocToHtml", "inlineAdocFormat", "renderTableHtml", "renderAsciidoc", "renderContent"):
         assert name not in source
         assert name not in (static_js / "reader.js").read_text(encoding="utf-8")
-        assert name not in GRAPH_HTML
+        assert name not in WORKSPACE_HTML
 
     if shutil.which("node") is None:
         pytest.skip("node binary not available")

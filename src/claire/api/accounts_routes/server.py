@@ -24,7 +24,7 @@ from starlette.routing import Route
 from ...accounts import languages as languages_mod
 from ...accounts import readiness
 from ...accounts import server_tier
-from ...accounts import ui_theme_prefs
+from ...accounts import ui_style_prefs
 from ...accounts.provider_policy import EFFORT_ORDER, TIER_FEATURES, TIER_PROVIDERS, ServerTier
 from ...core.ports import get_web_ui_renderer
 from ...core.provider_manager import DEFAULT_GEMINI_MODELS
@@ -73,7 +73,7 @@ ADMIN_SERVER_MODE_PATH = "/api/admin/server/mode"
 ADMIN_SERVER_INVITES_PATH = "/api/admin/server/invites"
 ADMIN_SERVER_TIER_PATH = "/api/admin/server-tier"
 ADMIN_SERVER_LANGUAGES_PATH = "/api/admin/server/languages"
-ADMIN_SERVER_UI_THEME_PATH = "/api/admin/server/ui-theme"
+ADMIN_SERVER_UI_STYLE_PATH = "/api/admin/server/ui-style"
 ADMIN_SERVER_LOG_RETENTION_PATH = "/api/admin/server/log-retention"
 ADMIN_SERVER_CRAWLING_PATH = "/api/admin/server/crawling"
 
@@ -256,7 +256,7 @@ def _render_server_html(
                 f'<strong>{escape(t("console.admin.server.to_network.title"))}</strong>'
                 "<ul>"
                 f'<li>{t_code("console.admin.server.to_network.home", path="/@{admin_username}/")}</li>'
-                f'<li>{t_code("console.admin.server.to_network.redirect", doc="/read/…", theme="/graph/…")}</li>'
+                f'<li>{t_code("console.admin.server.to_network.redirect", doc="/documents/…", theme="/entities/…")}</li>'
                 "</ul>",
                 tone="info",
             )
@@ -534,62 +534,62 @@ def _server_languages_card(state: dict[str, Any]) -> str:
     return console_card(escape(t("console.admin.server.languages.title")), counts + none_hint + form, id="server-languages", icon="globe", badge_html=pill, hint_html=escape(t("console.admin.server.languages.hint")), split=False, aria_label=t("console.admin.server.languages.title"))
 
 
-def _server_ui_theme_state(conn: Any) -> dict[str, Any]:
-    """The server default UI theme and the number of accounts that follow it or have an own theme."""
-    follow, own = conn.execute("SELECT SUM(ui_theme IS NULL), SUM(ui_theme IS NOT NULL) FROM accounts").fetchone()
+def _server_ui_style_state(conn: Any) -> dict[str, Any]:
+    """The server default UI style and the number of accounts that follow it or have an own style."""
+    follow, own = conn.execute("SELECT SUM(ui_style IS NULL), SUM(ui_style IS NOT NULL) FROM accounts").fetchone()
     return {
-        "ui_theme": ui_theme_prefs.server_ui_theme(conn),
+        "ui_style": ui_style_prefs.server_ui_style(conn),
         "follow": int(follow or 0),
         "own": int(own or 0),
-        "themes": ui_theme_prefs.available_ui_themes(),
+        "styles": ui_style_prefs.available_ui_styles(),
     }
 
 
-def _server_ui_theme_card(state: dict[str, Any]) -> str:
-    """The card "Default UI theme" ``#server-ui-theme`` on ``/admin/server``. ``console_ui_theme.js`` saves it with ``PUT /api/admin/server/ui-theme``."""
-    active_id = str(state["ui_theme"])
-    themes: list[dict[str, str]] = list(state["themes"])
-    by_id = {item["id"]: item for item in themes}
+def _server_ui_style_card(state: dict[str, Any]) -> str:
+    """The card "Default UI style" ``#server-ui-style`` on ``/admin/server``. ``console_ui_style.js`` saves it with ``PUT /api/admin/server/ui-style``."""
+    active_id = str(state["ui_style"])
+    styles: list[dict[str, str]] = list(state["styles"])
+    by_id = {item["id"]: item for item in styles}
     active_name = by_id.get(active_id, {}).get("name") or active_id
     active_desc = by_id.get(active_id, {}).get("description") or ""
     pill = console_pill(
-        t("console.admin.server.ui_theme.state_active", theme=active_name),
+        t("console.admin.server.ui_style.state_active", style=active_name),
         tone="ok",
-        attrs={"data-ui-theme-pill": True},
+        attrs={"data-ui-style-pill": True},
     )
-    counts = f'<p class="hint" data-ui-theme-counts>{escape(t("console.admin.server.ui_theme.counts", follow=state["follow"], own=state["own"]))}</p>'
+    counts = f'<p class="hint" data-ui-style-counts>{escape(t("console.admin.server.ui_style.counts", follow=state["follow"], own=state["own"]))}</p>'
     renderer = get_web_ui_renderer()
     options = "".join(
         f'<option value="{escape(item["id"])}" data-name="{escape(item.get("name") or item["id"])}"'
         f' data-desc="{escape(item.get("description") or "")}"'
-        f' data-href="{escape(renderer.theme_override_href(item["id"]) or "")}"'
+        f' data-href="{escape(renderer.style_override_href(item["id"]) or "")}"'
         f'{" selected" if item["id"] == active_id else ""}>'
         f'{escape(item.get("name") or item["id"])}</option>'
-        for item in themes
+        for item in styles
     )
     form = (
-        f'<form data-ui-theme-form data-endpoint="{escape(ADMIN_SERVER_UI_THEME_PATH)}" novalidate>'
+        f'<form data-ui-style-form data-endpoint="{escape(ADMIN_SERVER_UI_STYLE_PATH)}" novalidate>'
         + console_field(
-            t("console.admin.server.ui_theme.select_label"),
-            f'<select id="server-ui-theme-select" name="ui_theme" class="pref-select" data-ui-theme-select>{options}</select>',
-            for_id="server-ui-theme-select",
-            hint_html=f'<span data-ui-theme-desc>{escape(active_desc)}</span>',
+            t("console.admin.server.ui_style.select_label"),
+            f'<select id="server-ui-style-select" name="ui_style" class="pref-select" data-ui-style-select>{options}</select>',
+            for_id="server-ui-style-select",
+            hint_html=f'<span data-ui-style-desc>{escape(active_desc)}</span>',
         )
         + console_actions(
-            f'<button type="submit" class="pref-btn pref-btn-accent" data-ui-theme-save>{escape(t("console.admin.server.ui_theme.save"))}</button>'
+            f'<button type="submit" class="pref-btn pref-btn-accent" data-ui-style-save>{escape(t("console.admin.server.ui_style.save"))}</button>'
         )
-        + console_result(attrs={"data-ui-theme-result": True})
+        + console_result(attrs={"data-ui-style-result": True})
         + "</form>"
     )
     return console_card(
-        escape(t("console.admin.server.ui_theme.title")),
+        escape(t("console.admin.server.ui_style.title")),
         counts + form,
-        id="server-ui-theme",
+        id="server-ui-style",
         icon="sun",
         badge_html=pill,
-        hint_html=escape(t("console.admin.server.ui_theme.hint")),
-        aria_label=t("console.admin.server.ui_theme.title"),
-        attrs={"data-ui-theme-mode": "server", "data-ui-theme-endpoint": ADMIN_SERVER_UI_THEME_PATH},
+        hint_html=escape(t("console.admin.server.ui_style.hint")),
+        aria_label=t("console.admin.server.ui_style.title"),
+        attrs={"data-ui-style-mode": "server", "data-ui-style-endpoint": ADMIN_SERVER_UI_STYLE_PATH},
     )
 
 
@@ -790,7 +790,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 report = readiness.check_readiness(conn, settings)
                 tier_state = _server_tier_state(conn)
                 languages_state = _server_languages_state(conn)
-                ui_theme_state = _server_ui_theme_state(conn)
+                ui_style_state = _server_ui_style_state(conn)
                 log_retention_state = _server_log_retention_state(conn, settings)
                 crawling_state = _server_crawling_state(conn, ctx, crawling_settings, sitemap_url=crawling_sitemap_url)
             finally:
@@ -806,14 +806,14 @@ def routes(ctx: AccountsContext) -> list[Route]:
             # The server default language comes after the server mode: it applies to each account that has no own list.
             mode_end = body_html.index("</section>") + len("</section>")
             db_health = _db_lock_health_snapshot(settings)
-            body_html = body_html[:mode_end] + _server_languages_card(languages_state) + _server_ui_theme_card(ui_theme_state) + _render_db_health_section(db_health) + body_html[mode_end:]
+            body_html = body_html[:mode_end] + _server_languages_card(languages_state) + _server_ui_style_card(ui_style_state) + _render_db_health_section(db_health) + body_html[mode_end:]
             body_html += _server_log_retention_card(log_retention_state)
             body_html += _server_crawling_card(crawling_state)
             extra_scripts = (
                 '<script src="/static/js/server_mode.js" defer></script>\n'
                 '<script src="/static/js/server_tier.js" defer></script>\n'
                 '<script src="/static/js/console_languages.js" defer></script>\n'
-                '<script src="/static/js/console_ui_theme.js" defer></script>\n'
+                '<script src="/static/js/console_ui_style.js" defer></script>\n'
                 '<script src="/static/js/server_log_retention.js" defer></script>\n'
                 '<script src="/static/js/server_crawling.js" defer></script>'
             )
@@ -846,8 +846,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     "readiness": report.to_dict(),
                     "network_mode_available": readiness.NETWORK_MODE_AVAILABLE,
                     "member_invites_enabled": store.member_invites_enabled(),
-                    "ui_theme": ui_theme_prefs.server_ui_theme(conn),
-                    "ui_themes": ui_theme_prefs.available_ui_themes(),
+                    "ui_style": ui_style_prefs.server_ui_style(conn),
+                    "ui_styles": ui_style_prefs.available_ui_styles(),
                     "db_lock_health": _db_lock_health_snapshot(settings),
                 }
             finally:
@@ -1063,50 +1063,51 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
         return JSONResponse(await asyncio.to_thread(_save), headers={"Cache-Control": "no-store"})
 
-    async def admin_server_ui_theme_put(request: Request) -> Response:
+    async def admin_server_ui_style_put(request: Request) -> Response:
         principal = request_principal(request)
         if not is_admin(principal):
             return not_found()
         if not same_origin(request):
             return json_error(403, "forbidden")
         body = await read_json_body(request)
-        if not isinstance(body, dict) or set(body) != {"ui_theme"}:
-            return json_error(400, "invalid_request", fields=["ui_theme"])
-        raw = body.get("ui_theme")
+        if not isinstance(body, dict) or set(body) != {"ui_style"}:
+            return json_error(400, "invalid_request", fields=["ui_style"])
+        raw = body.get("ui_style")
         try:
-            normalized = ui_theme_prefs.normalize_ui_theme_id(raw, allow_none=False)
-        except ui_theme_prefs.InvalidUITheme:
-            return json_error(400, "invalid_ui_theme")
+            normalized = ui_style_prefs.normalize_ui_style_id(raw, allow_none=False)
+        except ui_style_prefs.InvalidUIStyle:
+            return json_error(400, "invalid_ui_style")
         if normalized is None:
-            return json_error(400, "invalid_ui_theme")
+            return json_error(400, "invalid_ui_style")
 
         def _save() -> dict[str, Any]:
+            assert principal.account_id is not None
             conn = open_db(ctx)
             try:
-                old = ui_theme_prefs.server_ui_theme(conn)
-                saved = ui_theme_prefs.set_server_ui_theme(conn, normalized, updated_by=principal.account_id)
+                old = ui_style_prefs.server_ui_style(conn)
+                saved = ui_style_prefs.set_server_ui_style(conn, normalized, updated_by=principal.account_id)
                 auth_conn = open_auth_db(ctx)
                 try:
                     auth_db.record_admin_audit(
                         auth_conn,
                         actor_account_id=principal.account_id,
-                        action="server.ui_theme.update",
+                        action="server.ui_style.update",
                         detail={"old": old, "new": saved},
                     )
                 finally:
                     auth_conn.close()
                 return {
-                    "ui_theme": saved,
-                    "themes": ui_theme_prefs.available_ui_themes(),
-                    "href": get_web_ui_renderer().theme_override_href(saved),
+                    "ui_style": saved,
+                    "styles": ui_style_prefs.available_ui_styles(),
+                    "href": get_web_ui_renderer().style_override_href(saved),
                 }
             finally:
                 conn.close()
 
         try:
             data = await asyncio.to_thread(_save)
-        except ui_theme_prefs.InvalidUITheme:
-            return json_error(400, "invalid_ui_theme")
+        except ui_style_prefs.InvalidUIStyle:
+            return json_error(400, "invalid_ui_style")
         return JSONResponse(data, headers={"Cache-Control": "no-store"})
 
     async def admin_server_log_retention_put(request: Request) -> Response:
@@ -1219,7 +1220,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
     return [
         Route(ADMIN_SERVER_LANGUAGES_PATH, admin_server_languages_put, methods=["PUT"]),
-        Route(ADMIN_SERVER_UI_THEME_PATH, admin_server_ui_theme_put, methods=["PUT"]),
+        Route(ADMIN_SERVER_UI_STYLE_PATH, admin_server_ui_style_put, methods=["PUT"]),
         Route(ADMIN_SERVER_LOG_RETENTION_PATH, admin_server_log_retention_put, methods=["PUT"]),
         Route(ADMIN_SERVER_CRAWLING_PATH, admin_server_crawling_get, methods=["GET"]),
         Route(ADMIN_SERVER_CRAWLING_PATH, admin_server_crawling_put, methods=["PUT"]),

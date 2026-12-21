@@ -59,9 +59,9 @@ test.describe.serial('Phase 2/3 Web UI E2E Workflows', () => {
       get: (u, o) => fetch(u, { headers: o.headers }).then(async (r) => ({ status: () => r.status, json: async () => r.json() })),
     };
 
-    // 2. Populate Real Canon KB via admin contribution (symmetry + 2-hop transitivity + 2 acyclic contradiction groups).
+    // 2. Populate Real Canon KB via two admin contributions (symmetry + 2-hop transitivity + 2 cross-document contradiction groups; intra-payload disjoint pairs are blocked with 422 tbox_disjoint_relation).
     const adminWrite = srv.manifest.accounts.admin.oauth_write;
-    const realText = 'AlphaTool integrates with BetaTool. AlphaTool is part of BetaTool and competes with BetaTool. BetaTool is part of GammaTool. GammaTool is part of DeltaTool and competes with DeltaTool. Ada works at Acme.';
+    const realText = 'AlphaTool integrates with BetaTool. AlphaTool is part of BetaTool. BetaTool is part of GammaTool. GammaTool is part of DeltaTool. Ada authored AlphaTool.';
     const realDoc = await srv.stageAndSubmit(fetchReq, adminWrite, {
       title: 'Real Engineering Architecture',
       text: realText,
@@ -79,10 +79,8 @@ test.describe.serial('Phase 2/3 Web UI E2E Workflows', () => {
         [
           { source: 'AlphaTool', target: 'BetaTool', type: 'integrates_with', worldview: 'real' },
           { source: 'AlphaTool', target: 'BetaTool', type: 'part_of', worldview: 'real' },
-          { source: 'AlphaTool', target: 'BetaTool', type: 'competes_with', worldview: 'real' },
           { source: 'BetaTool', target: 'GammaTool', type: 'part_of', worldview: 'real' },
           { source: 'GammaTool', target: 'DeltaTool', type: 'part_of', worldview: 'real' },
-          { source: 'GammaTool', target: 'DeltaTool', type: 'competes_with', worldview: 'real' },
           { source: 'AlphaTool', target: 'Ada', type: 'authored_by', worldview: 'real' },
         ],
       ),
@@ -90,6 +88,29 @@ test.describe.serial('Phase 2/3 Web UI E2E Workflows', () => {
     expect(realDoc.submitStatus, JSON.stringify(realDoc.json)).toBe(200);
     const contribReal = await srv.cookieRequest('POST', `/api/v1/kbs/${ctxData.realCanonNum}/contributions`, adminCookie, { document_id: realDoc.documentId });
     expect(contribReal.status).toBe(201);
+
+    const conflictText = 'AlphaTool competes with BetaTool. GammaTool competes with DeltaTool.';
+    const conflictDoc = await srv.stageAndSubmit(fetchReq, adminWrite, {
+      title: 'Real Competitive Analysis',
+      text: conflictText,
+      payload: buildPayload(
+        'Real Competitive Analysis',
+        conflictText,
+        [
+          { name: 'AlphaTool', type: 'Tool', worldview: 'real', aliases: [], observations: ['Market entrant competing with BetaTool.'] },
+          { name: 'BetaTool', type: 'Tool', worldview: 'real', aliases: [], observations: ['Incumbent build tool.'] },
+          { name: 'GammaTool', type: 'Tool', worldview: 'real', aliases: [], observations: ['Alternative runtime.'] },
+          { name: 'DeltaTool', type: 'Tool', worldview: 'real', aliases: [], observations: ['Competing deployment daemon.'] },
+        ],
+        [
+          { source: 'AlphaTool', target: 'BetaTool', type: 'competes_with', worldview: 'real' },
+          { source: 'GammaTool', target: 'DeltaTool', type: 'competes_with', worldview: 'real' },
+        ],
+      ),
+    });
+    expect(conflictDoc.submitStatus, JSON.stringify(conflictDoc.json)).toBe(200);
+    const contribConflict = await srv.cookieRequest('POST', `/api/v1/kbs/${ctxData.realCanonNum}/contributions`, adminCookie, { document_id: conflictDoc.documentId });
+    expect(contribConflict.status).toBe(201);
 
     // Populate Real Alt KB with AlphaTool so candidate KB dropdown has entities too.
     const altText = 'AlphaTool runs cleanly in Real Alt KB.';
@@ -320,7 +341,7 @@ test.describe.serial('Phase 2/3 Web UI E2E Workflows', () => {
     // Contradictions card displays both groups with evidence quotes and clickable document links.
     const groups = contraCard.locator(`tr[data-contradiction-group][data-contradiction-kb="${ctxData.realCanonNum}"]`);
     await expect(groups).toHaveCount(2);
-    await expect(groups.first().locator('a[href*="/silvercord/"][target="_blank"], a[href*="/read/"][target="_blank"]').first()).toBeVisible();
+    await expect(groups.first().locator('a[href*="/silvercord/"][target="_blank"]').first()).toBeVisible();
 
     // Resolve first group via non-overlapping temporal intervals and wait for DOM replacement after each overview reload.
     const firstGroupId = await groups.nth(0).getAttribute('data-contradiction-group');
@@ -378,14 +399,14 @@ test.describe.serial('Phase 2/3 Web UI E2E Workflows', () => {
     expect(errors).toEqual([]);
   });
 
-  test('Workflow 4: Workspace /graph inferred edge filter, edge proof inspector, and 2.5D layer legend links', async ({ page }) => {
+  test('Workflow 4: Workspace /entities inferred edge filter, edge proof inspector, and 2.5D layer legend links', async ({ page }) => {
     const errors = watchErrors(page);
     const adminCookie = srv.manifest.accounts.admin.cookie_token;
     const memberCookie = srv.manifest.accounts.member.cookie_token;
     const memberPkbNum = srv.manifest.accounts.member.personal_kb_number;
 
     await page.setViewportSize({ width: 1360, height: 900 });
-    await authenticateWithCookie(page, adminCookie, `${srv.origin}/kb/${ctxData.realCanonNum}/graph`, { origin: srv.origin });
+    await authenticateWithCookie(page, adminCookie, `${srv.origin}/kb/${ctxData.realCanonNum}/entities`, { origin: srv.origin });
     await expect.poll(() => page.evaluate(() => window.claireDebug?.stabilized)).toBe(true);
 
     // Open collapsible filter drawer to verify inferred edge toggle and origin chips.
@@ -463,7 +484,7 @@ test.describe.serial('Phase 2/3 Web UI E2E Workflows', () => {
     await expectNoRawKeys(page);
 
     // Switch to member personal workspace graph and verify 2.5D Layer Legend links + Manage link.
-    await authenticateWithCookie(page, memberCookie, `${srv.origin}/kb/${memberPkbNum}/graph`, { origin: srv.origin });
+    await authenticateWithCookie(page, memberCookie, `${srv.origin}/kb/${memberPkbNum}/entities`, { origin: srv.origin });
     await expect.poll(() => page.evaluate(() => window.claireDebug?.stabilized)).toBe(true);
     await expect(page.locator('#layer25d-btn')).toHaveAttribute('aria-pressed', 'true');
     const stack = page.locator('#layerstack');

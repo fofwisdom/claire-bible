@@ -89,9 +89,9 @@ class _AppbarInspector(HTMLParser):
         if self._in_centertabs > 0 and el_id.startswith("centertab-"):
             self.center_tab_ids.append(el_id)
             self.center_tab_current[el_id] = attr_map.get("aria-current")
-        if t == "div" and "theme-picker-wrap" in classes:
+        if t == "div" and "kb-picker-wrap" in classes:
             self.kb_wraps.append(attr_map)
-        if t == "select" and "theme-select" in classes:
+        if t == "select" and "kb-select" in classes:
             self.kb_selects.append(attr_map)
         if t == "a" and attr_map.get("href") == "/login":
             self.login_links += 1
@@ -177,12 +177,12 @@ def test_appbar_html_structural_parity_across_surfaces(tmp_path: Path) -> None:
         assert "syndlink" not in insp.ids, path
         assert "moderationlinkbtn" not in insp.ids, path
         assert "netsearch" not in insp.ids, path
-        for req_id in ("palettetrigger", "centertab-group", "centertabs", "centertab-home", "centertab-reader", "centertab-graph", "centertab-syndication", "addbtn", "notifybtn", "queuebtn", "hamburger-btn", "menusyndlink"):
+        for req_id in ("palettetrigger", "centertab-group", "centertabs", "centertab-home", "centertab-documents", "centertab-entities", "centertab-syndication", "addbtn", "notifybtn", "queuebtn", "hamburger-btn", "menusyndlink"):
             assert req_id in insp.ids, (path, req_id)
         assert len(insp.kb_selects) == 1, (path, insp.kb_selects)
         kb_sel = insp.kb_selects[0]
         kb_sel_id = kb_sel.get("id", "")
-        assert kb_sel_id in ("theme-select", "theme-selector", "console-theme-select"), (path, kb_sel)
+        assert kb_sel_id in ("kb-select", "kb-select-control", "console-kb-select"), (path, kb_sel)
         assert insp.ids.index("palettetrigger") < insp.ids.index("centertab-group") < insp.ids.index("centertabs") < insp.ids.index(kb_sel_id) < insp.ids.index("addbtn") < insp.ids.index("notifybtn") < insp.ids.index("queuebtn") < insp.ids.index("hamburger-btn"), path
         assert kb_sel.get("aria-label") == "Select knowledge base", (path, kb_sel)
         assert kb_sel.get("title") == "Select knowledge base", (path, kb_sel)
@@ -191,7 +191,7 @@ def test_appbar_html_structural_parity_across_surfaces(tmp_path: Path) -> None:
         assert header_match is not None, path
         assert "knowledge theme" not in header_match.group(0).lower(), path
         assert "지식 테마" not in header_match.group(0), path
-        assert insp.center_tab_ids[:3] == ["centertab-home", "centertab-reader", "centertab-graph"], (path, insp.center_tab_ids)
+        assert insp.center_tab_ids[:3] == ["centertab-home", "centertab-documents", "centertab-entities"], (path, insp.center_tab_ids)
         assert insp.center_tab_ids[-1] == "centertab-syndication", (path, insp.center_tab_ids)
         if path == "/syndication":
             assert insp.center_tab_current.get("centertab-syndication") == "page"
@@ -243,7 +243,7 @@ def test_appbar_css_isolation_no_leaks() -> None:
     """Only appbar.css may style application bar classes; other stylesheets must not leak or override them."""
     appbar_css = (CSS_DIR / "appbar.css").read_text(encoding="utf-8")
     assert "#netsearch" not in appbar_css
-    kb_ctrl_match = re.search(r"\.theme-select-control\{([^}]+)\}", appbar_css)
+    kb_ctrl_match = re.search(r"\.kb-select-control\{([^}]+)\}", appbar_css)
     assert kb_ctrl_match is not None
     kb_ctrl_rule = kb_ctrl_match.group(1)
     assert "height:34px" in kb_ctrl_rule
@@ -264,9 +264,9 @@ def test_appbar_css_isolation_no_leaks() -> None:
         r"(?<![A-Za-z0-9_-])\.center-tab-group(?![A-Za-z0-9_-])",
         r"(?<![A-Za-z0-9_-])\.center-tabs(?![A-Za-z0-9_-])",
         r"(?<![A-Za-z0-9_-])\.center-tab-btn(?![A-Za-z0-9_-])",
-        r"(?<![A-Za-z0-9_-])\.theme-picker-wrap(?![A-Za-z0-9_-])",
-        r"(?<![A-Za-z0-9_-])\.theme-select-control(?![A-Za-z0-9_-])",
-        r"(?<![A-Za-z0-9_-])\.theme-select(?![A-Za-z0-9_-])",
+        r"(?<![A-Za-z0-9_-])\.kb-picker-wrap(?![A-Za-z0-9_-])",
+        r"(?<![A-Za-z0-9_-])\.kb-select-control(?![A-Za-z0-9_-])",
+        r"(?<![A-Za-z0-9_-])\.kb-select(?![A-Za-z0-9_-])",
     )
 
     for css_path in sorted(CSS_DIR.glob("*.css")):

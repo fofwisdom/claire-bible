@@ -10,8 +10,8 @@
   --obs-status-standby-bg: color-mix(in oklab, var(--muted) 12%, var(--panel-bg));
 }
 
-[data-theme="dark"] { color-scheme: dark; }
-[data-theme="light"] { color-scheme: light; }
+[data-color-scheme="dark"] { color-scheme: dark; }
+[data-color-scheme="light"] { color-scheme: light; }
 
 @media (prefers-reduced-motion: no-preference) {
   @view-transition {

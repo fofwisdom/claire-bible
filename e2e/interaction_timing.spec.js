@@ -240,7 +240,7 @@ test('workspace docitem click finishes without 30s stall or duplicate graph/docu
   await authenticateWithCookie(page, 'e2e-owner-token-0123456789abcdef', '/');
   await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
   // 홈 has no list pane, so the test enters 문서 first.
-  await page.locator('#centertab-reader').click();
+  await page.locator('#centertab-documents').click();
   const firstDoc = page.locator('#doclist .docitem').first();
   await expect(firstDoc).toBeVisible();
 

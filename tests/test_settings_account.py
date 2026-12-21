@@ -41,7 +41,7 @@ BOB_OAUTH_TOKEN = "oauth-bob-token-" + "b" * 24
 
 def _without_kb_selector(html: str) -> str:
     """The page without the knowledge base selector of the app bar. The selector lists every shared knowledge base, because all shared knowledge bases are public (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md CT5)."""
-    return re.sub(r'<select id="theme-select".*?</select>', "", html, flags=re.S)
+    return re.sub(r'<select id="kb-select".*?</select>', "", html, flags=re.S)
 
 
 

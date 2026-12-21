@@ -281,7 +281,7 @@ Claire Bible은 시스템 소유자(Owner), 쓰기(Write), 읽기 전용(Readonl
 - `owner`, `write`, `readonly` 자격증명을 지닌 사용자에게만 테마 메타데이터와 지식그래프가 노출된다.
 
 ### Web UI 상태 동기화
-- 테마 선택기는 지식 베이스의 경로로 페이지를 옮긴다(`switchKnowledgeTheme` → `kbHomePath`). 선택은 `localStorage`가 아니라 경로가 기억한다.
+- 지식 베이스 선택기는 지식 베이스의 경로로 페이지를 옮긴다(`switchKnowledgeBase` → `kbHomePath`). 선택은 `localStorage`가 아니라 경로가 기억한다.
 
 ---
 

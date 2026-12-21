@@ -518,16 +518,16 @@ class NamespaceResolverMiddleware:
         )
 
     def _valid_theme_inner_path(self, inner_path: str) -> bool:
-        if inner_path in ("/", "/read", "/graph"):
+        if inner_path in ("/", "/documents", "/entities"):
             return True
-        for prefix in ("/read/", "/graph/"):
+        for prefix in ("/documents/", "/entities/"):
             if inner_path.startswith(prefix):
                 seg = inner_path[len(prefix):]
                 return bool(seg) and "/" not in seg
         return False
 
     def _theme_page(self, mode: ServerMode, parsed: ParsedPrefix, query_string: bytes) -> _Outcome | Response:
-        """``/themes/{number}/...``: the theme detail page and fixed workspace paths (``/read``, ``/read/{doc}``, ``/graph``, ``/graph/{entity}``). A merged theme gets 308 preserving the inner path; an unknown or invalid path gets 404."""
+        """``/themes/{number}/...``: the theme detail page and fixed workspace paths (``/documents``, ``/documents/{doc}``, ``/entities``, ``/entities/{entity}``). A merged theme gets 308 preserving the inner path; an unknown or invalid path gets 404."""
         lookup = getattr(self.directory, "theme_route", None)
         if lookup is None or parsed.username is not None or not self._valid_theme_inner_path(parsed.inner_path):
             return _not_found()

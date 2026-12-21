@@ -201,20 +201,20 @@ th, .pref-table th { background: var(--panel-bg); color: var(--muted); font-weig
 .pref-pill-ap, .pref-pill[data-tone="ap"] { color: #8250df; background: rgba(163, 113, 247, 0.14); border-color: rgba(163, 113, 247, 0.35); }
 .pref-pill-at, .pref-pill[data-tone="at"] { color: #0969da; background: rgba(56, 139, 253, 0.14); border-color: rgba(56, 139, 253, 0.35); }
 .pref-pill-web, .pref-pill[data-tone="web"] { color: #9a6700; background: rgba(212, 167, 44, 0.16); border-color: rgba(212, 167, 44, 0.4); }
-[data-theme="dark"] .pref-pill-rss, [data-theme="dark"] .pref-pill[data-tone="rss"] { color: #ffa657; }
-[data-theme="dark"] .pref-pill-ap, [data-theme="dark"] .pref-pill[data-tone="ap"] { color: #d2a8ff; }
-[data-theme="dark"] .pref-pill-at, [data-theme="dark"] .pref-pill[data-tone="at"] { color: #79c0ff; }
-[data-theme="dark"] .pref-pill-web, [data-theme="dark"] .pref-pill[data-tone="web"] { color: #e3b341; }
-[data-theme="dark"] .badge-enabled, [data-theme="dark"] .pref-pill-mcp, [data-theme="dark"] .pref-pill[data-tone="ok"], [data-theme="dark"] .pref-pill[data-tone="mcp"] { color: #56d364; }
-[data-theme="dark"] .badge-disabled, [data-theme="dark"] .pref-pill-warn, [data-theme="dark"] .pref-pill[data-tone="danger"] { color: #ff7b72; }
+[data-color-scheme="dark"] .pref-pill-rss, [data-color-scheme="dark"] .pref-pill[data-tone="rss"] { color: #ffa657; }
+[data-color-scheme="dark"] .pref-pill-ap, [data-color-scheme="dark"] .pref-pill[data-tone="ap"] { color: #d2a8ff; }
+[data-color-scheme="dark"] .pref-pill-at, [data-color-scheme="dark"] .pref-pill[data-tone="at"] { color: #79c0ff; }
+[data-color-scheme="dark"] .pref-pill-web, [data-color-scheme="dark"] .pref-pill[data-tone="web"] { color: #e3b341; }
+[data-color-scheme="dark"] .badge-enabled, [data-color-scheme="dark"] .pref-pill-mcp, [data-color-scheme="dark"] .pref-pill[data-tone="ok"], [data-color-scheme="dark"] .pref-pill[data-tone="mcp"] { color: #56d364; }
+[data-color-scheme="dark"] .badge-disabled, [data-color-scheme="dark"] .pref-pill-warn, [data-color-scheme="dark"] .pref-pill[data-tone="danger"] { color: #ff7b72; }
 
 /* Prototype marks of the administrator console: elements that have no effect on real server settings. */
 .proto-badge{display:inline-flex;align-items:center;gap:0.25rem;padding:0.0625rem 0.5rem;border-radius:999px;font-size:0.6875rem;font-weight:700;letter-spacing:0.02em;color:#9a6700;background:rgba(212,167,44,0.16);border:1px dashed rgba(212,167,44,0.7);white-space:nowrap;vertical-align:middle}
 .proto-badge::before{content:"⚠"}
 .proto-note { margin: 0; padding: 0.375rem 0.625rem; border-radius: 0.375rem; border: 1px dashed rgba(212, 167, 44, 0.7); background: rgba(212, 167, 44, 0.08); color: var(--fg); font-size: 0.75rem; line-height: 1.5; }
 .proto-note-inline { font-size: 0.75rem; color: var(--muted); font-weight: 500; }
-[data-theme="dark"] .proto-badge { color: #e3b341; }
-@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .proto-badge { color: #e3b341; } }
+[data-color-scheme="dark"] .proto-badge { color: #e3b341; }
+@media (prefers-color-scheme: dark) { :root:not([data-color-scheme="light"]) .proto-badge { color: #e3b341; } }
 
 .pref-mono { font-family: 'D2Coding', monospace; font-size: 0.71875rem; }
 .pref-code { margin: 0; padding: 0.625rem 0.75rem; border-radius: 0.375rem; border: 1px solid var(--border); background: var(--panel-bg); font-family: 'D2Coding', monospace; font-size: 0.71875rem; line-height: 1.5; overflow-x: auto; white-space: pre; }

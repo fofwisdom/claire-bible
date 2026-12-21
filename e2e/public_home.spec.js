@@ -186,7 +186,7 @@ test('network-mode / renders Calm Federated Observatory, peer hovercard, 3-item 
     await page.setViewportSize({ width: 1360, height: 900 });
     await page.goto('/', { waitUntil: 'domcontentloaded' });
 
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+    await expect(page.locator('html')).toHaveAttribute('data-color-scheme', 'light');
     const navLinks = page.locator('header.appbar .pub-appbar-nav a');
     await expect(navLinks).toHaveCount(3);
     await expect(page.locator('header.appbar a.brand[href="/"][aria-current="page"]')).toBeVisible();
@@ -228,18 +228,18 @@ test('network-mode / renders Calm Federated Observatory, peer hovercard, 3-item 
 
     // Theme toggle: light -> dark
     await page.locator('#hamburger-btn').click();
-    await expect(page.locator('#pop-hamburger-menu #themebtn')).toBeVisible();
-    await page.locator('#pop-hamburger-menu #themebtn').click();
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await expect(page.locator('#pop-hamburger-menu #color-scheme-btn')).toBeVisible();
+    await page.locator('#pop-hamburger-menu #color-scheme-btn').click();
+    await expect(page.locator('html')).toHaveAttribute('data-color-scheme', 'dark');
     await expectZeroOverflow(page, 'desktop dark');
 
     // Mobile 390x844 in dark and light themes
     await page.setViewportSize({ width: 390, height: 844 });
     await expectZeroOverflow(page, 'mobile dark');
     await page.locator('#hamburger-btn').click();
-    await expect(page.locator('#pop-hamburger-menu #themebtn')).toBeVisible();
-    await page.locator('#pop-hamburger-menu #themebtn').click();
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+    await expect(page.locator('#pop-hamburger-menu #color-scheme-btn')).toBeVisible();
+    await page.locator('#pop-hamburger-menu #color-scheme-btn').click();
+    await expect(page.locator('html')).toHaveAttribute('data-color-scheme', 'light');
     await expectZeroOverflow(page, 'mobile light');
 
     // Navigation: / -> /themes -> /directory -> /about -> /
@@ -259,16 +259,16 @@ test('network-mode / renders Calm Federated Observatory, peer hovercard, 3-item 
     await expectNoHomeRawKeys(page);
     await expectZeroOverflow(page, '/themes desktop light');
     await page.locator('#hamburger-btn').click();
-    await expect(page.locator('#pop-hamburger-menu #themebtn')).toBeVisible();
-    await page.locator('#pop-hamburger-menu #themebtn').click();
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await expect(page.locator('#pop-hamburger-menu #color-scheme-btn')).toBeVisible();
+    await page.locator('#pop-hamburger-menu #color-scheme-btn').click();
+    await expect(page.locator('html')).toHaveAttribute('data-color-scheme', 'dark');
     await expectZeroOverflow(page, '/themes desktop dark');
     await page.setViewportSize({ width: 390, height: 844 });
     await expectZeroOverflow(page, '/themes mobile dark');
     await page.locator('#hamburger-btn').click();
-    await expect(page.locator('#pop-hamburger-menu #themebtn')).toBeVisible();
-    await page.locator('#pop-hamburger-menu #themebtn').click();
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+    await expect(page.locator('#pop-hamburger-menu #color-scheme-btn')).toBeVisible();
+    await page.locator('#pop-hamburger-menu #color-scheme-btn').click();
+    await expect(page.locator('html')).toHaveAttribute('data-color-scheme', 'light');
     await expectZeroOverflow(page, '/themes mobile light');
     await page.setViewportSize({ width: 1360, height: 900 });
 
@@ -308,8 +308,8 @@ test('network-mode / renders workspace CTA and matches workspace header bar geom
     await expect(page.locator('#syndlink')).toHaveCount(0);
     await expect(page.locator('header.appbar a[href="/login"]')).toHaveCount(0);
     await expect(page.locator('#centertab-home')).toHaveAttribute('href', '/@curator_ada/');
-    await expect(page.locator('#centertab-reader')).toHaveAttribute('href', '/@curator_ada/read');
-    await expect(page.locator('#centertab-graph')).toHaveAttribute('href', '/@curator_ada/graph');
+    await expect(page.locator('#centertab-documents')).toHaveAttribute('href', '/@curator_ada/documents');
+    await expect(page.locator('#centertab-entities')).toHaveAttribute('href', '/@curator_ada/entities');
     await expect(page.locator('#centertab-syndication')).toHaveAttribute('href', '/syndication');
     await expect(page.locator('#addbtn')).toBeVisible();
     await expect(page.locator('#pop-hamburger-menu #menu-logout-form[action="/logout"]')).toBeAttached();
@@ -335,10 +335,10 @@ test('network-mode / renders workspace CTA and matches workspace header bar geom
     });
     const publicBarMetrics = await measureHeader();
 
-    // Clicking #centertab-graph from / opens workspace directly in graph view.
-    await page.locator('#centertab-graph').click();
-    await expect(page).toHaveURL(/\/@curator_ada\/graph$/);
-    await expect(page.locator('body')).toHaveAttribute('data-center-view', 'graph');
+    // Clicking #centertab-entities from / opens workspace directly in entities view.
+    await page.locator('#centertab-entities').click();
+    await expect(page).toHaveURL(/\/@curator_ada\/entities$/);
+    await expect(page.locator('body')).toHaveAttribute('data-center-view', 'entities');
     await expect(page.locator('header.appbar a.brand')).toHaveAttribute('href', '/');
     const wsBarMetrics = await measureHeader();
     expect(wsBarMetrics).toEqual(publicBarMetrics);

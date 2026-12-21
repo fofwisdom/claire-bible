@@ -25,7 +25,7 @@ test('the workspace shows English text for an English browser', async ({ page })
 
   await expect(page.locator('html')).toHaveAttribute('lang', 'en');
   await expect(page).toHaveTitle('Claire Bible — Home');
-  await expect(page.locator('#centertab-reader .btn-label')).toHaveText('Documents');
+  await expect(page.locator('#centertab-documents .btn-label')).toHaveText('Documents');
   await expect(page.locator('#authstate')).toHaveCount(0);
   await expect(page.locator('#palettetrigger .palette-trigger-label')).toHaveText('Search · Go · Commands');
 
@@ -46,6 +46,6 @@ test('the workspace shows English text for an English browser', async ({ page })
   await expect(modal).toBeHidden();
 
   // The reader chrome that reader.js renders for a document.
-  await page.evaluate(() => { selectDoc(allDocs[0].id); setCenterView('reader'); });
+  await page.evaluate(() => { selectDoc(allDocs[0].id); setCenterView('documents'); });
   await expect(page.locator('#reader .rsection').first()).toHaveText(/^(Summary|Detail|Summary and detail|Focus)$/);
 });

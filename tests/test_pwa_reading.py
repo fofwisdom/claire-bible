@@ -16,7 +16,7 @@ from starlette.testclient import TestClient
 from claire.core import ids
 from claire.api.server import create_app
 from claire.core.config import Settings
-from claire_bible.web.pages import render_graph_html
+from claire_bible.web.pages import render_workspace_html
 from claire.ontology.base import Document
 from claire.store import accounts as accounts_store
 from claire.store import db as dbm
@@ -229,15 +229,15 @@ def test_static_reader_js_reader_api_url_helper_and_calls():
 
 
 # =========================================================================
-# Group 2: Unit Tests for render_graph_html Themes Scoping and Isolation
+# Group 2: Unit Tests for render_workspace_html Themes Scoping and Isolation
 # =========================================================================
 
 def test_render_graph_html_account_isolation_owner(tmp_path: Path):
-    """Verify render_graph_html isolates themes per account when include_private=True."""
+    """Verify render_workspace_html isolates themes per account when include_private=True."""
     s, env = _setup_multi_account_network_env(tmp_path)
 
     # 1. Admin (account_id=1) view
-    admin_html = render_graph_html(s, account_id=1, include_private=True)
+    admin_html = render_workspace_html(s, account_id=1, include_private=True)
     assert env["personal_numbers"]["admin"] in admin_html
     assert "Admin Secret Theme" in admin_html
     assert env["personal_numbers"]["alice"] not in admin_html
@@ -245,7 +245,7 @@ def test_render_graph_html_account_isolation_owner(tmp_path: Path):
     assert env["personal_numbers"]["bob"] not in admin_html
 
     # 2. Alice (account_id=2) view
-    alice_html = render_graph_html(s, account_id=env["alice_id"], include_private=True)
+    alice_html = render_workspace_html(s, account_id=env["alice_id"], include_private=True)
     assert env["personal_numbers"]["alice"] in alice_html
     assert "Alice Collab Work" in alice_html
     assert "Alice Secret Work" in alice_html
@@ -254,7 +254,7 @@ def test_render_graph_html_account_isolation_owner(tmp_path: Path):
     assert env["personal_numbers"]["bob"] not in alice_html
 
     # 3. Bob (account_id=3) view
-    bob_html = render_graph_html(s, account_id=env["bob_id"], include_private=True)
+    bob_html = render_workspace_html(s, account_id=env["bob_id"], include_private=True)
     assert env["personal_numbers"]["bob"] in bob_html
     assert "Bob Secret Work" in bob_html
     assert env["personal_numbers"]["alice"] not in bob_html
@@ -265,7 +265,7 @@ def test_render_graph_html_account_isolation_collaborator(tmp_path: Path):
     """Verify collaborator view includes public and collaborator-accessible themes, excluding purely private ones."""
     s, env = _setup_multi_account_network_env(tmp_path)
 
-    alice_collab_html = render_graph_html(
+    alice_collab_html = render_workspace_html(
         s,
         account_id=env["alice_id"],
         include_private=False,
@@ -280,7 +280,7 @@ def test_render_graph_html_account_isolation_anonymous(tmp_path: Path):
     """Verify anonymous view includes only public themes for the target account."""
     s, env = _setup_multi_account_network_env(tmp_path)
 
-    alice_anon_html = render_graph_html(
+    alice_anon_html = render_workspace_html(
         s,
         account_id=env["alice_id"],
         include_private=False,
@@ -302,17 +302,17 @@ def test_render_graph_html_default_kb_when_only_kb0_exists(tmp_path: Path):
     s = Settings(
         CLAIRE_DB_PATH=str(db_file),
     )
-    html = render_graph_html(s)
+    html = render_workspace_html(s)
     assert "Default knowledge base" in html
 
 
 def test_render_graph_html_theme_param_account_fallback(tmp_path: Path):
-    """Verify render_graph_html resolves account_id from theme object if account_id is None."""
+    """Verify render_workspace_html resolves account_id from theme object if account_id is None."""
     s, env = _setup_multi_account_network_env(tmp_path)
     tm = KnowledgeBaseManager(s)
     alice_theme = tm.get_kb(10, include_private=True)
 
-    html = render_graph_html(s, theme=alice_theme, account_id=None, include_private=True)
+    html = render_workspace_html(s, kb=alice_theme, account_id=None, include_private=True)
     assert env["personal_numbers"]["alice"] in html
     assert "Admin Secret Theme" in html  # a shared knowledge base after version 28: public, in each selector (CT5, CT6)
 

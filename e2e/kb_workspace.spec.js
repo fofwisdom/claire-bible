@@ -62,7 +62,7 @@ test('the shared knowledge base bar of the workspace: join request, withdraw, jo
   await expect(page.locator('#home-shared-members')).toBeVisible();
   // The Home view has no list pane, and #shared-kb-bar sits in #docs, so the test enters 문서 first.
   await expect(bar).toBeHidden();
-  await page.locator('#centertab-reader').click();
+  await page.locator('#centertab-documents').click();
   await expect(bar).toBeVisible();
   await page.locator('#hamburger-btn').click();
   await expect(page.locator('#pop-hamburger-menu')).toBeVisible();
@@ -137,7 +137,7 @@ test('the shared knowledge base bar: a refused join shows a text, an archived kn
   await authenticateOwner(page, 'kbwspace2');
   const kb = kbItem(101, { label: 'Modern History', role: null, membership_state: null, join_policy: 'open' });
   await installBarApi(page, kb, { banned: true });
-  await page.goto('/kb/101/read', { waitUntil: 'domcontentloaded' });
+  await page.goto('/kb/101/documents', { waitUntil: 'domcontentloaded' });
   const bar = page.locator('#shared-kb-bar');
   await expect(bar.locator('[data-kb-act="join"]')).toHaveText('가입');
   await expect(bar.locator('[data-kb-act="fork"]')).toHaveCount(0);
@@ -150,11 +150,11 @@ test('the shared knowledge base bar: a refused join shows a text, an archived kn
 
   // An archived knowledge base where the account is a member: no direct contribution; leave stays. A banned account has no join control.
   Object.assign(kb, { state: 'archived', role: 'member', membership_state: 'active' });
-  await page.goto('/kb/101/read', { waitUntil: 'domcontentloaded' });
+  await page.goto('/kb/101/documents', { waitUntil: 'domcontentloaded' });
   await expect(bar.locator('[data-kb-act="leave"]')).toBeVisible();
   await expect(bar.locator('[data-kb-act="direct"], [data-kb-act="join"], [data-kb-act="fork"]')).toHaveCount(0);
   Object.assign(kb, { state: 'active', role: null, membership_state: 'banned' });
-  await page.goto('/kb/101/read', { waitUntil: 'domcontentloaded' });
+  await page.goto('/kb/101/documents', { waitUntil: 'domcontentloaded' });
   await expect(bar.locator('.claire-note.danger')).toContainText('차단했습니다');
   await expect(bar.locator('.shared-kb-bar-head .claire-tag.danger')).toHaveText('차단됨');
   await expect(bar.locator('[data-kb-act="join"], [data-kb-act="direct"], [data-kb-act="leave"]')).toHaveCount(0);
@@ -183,12 +183,12 @@ test('the document list of the profile page has no contribution functions: no ro
   await page.setViewportSize({ width: 1360, height: 900 });
   const errors = watchErrors(page);
   await authenticateOwner(page, 'kbwspace4');
-  // Owner decision 2026-11-19: contribution is a function of the syndication page and the console, not of the profile page. The old list showed the row menu "contribute" and "never contribute" only in multi-theme mode, thus the page gets themeMode "multi". The list answer keeps the two old fields, so that only the page decides.
+  // Owner decision 2026-11-19: contribution is a function of the syndication page and the console, not of the profile page. The old list showed the row menu "contribute" and "never contribute" only in multi-KB mode, thus the page gets kbMode "multi". The list answer keeps the two old fields, so that only the page decides.
   await page.route((u) => u.pathname === ADMIN_BASE, async (route) => {
     if (route.request().resourceType() !== 'document') return route.fallback();
     const res = await route.fetch();
-    const html = (await res.text()).replace(/themeMode: '[^']*'/, "themeMode: 'multi'");
-    expect(html).toContain("themeMode: 'multi'");
+    const html = (await res.text()).replace(/kbMode: '[^']*'/, "kbMode: 'multi'");
+    expect(html).toContain("kbMode: 'multi'");
     return route.fulfill({ status: res.status(), contentType: 'text/html; charset=utf-8', body: html });
   });
   const doc = (id, title, extra) => Object.assign({ id, title, url: null, source_type: 'web', fetched_at: 1700000000, seen: 1, watch: 0, pinned: 0, hidden: 0, summary: '', has_presentation: false, has_detail: false, detail_format: 'adoc' }, extra);
@@ -197,7 +197,7 @@ test('the document list of the profile page has no contribution functions: no ro
     doc('doc-b', 'Minisforum ESP4B', { theme_match: null, never_contribute: true })
   ], format_status: null, kb_id: 0, theme_label: '', next_before: null, total: 2 }));
   await page.goto(ADMIN_BASE, { waitUntil: 'domcontentloaded' });
-  await expect.poll(() => page.evaluate(() => window.__CLAIRE_CONFIG.themeMode)).toBe('multi');
+  await expect.poll(() => page.evaluate(() => window.__CLAIRE_CONFIG.kbMode)).toBe('multi');
   const items = page.locator('#doclist .docitem');
   await expect(items.filter({ hasText: 'Agent Substrate: Architecture' })).toHaveCount(1);
   await expect(items.filter({ hasText: 'Minisforum ESP4B' })).toHaveCount(1);

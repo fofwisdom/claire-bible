@@ -1,7 +1,7 @@
-/* @theme-name: Warm Paper */
-/* @theme-description: Warm cream paper canvas and sepia ink palette for long-form reading. */
-/* @theme-author: Claire Bible */
-/* @theme-version: 1.0.0 */
+/* @style-name: Warm Paper */
+/* @style-description: Warm cream paper canvas and sepia ink palette for long-form reading. */
+/* @style-author: Claire Bible */
+/* @style-version: 1.0.0 */
 
 :root {
   --bg: #fdfaf3;
@@ -49,7 +49,7 @@
   --scroll-track: #e9e1d2;
 }
 
-[data-theme="dark"] {
+[data-color-scheme="dark"] {
   --bg: #1c1814;
   --fg: #efe6d5;
   --muted: #b2a490;
@@ -96,7 +96,7 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
+  :root:not([data-color-scheme="light"]) {
     --bg: #1c1814;
     --fg: #efe6d5;
     --muted: #b2a490;

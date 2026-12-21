@@ -22,7 +22,7 @@ Tests coverage:
 18. [M3-CH-17] reader CSRF protection: POST requests without valid same-origin headers are rejected (403).
 19. [M3-CH-18] presentation endpoints: GET presentation and POST presentation generate cross-account authorization boundary.
 20. [M3-CH-19] readerApiUrl edge cases: null/empty/slashed paths, missing window.apiUrl, meta tag resolution.
-21. [M3-CH-20] render_graph_html theme isolation under cross-account and deleted theme edge cases.
+21. [M3-CH-20] render_workspace_html theme isolation under cross-account and deleted theme edge cases.
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ from tests.kb_paths import kb_number
 from claire.core import ids
 from claire.api.server import create_app
 from claire.core.config import Settings
-from claire_bible.web.pages import render_graph_html
+from claire_bible.web.pages import render_workspace_html
 from claire.ontology.base import Document
 from claire.store import accounts as accounts_store
 from claire.store import db as dbm
@@ -740,17 +740,17 @@ def test_static_reader_js_helper_adversarial_contract():
 
 
 def test_render_graph_html_adversarial_theme_isolation(tmp_path: Path):
-    """[M3-CH-20] render_graph_html theme isolation under cross-account, invalid account, and visibility scopes."""
+    """[M3-CH-20] render_workspace_html theme isolation under cross-account, invalid account, and visibility scopes."""
     s, env = _setup_adversarial_network_env(tmp_path)
 
     # 1. Non-existent account ID returns empty or single fallback, zero private themes
-    html_invalid = render_graph_html(s, account_id=99999, include_private=False)
+    html_invalid = render_workspace_html(s, account_id=99999, include_private=False)
     assert "Alice Secret Project" in html_invalid  # a shared knowledge base after version 28: public, in each selector
     assert "Bob Secret Project" in html_invalid  # a shared knowledge base after version 28
     assert "Admin Secret Theme" in html_invalid  # a shared knowledge base after version 28
 
     # 2. Alice owner view contains all Alice themes, zero Bob/Admin themes
-    alice_owner_html = render_graph_html(s, account_id=env["alice_id"], include_private=True)
+    alice_owner_html = render_workspace_html(s, account_id=env["alice_id"], include_private=True)
     assert env["personal_numbers"]["alice"] in alice_owner_html
     assert "Alice Secret Project" in alice_owner_html
     assert env["personal_numbers"]["bob"] not in alice_owner_html
@@ -758,7 +758,7 @@ def test_render_graph_html_adversarial_theme_isolation(tmp_path: Path):
     assert "Admin Secret Theme" in alice_owner_html  # a shared knowledge base after version 28
 
     # 3. Anonymous view on Alice's workspace contains ONLY Alice's public theme
-    alice_anon_html = render_graph_html(s, account_id=env["alice_id"], include_private=False)
+    alice_anon_html = render_workspace_html(s, account_id=env["alice_id"], include_private=False)
     assert env["personal_numbers"]["alice"] in alice_anon_html
     assert "Alice Secret Project" in alice_anon_html  # a shared knowledge base after version 28: public, in each selector
     assert env["personal_numbers"]["bob"] not in alice_anon_html

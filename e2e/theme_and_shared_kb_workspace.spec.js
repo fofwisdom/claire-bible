@@ -21,12 +21,12 @@ function buildPayload(title, bodyText, entities = [], relations = [], extra = {}
 }
 
 async function ensureTheme(page, targetTheme) {
-  const current = await page.evaluate(() => document.documentElement.getAttribute('data-theme') || 'light');
+  const current = await page.evaluate(() => document.documentElement.getAttribute('data-color-scheme') || 'light');
   if (current !== targetTheme) {
     await page.evaluate(() => {
-      if (typeof window.toggleTheme === 'function') window.toggleTheme();
+      if (typeof window.toggleClaireColorScheme === 'function') window.toggleClaireColorScheme();
     });
-    await expect.poll(() => page.evaluate(() => document.documentElement.getAttribute('data-theme'))).toBe(targetTheme);
+    await expect.poll(() => page.evaluate(() => document.documentElement.getAttribute('data-color-scheme'))).toBe(targetTheme);
   }
 }
 
@@ -179,19 +179,19 @@ test.describe.serial('Wave 2: Theme & Shared KB Workspace + Document Management'
     // Start on the public theme detail overview page and verify legacy reader/graph header buttons were removed.
     await authenticateWithCookie(page, memberCookie, `${srv.origin}/themes/${themeNum}/`, { origin: srv.origin });
     await expect(page.locator('#public-kb-root h1')).toContainText('Harbor Archipelago');
-    await expect(page.locator(`#public-kb-root a[href="/themes/${themeNum}/read"], #public-kb-root a[href="/themes/${themeNum}/graph"], #public-kb-root a[href="/themes/${themeNum}/?view=reader"], #public-kb-root a[href="/themes/${themeNum}/?view=graph"]`)).toHaveCount(0);
+    await expect(page.locator(`#public-kb-root a[href="/themes/${themeNum}/read"], #public-kb-root a[href="/themes/${themeNum}/graph"], #public-kb-root a[href="/themes/${themeNum}/documents"], #public-kb-root a[href="/themes/${themeNum}/entities"], #public-kb-root a[href="/themes/${themeNum}/?view=reader"], #public-kb-root a[href="/themes/${themeNum}/?view=graph"]`)).toHaveCount(0);
     await expect(page.locator('#th-contrib-btn')).toBeVisible();
     await expect(page.locator('#th-make-kb-btn')).toBeVisible();
 
     // Enter Theme Reader view via the unified appbar Reader tab.
-    await page.locator('#centertab-reader').click();
-    await expect(page).toHaveURL(new RegExp(`/themes/${themeNum}/read$`));
+    await page.locator('#centertab-documents').click();
+    await expect(page).toHaveURL(new RegExp(`/themes/${themeNum}/documents$`));
 
     await expect(page.locator('#shared-kb-bar [data-theme-badge="1"]')).toBeVisible();
     await expect(page.locator('#theme-overview-link')).toHaveAttribute('href', `/themes/${themeNum}/`);
     await expect(page.locator('#centertab-presentation')).toBeHidden();
     await expect(page.locator('#layer25d-btn')).toBeHidden();
-    await expect(page.locator('#synthbtn')).toBeHidden();
+    await expect(page.locator('#reportbtn')).toBeHidden();
 
     // Verify aggregated documents from both shared KBs appear with source KB badges and zero write buttons.
     const docItems = page.locator('#doclist .docitem');
@@ -210,8 +210,8 @@ test.describe.serial('Wave 2: Theme & Shared KB Workspace + Document Management'
     await expect(docItems).toHaveCount(3);
 
     // Switch center tab to Graph view and verify entity nodes across both shared KBs.
-    await page.locator('#centertab-graph').click();
-    await expect(page).toHaveURL(new RegExp(`/themes/${themeNum}/graph$`));
+    await page.locator('#centertab-entities').click();
+    await expect(page).toHaveURL(new RegExp(`/themes/${themeNum}/entities$`));
     await expect(page.locator('#netwrap')).toBeVisible();
     await expect.poll(() => page.evaluate(() => window.claireDebug?.stabilized)).toBe(true);
 
@@ -261,8 +261,8 @@ test.describe.serial('Wave 2: Theme & Shared KB Workspace + Document Management'
 
     // Switch back to Reader, verify the Theme Workspace single URL (`/silvercord/{token}`, `/entity/{token}`) with Back/Forward history & direct reload, then follow link to source KB.
     const permalinkPath = () => new URL(page.url()).pathname;
-    await page.locator('#centertab-reader').click();
-    await expect(page).toHaveURL(new RegExp(`/themes/${themeNum}/read$`));
+    await page.locator('#centertab-documents').click();
+    await expect(page).toHaveURL(new RegExp(`/themes/${themeNum}/documents$`));
     await page.locator('#doclist .docitem', { hasText: 'Lantern Pier Survey' }).click();
     await expect(page).toHaveURL(/\/silvercord\/[^/]+$/);
     await expect(page.locator('#rtitle')).toContainText('Lantern Pier Survey');
@@ -287,8 +287,8 @@ test.describe.serial('Wave 2: Theme & Shared KB Workspace + Document Management'
     await expect(page.locator('#rtitle')).toContainText('Beacon Foundry Manual');
 
     // Switch to Graph, clear any active document entity filter, select two entities, and verify Back restores previous entity, /themes/{n}/graph, and previous doc.
-    await page.locator('#centertab-graph').click();
-    await expect(page).toHaveURL(new RegExp(`/themes/${themeNum}/graph$`));
+    await page.locator('#centertab-entities').click();
+    await expect(page).toHaveURL(new RegExp(`/themes/${themeNum}/entities$`));
     const resetDocFilter = page.locator('#entchips .entchip-reset');
     if (await resetDocFilter.isVisible()) {
       await resetDocFilter.click();
@@ -318,7 +318,7 @@ test.describe.serial('Wave 2: Theme & Shared KB Workspace + Document Management'
     await expect(page.locator('#entws-body h1.entws-hero-title')).toContainText('Kestrel Pier');
 
     await page.goBack();
-    await expect(page).toHaveURL(new RegExp(`/themes/${themeNum}/graph$`));
+    await expect(page).toHaveURL(new RegExp(`/themes/${themeNum}/entities$`));
 
     await page.goBack();
     await expect.poll(permalinkPath).toBe(docB1Path);
@@ -327,7 +327,7 @@ test.describe.serial('Wave 2: Theme & Shared KB Workspace + Document Management'
     // F5 on `/entity/{token}` loads the graph focused on that entity; F5 on `/silvercord/{token}` loads the unified Silvercord view with the Workspace action.
     await page.goto(`${srv.origin}${entKestrelPath}`, { waitUntil: 'domcontentloaded' });
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await expect(page.locator('#centertab-graph')).toHaveAttribute('aria-current', 'page');
+    await expect(page.locator('#centertab-entities')).toHaveAttribute('aria-current', 'page');
     await expect(page.locator('#entws-body h1.entws-hero-title')).toContainText('Kestrel Pier');
 
     await page.goto(`${srv.origin}${docB1Path}`, { waitUntil: 'domcontentloaded' });
@@ -335,12 +335,12 @@ test.describe.serial('Wave 2: Theme & Shared KB Workspace + Document Management'
     await expect(page.locator('#sc-bar')).toBeVisible();
     await expect(page.locator('#sc-ws-link')).toHaveAttribute('href', `${docB1Path}/workspace`);
     await page.locator('#sc-ws-link').click();
-    await expect(page.locator('#centertab-reader')).toHaveAttribute('aria-current', 'page');
+    await expect(page.locator('#centertab-documents')).toHaveAttribute('aria-current', 'page');
     await expect(page.locator('#rtitle')).toContainText('Beacon Foundry Manual');
     await expect(page).toHaveURL(new RegExp(`${docB1Path}$`));
 
     // The theme source banner links to the permalink of the document in the source KB (`/silvercord/{token}/workspace`), not to a retired `/kb/{n}/read/{doc_id}` route.
-    await page.goto(`${srv.origin}/themes/${themeNum}/read`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${srv.origin}/themes/${themeNum}/documents`, { waitUntil: 'domcontentloaded' });
     await page.locator('#doclist .docitem', { hasText: 'Beacon Foundry Manual' }).click();
     const sourceBanner = page.locator(`#reader .theme-source-banner[data-theme-source-kb="${kbBNum}"]`);
     await expect(sourceBanner).toBeVisible();
@@ -365,7 +365,7 @@ test.describe.serial('Wave 2: Theme & Shared KB Workspace + Document Management'
     await expect(page.locator('#homewrap')).toBeVisible();
     await expect(page.locator('#centertab-home')).toHaveAttribute('aria-current', 'page');
     await expect(page.locator('#home-flow')).toBeHidden();
-    await expect(page.locator('#home-theme-label')).toHaveText('Sunlit Harbor Lore');
+    await expect(page.locator('#home-kb-label')).toHaveText('Sunlit Harbor Lore');
     await expect(page.locator('#home-kb-tags .claire-tag.ok')).toHaveText('중재자');
     await expect(page.locator('#home-recent-title')).toHaveText('최근 기여');
     await expect(page.locator('#home-recent-list .home-row')).toHaveCount(2);
@@ -393,14 +393,14 @@ test.describe.serial('Wave 2: Theme & Shared KB Workspace + Document Management'
     await ensureTheme(page, 'light');
 
     // Switch between Reader, Graph, and Home center tabs and verify fixed path sync (/read, /graph).
-    await page.locator('#centertab-reader').click();
-    await expect(page).toHaveURL(new RegExp(`/kb/${kbANum}/read$`));
+    await page.locator('#centertab-documents').click();
+    await expect(page).toHaveURL(new RegExp(`/kb/${kbANum}/documents$`));
     const docItems = page.locator('#doclist .docitem');
     await expect(docItems).toHaveCount(2);
     await expect.poll(() => page.evaluate(() => window.claireDebug?.canWrite)).toBe(true);
 
-    await page.locator('#centertab-graph').click();
-    await expect(page).toHaveURL(new RegExp(`/kb/${kbANum}/graph$`));
+    await page.locator('#centertab-entities').click();
+    await expect(page).toHaveURL(new RegExp(`/kb/${kbANum}/entities$`));
     await expect(page.locator('#netwrap')).toBeVisible();
     await expect.poll(() => page.evaluate(() => window.claireDebug?.stabilized)).toBe(true);
 
@@ -408,8 +408,8 @@ test.describe.serial('Wave 2: Theme & Shared KB Workspace + Document Management'
     await expect(page.locator('#homewrap')).toBeVisible();
     await expect(page.locator('#home-flow')).toBeHidden();
 
-    await page.locator('#centertab-reader').click();
-    await expect(page).toHaveURL(new RegExp(`/kb/${kbANum}/read$`));
+    await page.locator('#centertab-documents').click();
+    await expect(page).toHaveURL(new RegExp(`/kb/${kbANum}/documents$`));
 
     // Verify moderator sees personal-KB-parity document management controls.
     await expect(page.locator('#doclist .docpin-btn')).toHaveCount(2);
@@ -457,7 +457,7 @@ test.describe.serial('Wave 2: Theme & Shared KB Workspace + Document Management'
     await expect(page.locator('#doclist .docitem', { hasText: 'Lantern Pier Survey' })).toBeVisible();
 
     // 4. Reopen the KB workspace reader and verify pinned state + renamed title persisted on the server (reloading `/silvercord/{token}` shows the unified Silvercord view per PR-D1).
-    await page.goto(`${srv.origin}/kb/${kbANum}/read`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${srv.origin}/kb/${kbANum}/documents`, { waitUntil: 'domcontentloaded' });
     await expect(docItems).toHaveCount(1);
     await expect(page.locator('#pinnedlist .docitem', { hasText: 'Tide Chart Notes Revised' })).toBeVisible();
     await expect(page.locator('#pinnedlist .docitem .docpin-btn.pinned')).toHaveCount(1);
@@ -475,8 +475,8 @@ test.describe.serial('Wave 2: Theme & Shared KB Workspace + Document Management'
     await expect(dlg).toHaveCount(0);
 
     await expect(page.locator('#reader')).toBeHidden();
-    await page.locator('#centertab-reader').click();
-    await expect(page).toHaveURL(new RegExp(`/kb/${kbANum}/read`));
+    await page.locator('#centertab-documents').click();
+    await expect(page).toHaveURL(new RegExp(`/kb/${kbANum}/documents`));
     await expect(page.locator('#pinnedlist .docitem')).toHaveCount(0);
     await expect(docItems).toHaveCount(1);
     await expect(page.locator('#doclist .docitem', { hasText: 'Lantern Pier Survey' })).toBeVisible();
@@ -495,7 +495,7 @@ test.describe.serial('Wave 2: Theme & Shared KB Workspace + Document Management'
     try {
       const visitorPage = await visitorCtx.newPage();
       const visitorErrors = watchErrors(visitorPage);
-      await authenticateWithCookie(visitorPage, memberCookie, `${srv.origin}/kb/${kbANum}/read`, { origin: srv.origin });
+      await authenticateWithCookie(visitorPage, memberCookie, `${srv.origin}/kb/${kbANum}/documents`, { origin: srv.origin });
 
       await expect(visitorPage.locator('#doclist .docitem')).toHaveCount(1);
       await expect.poll(() => visitorPage.evaluate(() => window.claireDebug?.canWrite)).toBe(false);

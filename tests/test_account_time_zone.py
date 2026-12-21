@@ -122,10 +122,10 @@ def test_console_page_root_has_the_time_zone_attributes_of_the_account(client, s
     token = _session(settings)
     page = client.request("GET", "/account/profile", session=token)
     assert page.status_code == 200
-    assert '<html lang="en" data-time-zone-seen="' in page.text
+    assert '<html lang="en" data-ui-style="default" data-time-zone-seen="' in page.text
     assert 'id="settings-time-zone"' in page.text and "/static/js/time.js" in page.text
     client.request("PATCH", "/api/me", session=token, json={"time_zone_seen": "America/New_York", "time_zone": "Asia/Seoul"})
     page = client.request("GET", "/account/profile", session=token)
-    assert '<html lang="en" data-time-zone="Asia/Seoul" data-time-zone-seen="America/New_York' in page.text
+    assert '<html lang="en" data-ui-style="default" data-time-zone="Asia/Seoul" data-time-zone-seen="America/New_York' in page.text
     # A visitor without a session gets no attribute.
     assert "data-time-zone" not in client.request("GET", "/login").text

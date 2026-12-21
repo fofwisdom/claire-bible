@@ -12,7 +12,7 @@ from starlette.testclient import TestClient
 from claire.api.server import create_app
 from bible.web.pages import inline_bundles
 from claire.core.config import Settings
-from claire_bible.web.pages import GRAPH_HTML, render_graph_html, shared_html
+from claire_bible.web.pages import WORKSPACE_HTML, render_workspace_html, shared_html
 
 OWNER_TOKEN = "owner-" + ("o" * 32)
 READONLY_TOKEN = "readonly-" + ("r" * 32)
@@ -92,13 +92,13 @@ def test_cjk_fonts_served_by_api(tmp_path: Path):
 
 
 def test_graph_html_cjk_typography_and_font_faces(tmp_path: Path):
-    """Verify that GRAPH_HTML contains Google Fonts integration, CJK font-faces and typography hierarchy."""
+    """Verify that WORKSPACE_HTML contains Google Fonts integration, CJK font-faces and typography hierarchy."""
     settings = Settings(
         db_path=str(tmp_path / "test.db"),
         data_dir=str(tmp_path / "data"),
     )
     # The page gets its CSS through the page bundles that it names.
-    html_content = inline_bundles(render_graph_html(settings))
+    html_content = inline_bundles(render_workspace_html(settings))
 
     # Google Fonts preconnect and stylesheet links
     assert "https://fonts.googleapis.com" in html_content

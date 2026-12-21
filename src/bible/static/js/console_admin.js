@@ -114,7 +114,7 @@
   }
 
   function bindThemeSelector() {
-    var sel = document.getElementById("console-theme-select");
+    var sel = document.getElementById("console-kb-select");
     if (!sel) return;
     sel.addEventListener("change", function () {
       var val = sel.value;

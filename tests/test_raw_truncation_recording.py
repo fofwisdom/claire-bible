@@ -7,7 +7,7 @@ from claire.extract.table_budget import (
     slice_text_with_table_exemption_info,
 )
 from bible.web.pages import inline_bundles
-from claire_bible.web.pages import render_graph_html, shared_html
+from claire_bible.web.pages import render_workspace_html, shared_html
 from claire.ingest.fetchers.textfile import fetch_file, fetch_text
 from claire.ingest.fetchers.web import fetch_web
 from claire.ontology.base import Document
@@ -129,7 +129,7 @@ def test_document_detail_returns_truncation_meta():
 
 def test_graph_html_contains_truncation_ui_and_css():
     # The page gets its CSS and JS through the page bundles that it names.
-    html = inline_bundles(render_graph_html())
+    html = inline_bundles(render_workspace_html())
     assert ".trunc-tag" in html
     assert ".focus-tag" in html
     assert ".stt-tag" in html
@@ -226,10 +226,10 @@ def test_document_detail_and_ui_with_vlm():
     # Node.js 런타임 평가 검증
     import json
     import subprocess
-    from claire_bible.web.pages import GRAPH_HTML
-    start = GRAPH_HTML.index("function docMetaHtml(dc){")
-    end = GRAPH_HTML.index("function renderReader(dc){")
-    fn = GRAPH_HTML[start:end]
+    from claire_bible.web.pages import WORKSPACE_HTML
+    start = WORKSPACE_HTML.index("function docMetaHtml(dc){")
+    end = WORKSPACE_HTML.index("function renderReader(dc){")
+    fn = WORKSPACE_HTML[start:end]
     js = f"""
     function esc(s){{ return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }}
     {fn}
@@ -242,9 +242,9 @@ def test_document_detail_and_ui_with_vlm():
     assert "vlm-tag" in out
     assert "Document written with image transcription (VLM) (5 images transcribed) · Model: gemini-3.5-flash-lite" in out
 
-    msg_start = GRAPH_HTML.index("function getDocMetaMessages(dc){")
-    msg_end = GRAPH_HTML.index("function docMetaMessageHtml(dc){")
-    msg_fn = GRAPH_HTML[msg_start:msg_end]
+    msg_start = WORKSPACE_HTML.index("function getDocMetaMessages(dc){")
+    msg_end = WORKSPACE_HTML.index("function docMetaMessageHtml(dc){")
+    msg_fn = WORKSPACE_HTML[msg_start:msg_end]
     js_msg = f"""
     function esc(s){{ return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }}
     {msg_fn}
@@ -321,7 +321,7 @@ def test_document_detail_and_ui_with_stt():
 def test_shared_html_contains_cc_docmeta_badge():
     import json
     import subprocess
-    from claire_bible.web.pages import GRAPH_HTML
+    from claire_bible.web.pages import WORKSPACE_HTML
 
     doc = {
         "id": "doc_video_cc",
@@ -347,9 +347,9 @@ def test_shared_html_contains_cc_docmeta_badge():
     assert "reader.tag.cc_lang" in html
 
     # Node.js 런타임 평가 검증
-    start = GRAPH_HTML.index("function docMetaHtml(dc){")
-    end = GRAPH_HTML.index("function renderReader(dc){")
-    fn = GRAPH_HTML[start:end]
+    start = WORKSPACE_HTML.index("function docMetaHtml(dc){")
+    end = WORKSPACE_HTML.index("function renderReader(dc){")
+    fn = WORKSPACE_HTML[start:end]
     js = f"""
     function esc(s){{ return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }}
     {fn}
@@ -399,7 +399,7 @@ def test_document_detail_and_ui_with_cc():
 def test_docmeta_rollover_shows_total_character_count():
     import json
     import subprocess
-    from claire_bible.web.pages import GRAPH_HTML
+    from claire_bible.web.pages import WORKSPACE_HTML
 
     # Case 1: non-truncated document with raw_chars
     doc1 = {
@@ -419,9 +419,9 @@ def test_docmeta_rollover_shows_total_character_count():
         "raw_truncated": True,
     }
 
-    start = GRAPH_HTML.index("function docMetaHtml(dc){")
-    end = GRAPH_HTML.index("function renderReader(dc){")
-    fn = GRAPH_HTML[start:end]
+    start = WORKSPACE_HTML.index("function docMetaHtml(dc){")
+    end = WORKSPACE_HTML.index("function renderReader(dc){")
+    fn = WORKSPACE_HTML[start:end]
     js = f"""
     function esc(s){{ return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }}
     {fn}

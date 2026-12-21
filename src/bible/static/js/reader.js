@@ -187,7 +187,7 @@ function handleReaderKey(e){
   if(!r) return false;
 
   const isMobileOpen = r.classList && r.classList.contains('open');
-  const isDesktopOpen = typeof centerView !== 'undefined' && centerView === 'reader' && (typeof mobileMQ === 'undefined' || !mobileMQ.matches);
+  const isDesktopOpen = typeof centerView !== 'undefined' && centerView === 'documents' && (typeof mobileMQ === 'undefined' || !mobileMQ.matches);
   if(!isMobileOpen && !isDesktopOpen) return false;
 
   const activeEl = document.activeElement;
@@ -345,21 +345,21 @@ function updateCenterSearchMode(){
 window.updateCenterSearchMode = updateCenterSearchMode;
 
 function setCenterView(mode, opts = {}){
-  if(mode === 'graph'){
+  if(mode === 'entities'){
     if(typeof resumeGraphAfterIngest === 'function'){
       resumeGraphAfterIngest();
     }
   }
-  const nextView = (mode==='graph' ? 'graph' : (mode==='matrix' ? 'matrix' : (mode==='presentation' ? 'presentation' : (mode==='home' ? 'home' : 'reader'))));
-  if(mode === 'matrix' || mode === 'graph' || mode === 'presentation' || mode === 'reader' || mode === 'home'){
-    activePane = 'graph';
-    document.body.dataset.activePane = 'graph';
+  const nextView = (mode==='entities' ? 'entities' : (mode==='matrix' ? 'matrix' : (mode==='presentation' ? 'presentation' : (mode==='home' ? 'home' : 'documents'))));
+  if(mode === 'matrix' || mode === 'entities' || mode === 'presentation' || mode === 'documents' || mode === 'home'){
+    activePane = 'entities';
+    document.body.dataset.activePane = 'entities';
   }
   if(centerView === nextView){
     if(centerView === 'presentation'){
       updatePresentationView();
     }
-    if(centerView === 'reader' && mobileMQ.matches){
+    if(centerView === 'documents' && mobileMQ.matches){
       const docId = curReaderDoc || activeDoc || (allDocs && allDocs.length ? allDocs[0].id : null);
       if(docId && curReaderDoc !== docId && typeof openReader === 'function'){
         openReader(docId, opts.pushHistory !== false);
@@ -395,9 +395,9 @@ function setCenterView(mode, opts = {}){
   if(typeof syncListPane === 'function') syncListPane();
   updateCenterSearchMode(centerView);
   const mt = document.getElementById('menu-section-title');
-  if(mt){ mt.textContent = (centerView==='graph' ? rtr("reader.menu.graph") : (centerView==='matrix' ? rtr("reader.menu.matrix") : (centerView==='presentation' ? rtr("ws.view.presentation") : rtr("ws.menu.section_title")))); }
+  if(mt){ mt.textContent = (centerView==='entities' ? rtr("reader.menu.graph") : (centerView==='matrix' ? rtr("reader.menu.matrix") : (centerView==='presentation' ? rtr("ws.view.presentation") : rtr("ws.menu.section_title")))); }
   // The view buttons are a navigation, not a tab list: the active one has aria-current.
-  ['home','reader','graph','presentation'].forEach(name => {
+  ['home','documents','entities','presentation'].forEach(name => {
     const btn = document.getElementById('centertab-' + name);
     if(!btn) return;
     btn.classList.toggle('active', centerView === name);
@@ -408,17 +408,17 @@ function setCenterView(mode, opts = {}){
     document.title = typeof HOME_TITLE !== 'undefined' ? HOME_TITLE : rtr('home.title');
     if(typeof renderHome === 'function') renderHome();
     if(typeof loadHomeStats === 'function') loadHomeStats();
-  } else if(centerView === 'reader'){
+  } else if(centerView === 'documents'){
     if(typeof curReaderDocData !== 'undefined' && curReaderDocData && curReaderDocData.title && (!curReaderDoc || curReaderDocData.id === curReaderDoc)){
       document.title = curReaderDocData.title + ' — Claire Bible';
     } else {
-      document.title = rtr('ws.view.reader') + ' — Claire Bible';
+      document.title = rtr('ws.view.documents') + ' — Claire Bible';
     }
-  } else if(centerView === 'graph'){
+  } else if(centerView === 'entities'){
     if(typeof currentNodeData !== 'undefined' && currentNodeData && typeof selectedNodeId !== 'undefined' && selectedNodeId && currentNodeData.id === selectedNodeId && currentNodeData.name){
       document.title = currentNodeData.name + ' — Claire Bible';
     } else {
-      document.title = rtr('nav.graph') + ' — Claire Bible';
+      document.title = rtr('nav.entities') + ' — Claire Bible';
     }
   } else if(centerView === 'presentation'){
     document.title = rtr('ws.view.presentation') + ' — Claire Bible';
@@ -428,8 +428,8 @@ function setCenterView(mode, opts = {}){
   if(selectedNodeId && typeof currentNodeData !== 'undefined' && currentNodeData && typeof renderPanel === 'function'){
     renderPanel(currentNodeData);
   }
-  if(centerView==='reader'){
-    // Show document context when returning to reader view without an entity selection.
+  if(centerView==='documents'){
+    // Show document context when returning to documents view without an entity selection.
     if(!selectedNodeId){
       const docId = (typeof curReaderDoc !== 'undefined' && curReaderDoc) || activeDoc;
       if(docId){
@@ -458,7 +458,7 @@ function setCenterView(mode, opts = {}){
   if(centerView==='presentation'){
     updatePresentationView();
   }
-  if(centerView==='graph'){
+  if(centerView==='entities'){
     graphCamera = null;
     if(!selectedNodeId && typeof renderGraphInsights === 'function'){
       renderGraphInsights();
@@ -484,8 +484,8 @@ function openDocGraph(docId){
     curReaderDoc = targetId;
     recordSelectedDoc(targetId);
   }
-  setCenterView('graph');
-  revealWorkspace('graph');
+  setCenterView('entities');
+  revealWorkspace('entities');
   if(targetId) setActiveDoc(targetId);
   if(mobileMQ.matches && typeof closeReader === 'function'){
     closeReader(false, false);
@@ -539,12 +539,12 @@ function openReader(docId, pushHist=true){
   if(centerView === 'presentation'){
     updatePresentationView(docId);
   } else {
-    setCenterView('reader', { pushHistory: false });
+    setCenterView('documents', { pushHistory: false });
   }
   if(pushHist && typeof pushAppHistory === 'function'){
     pushAppHistory({
-      centerView: centerView === 'presentation' ? 'presentation' : 'reader',
-      pane: 'graph',
+      centerView: centerView === 'presentation' ? 'presentation' : 'documents',
+      pane: 'entities',
       modal: mobileMQ.matches ? 'reader' : null,
       docId: docId,
       nodeId: null,
@@ -1172,7 +1172,7 @@ function updateReaderRail(){
         fillEl: fill,
         diamondsEl: diamonds,
         minTotalScroll: 0,
-        isActive: () => typeof centerView !== 'undefined' && centerView === 'reader'
+        isActive: () => typeof centerView !== 'undefined' && centerView === 'documents'
       });
       if(readerRailCtrl){
         readerRailCtrl._rbody = rbody;
@@ -1364,11 +1364,11 @@ function updateReaderRail(){
     });
 
     window.addEventListener('resize', () => {
-      if(typeof centerView !== 'undefined' && centerView === 'reader') updateReaderRail();
+      if(typeof centerView !== 'undefined' && centerView === 'documents') updateReaderRail();
     });
     window.addEventListener('orientationchange', () => {
       setTimeout(() => {
-        if(typeof centerView !== 'undefined' && centerView === 'reader') updateReaderRail();
+        if(typeof centerView !== 'undefined' && centerView === 'documents') updateReaderRail();
       }, 200);
     });
   }
@@ -1462,8 +1462,8 @@ function closeReader(focus=false){
   r.classList.remove('open'); r.setAttribute('aria-hidden','true'); r.setAttribute('aria-busy','false');
   document.body.classList.remove('reader-open');
   setReaderBackgroundInert(false); syncWorkspaceLayout();
-  if(typeof centerView !== 'undefined' && centerView === 'reader' && typeof setCenterView === 'function' && !(typeof homeEntryActive !== 'undefined' && homeEntryActive)){
-    setCenterView('graph');
+  if(typeof centerView !== 'undefined' && centerView === 'documents' && typeof setCenterView === 'function' && !(typeof homeEntryActive !== 'undefined' && homeEntryActive)){
+    setCenterView('entities');
   }
   const sb=document.getElementById('sharebox'); if(sb) sb.className='sharebox';
   let target=readerReturnFocus && readerReturnFocus.isConnected ? readerReturnFocus : null;

@@ -28,6 +28,7 @@ from claire.ontology.registry import ontology_prompt_block
 from claire.store import accounts as accounts_store
 from claire.store import auth_db
 from claire.store import db as dbm
+from claire.store import permalinks
 from claire.store.knowledge_base import KnowledgeBaseManager
 from claire.store.vectors import ensure_embedding_space, make_vector_store
 from tests.typing_helpers import need
@@ -118,6 +119,7 @@ def test_pending_isolation_in_server_usercontent_and_federation_actors(tmp_path:
 
         alice_session = accounts_store.create_account_session(conn, account_id=world.alice.id, scope="owner", now=time.time())
         admin_session = accounts_store.create_account_session(conn, account_id=1, scope="owner", now=time.time())
+        alice_doc_token = permalinks.ensure_document(conn, alice_doc.id, world.alice_kb.id)
 
         # Federation actors must exclude pending docs and serve extracted docs.
         assert actors.personal_article(conn, kb_id=world.alice_kb.id, document_id=alice_doc.id, actor_iri="https://example.org/u/alice", origin=ORIGIN, knowledge_type="fictional") is None
@@ -142,11 +144,11 @@ def test_pending_isolation_in_server_usercontent_and_federation_actors(tmp_path:
     alice_prefix = f"/@{world.alice.username}"
 
     with TestClient(app, base_url=ORIGIN) as client:
-        # 1. /document/raw returns 409 document_not_extracted to owner and 404 to unprivileged requester.
-        r_raw_owner = client.get(f"{alice_prefix}/document/raw?id=pending-alice-doc", headers=alice_headers)
+        # 1. /silvercord/{token}/raw returns 409 document_not_extracted to owner and 404 to unprivileged requester.
+        r_raw_owner = client.get(f"/silvercord/{alice_doc_token}/raw", headers=alice_headers)
         assert r_raw_owner.status_code == 409 and r_raw_owner.json()["error"] == "document_not_extracted"
         client.cookies.clear()
-        assert client.get(f"{alice_prefix}/document/raw?id=pending-alice-doc").status_code == 404
+        assert client.get(f"/silvercord/{alice_doc_token}/raw").status_code == 404
 
         # 2. /share returns 409 document_not_extracted to owner and 404 to outsider.
         r_share_owner = client.post(f"{alice_prefix}/share", json={"doc_id": "pending-alice-doc"}, headers=alice_headers)

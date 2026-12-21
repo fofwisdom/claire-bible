@@ -186,6 +186,10 @@ def _inner(static_dir: Path) -> Starlette:
         routes=[
             Route("/", _echo, methods=["GET"]),
             Route("/whoami", _echo, methods=["GET"]),
+            Route("/documents", _echo, methods=["GET"]),
+            Route("/documents/{doc_id}", _echo, methods=["GET"]),
+            Route("/entities", _echo, methods=["GET"]),
+            Route("/entities/{entity_id}", _echo, methods=["GET"]),
             Route("/read", _echo, methods=["GET"]),
             Route("/read/{doc_id}", _echo, methods=["GET"]),
             Route("/graph", _echo, methods=["GET"]),
@@ -610,10 +614,10 @@ async def test_network_root_theme_and_kb_resolver(app_factory, world):
     )
     t_active = BASE + 101
     t_merged = BASE + 102
-    # The item paths (``/read/{doc_id}``, ``/graph/{entity_id}``) are retired: the address of an item is ``/silvercord/{token}`` or ``/entity/{token}`` (PERMALINK_UNIFICATION_DESIGN.md PR-D1).
-    for retired in ("/read/doc_1", "/graph/ent_1"):
+    # Retired /read, /graph, /read/{doc_id}, and /graph/{entity_id} return 404 on theme workspaces.
+    for retired in ("/read", "/graph", "/read/doc_1", "/graph/ent_1"):
         assert (await _call(app, f"/themes/{t_active}{retired}")).status == 404, retired
-    for inner in ("/", "/read", "/graph"):
+    for inner in ("/", "/documents", "/entities"):
         res = await _call(app, f"/themes/{t_active}{inner}")
         assert res.status == 200, inner
         assert res.json()["ns"]["prefix"] == f"/themes/{t_active}", inner
@@ -621,7 +625,7 @@ async def test_network_root_theme_and_kb_resolver(app_factory, world):
         assert merged_res.status == 308, inner
         assert merged_res.headers["location"] == f"/themes/{t_active}{inner}?layers=1", inner
     assert (await _call(app, f"/themes/{t_active}/unknown")).status == 404
-    assert (await _call(app, f"/themes/{t_active}/read/a/b")).status == 404
+    assert (await _call(app, f"/themes/{t_active}/documents/a/b")).status == 404
 
 
 @pytest.mark.asyncio

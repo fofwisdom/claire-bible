@@ -15,24 +15,24 @@ from bible import STATIC_DIR as _STATIC_DIR
 from bible import TEMPLATES_DIR as _TEMPLATES_DIR
 from bible.web import metadata as _metadata
 from bible.web import pages as _bible_pages
-from bible.web.pages import BUNDLE_ASSETS, GRAPH_HTML, GRAPH_PAGE_HTML, SYNDICATION_HTML, SYNDICATION_PAGE_HTML, _SHARED_HTML, _SHARED_PAGE_HTML
+from bible.web.pages import BUNDLE_ASSETS, SYNDICATION_HTML, SYNDICATION_PAGE_HTML, WORKSPACE_HTML, WORKSPACE_PAGE_HTML, _SHARED_HTML, _SHARED_PAGE_HTML
 from claire.api.time_zone_context import with_root_time_zone
 from claire.i18n import browser_catalog_json, get_locale, t
 
 __all__ = [
     "BUNDLE_ASSETS",
-    "GRAPH_HTML",
     "SYNDICATION_HTML",
+    "WORKSPACE_HTML",
     "_SHARED_HTML",
     "_STATIC_DIR",
     "_TEMPLATES_DIR",
-    "_graph_html_for",
     "_shared_html_for",
     "_syndication_html_for",
+    "_workspace_html_for",
     "localize_page",
-    "reload_ui_theme_bundles",
-    "render_graph_html",
+    "reload_ui_style_bundles",
     "render_syndication_html",
+    "render_workspace_html",
     "shared_html",
 ]
 
@@ -43,8 +43,8 @@ def localize_page(page_html: str, locale: str) -> str:
 
 
 @lru_cache(maxsize=None)
-def _graph_html_for(locale: str) -> str:
-    return localize_page(GRAPH_PAGE_HTML, locale)
+def _workspace_html_for(locale: str) -> str:
+    return localize_page(WORKSPACE_PAGE_HTML, locale)
 
 
 @lru_cache(maxsize=None)
@@ -58,17 +58,17 @@ def _shared_html_for(locale: str) -> str:
     return localize_page(_SHARED_PAGE_HTML, locale).replace("<!-- __I18N_CATALOG__ -->", f'<script id="claire-i18n-catalog" type="application/json">{catalog}</script>', 1)
 
 
-def reload_ui_theme_bundles() -> None:
+def reload_ui_style_bundles() -> None:
     """Rebuild Bible page bundles and clear localized page caches."""
-    global GRAPH_HTML, SYNDICATION_HTML, _SHARED_HTML, GRAPH_PAGE_HTML, SYNDICATION_PAGE_HTML, _SHARED_PAGE_HTML
-    _bible_pages.reload_ui_theme_bundles()
-    GRAPH_HTML = _bible_pages.GRAPH_HTML
+    global WORKSPACE_HTML, SYNDICATION_HTML, _SHARED_HTML, WORKSPACE_PAGE_HTML, SYNDICATION_PAGE_HTML, _SHARED_PAGE_HTML
+    _bible_pages.reload_ui_style_bundles()
+    WORKSPACE_HTML = _bible_pages.WORKSPACE_HTML
     SYNDICATION_HTML = _bible_pages.SYNDICATION_HTML
     _SHARED_HTML = _bible_pages._SHARED_HTML
-    GRAPH_PAGE_HTML = _bible_pages.GRAPH_PAGE_HTML
+    WORKSPACE_PAGE_HTML = _bible_pages.WORKSPACE_PAGE_HTML
     SYNDICATION_PAGE_HTML = _bible_pages.SYNDICATION_PAGE_HTML
     _SHARED_PAGE_HTML = _bible_pages._SHARED_PAGE_HTML
-    _graph_html_for.cache_clear()
+    _workspace_html_for.cache_clear()
     _syndication_html_for.cache_clear()
     _shared_html_for.cache_clear()
 
@@ -106,8 +106,8 @@ def shared_html(doc: dict, settings: Any = None, *, base_url: str = "", share_to
     ))
 
 
-def render_graph_html(settings: Any = None, *, include_private: bool = True, theme: Any | None = None, host: str | None = None, request: Any | None = None, bootstrap: dict[str, str] | None = None, account_id: int | None = None) -> str:
-    """Hydrate settings, themes, and locale data into the workspace graph HTML."""
+def render_workspace_html(settings: Any = None, *, include_private: bool = True, kb: Any | None = None, host: str | None = None, request: Any | None = None, bootstrap: dict[str, str] | None = None, account_id: int | None = None) -> str:
+    """Hydrate settings, knowledge bases, and locale data into the workspace HTML."""
     if settings is None:
         from claire.core.config import get_settings
 
@@ -118,12 +118,12 @@ def render_graph_html(settings: Any = None, *, include_private: bool = True, the
     base_url = getattr(s, "effective_source_base_url", getattr(s, "source_base_url", f"https://github.com/{repo}"))
     if not base_url:
         base_url = f"https://github.com/{repo}"
-    if theme is not None:
-        ga_id = str(getattr(theme, "ga_measurement_id", "") or "").strip()
+    if kb is not None:
+        ga_id = str(getattr(kb, "ga_measurement_id", "") or "").strip()
     else:
         ga_id = str(getattr(s, "ga_measurement_id", "") or "").strip()
-    kb_id = getattr(theme, "id", None) if theme else None
-    theme_label = getattr(theme, "label", "") if theme else ""
+    kb_id = getattr(kb, "id", None) if kb else None
+    theme_label = getattr(kb, "label", "") if kb else ""
     ga_tag = _metadata.render_ga_tag(ga_id, kb_id=kb_id, theme_label=theme_label)
 
     if account_id is None and request is not None:
@@ -142,12 +142,12 @@ def render_graph_html(settings: Any = None, *, include_private: bool = True, the
                     account_id = ns.account_id
             except Exception:
                 pass
-    if account_id is None and theme is not None and getattr(theme, "account_id", None) is not None:
-        account_id = theme.account_id
+    if account_id is None and kb is not None and getattr(kb, "account_id", None) is not None:
+        account_id = kb.account_id
     if account_id is None:
         account_id = 1
 
-    theme_mode = "multi"
+    kb_mode = "multi"
     if getattr(s, "db_file", None) is not None or getattr(s, "db_path", None) is not None:
         from claire.store.knowledge_base import get_kb_manager
 
@@ -170,11 +170,11 @@ def render_graph_html(settings: Any = None, *, include_private: bool = True, the
                     filtered = [t_item for t_item in owned if t_item.is_public and (not t_item.fqdn or t_item.is_personal)]
             else:
                 filtered = [t_item for t_item in owned if t_item.is_public and (not t_item.fqdn or t_item.is_personal)]
-        themes_list = [t_item.to_dict() for t_item in filtered]
+        kbs_list = [t_item.to_dict() for t_item in filtered]
     else:
         from claire.store.knowledge_base import personal_kb_label
 
-        themes_list = [
+        kbs_list = [
             {
                 "id": 0,
                 "seq": 0,
@@ -189,8 +189,8 @@ def render_graph_html(settings: Any = None, *, include_private: bool = True, the
                 "presentation_enabled": False,
             }
         ]
-    themes_json = _json.dumps(themes_list, ensure_ascii=False)
-    themes_json_safe = themes_json.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+    kbs_json = _json.dumps(kbs_list, ensure_ascii=False)
+    kbs_json_safe = kbs_json.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
 
     if bootstrap is None and request is not None:
         try:
@@ -212,23 +212,23 @@ def render_graph_html(settings: Any = None, *, include_private: bool = True, the
     storage_key = _html.escape(bootstrap.get("storage-key", "anon"), quote=True)
 
     is_fqdn = False
-    if theme and getattr(theme, "fqdn", None) and host:
+    if kb and getattr(kb, "fqdn", None) and host:
         hostname = host.split(":", 1)[0].strip().lower()
-        if theme.fqdn.strip().lower() == hostname:
+        if kb.fqdn.strip().lower() == hostname:
             is_fqdn = True
 
     if is_fqdn:
         picker_style_attr = 'style="display:inline-flex"'
-        picker_title_attr = f'title="{_html.escape(t("ws.bar.kb_current", label=getattr(theme, "label", "") or ""), quote=True)}"'
+        picker_title_attr = f'title="{_html.escape(t("ws.bar.kb_current", label=getattr(kb, "label", "") or ""), quote=True)}"'
         select_style_attr = 'style="display:none"'
         plain_style_attr = 'style="display:inline-flex"'
-        plain_label = _html.escape(getattr(theme, "label", None) or "")
+        plain_label = _html.escape(getattr(kb, "label", None) or "")
     else:
-        if len(themes_list) > 1:
+        if len(kbs_list) > 1:
             picker_style_attr = 'style="display:inline-flex"'
         else:
             picker_style_attr = 'style="display:none"'
-        picker_title_attr = f'title="{_html.escape(t("ws.bar.theme_title"), quote=True)}"'
+        picker_title_attr = f'title="{_html.escape(t("ws.bar.kb_title"), quote=True)}"'
         select_style_attr = ""
         plain_style_attr = 'style="display:none"'
         plain_label = ""
@@ -257,14 +257,14 @@ def render_graph_html(settings: Any = None, *, include_private: bool = True, the
 
         api_provider_available = account_has_api_provider(s, account_id=viewer_account_id, db_path=getattr(s, "db_file", None))
 
-    return with_root_time_zone(_bible_pages.render_graph_page(
-        _graph_html_for(get_locale()),
+    return with_root_time_zone(_bible_pages.render_workspace_page(
+        _workspace_html_for(get_locale()),
         base_url=base_url,
         repo=repo,
         ga_tag=ga_tag,
         catalog_json=browser_catalog_json(),
-        theme_mode=theme_mode,
-        themes_json_safe=themes_json_safe,
+        kb_mode=kb_mode,
+        kbs_json_safe=kbs_json_safe,
         picker_style_attr=picker_style_attr,
         picker_title_attr=picker_title_attr,
         select_style_attr=select_style_attr,
@@ -427,10 +427,10 @@ def _render_syndication_bundle(bundle_html: str, settings: Any = None, *, includ
         base_url=base_url,
         repo=repo,
         ga_tag=ga_tag,
-        theme_mode=theme_mode,
+        kb_mode=theme_mode,
         active_kb_id=active_kb_id,
         safe_scope=safe_scope,
-        themes_json_safe=themes_json_safe,
+        kbs_json_safe=themes_json_safe,
         storage_key=storage_key,
         catalog_json=browser_catalog_json(scope="console_admin" if is_admin_viewer else "console"),
         home_url=home_url,

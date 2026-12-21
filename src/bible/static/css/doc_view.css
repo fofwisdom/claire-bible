@@ -143,10 +143,10 @@
 .doc-content .admonitionblock{margin:1em 0;border-left:4px solid var(--accent);background:var(--card-bg);border-radius:6px;padding:.6em 1em}
 .doc-content .admonitionblock.note{border-left-color:var(--accent)}
 .doc-content .admonitionblock.important{border-left-color:#8250df}
-[data-theme="dark"] .doc-content .admonitionblock.important{border-left-color:#a371f7}
+[data-color-scheme="dark"] .doc-content .admonitionblock.important{border-left-color:#a371f7}
 .doc-content .admonitionblock.tip{border-left-color:var(--accent2)}
 .doc-content .admonitionblock.warning{border-left-color:#cf222e}
-[data-theme="dark"] .doc-content .admonitionblock.warning{border-left-color:#f85149}
+[data-color-scheme="dark"] .doc-content .admonitionblock.warning{border-left-color:#f85149}
 .doc-content .admonitionblock.caution{border-left-color:var(--rel)}
 .doc-content .admonitionblock .title,.doc-content .admonitionblock td.icon{font-weight:700;margin-bottom:.3em;text-transform:uppercase;font-size:.85em;letter-spacing:.03em;color:var(--muted)}
 .doc-content .quoteblock{margin:1.1em 0;padding:.6em 1.1em;border-left:3px solid var(--accent);background:var(--card-bg);border-radius:0 6px 6px 0}
@@ -223,7 +223,7 @@
 .stt-ts:hover{background:var(--active);border-color:var(--accent)}
 .stt-text{flex:1;word-break:break-word;color:var(--fg)}
 .stt-text mark{background:#ffe066;color:#111;border-radius:2px;padding:0 2px}
-[data-theme="dark"] .stt-text mark{background:#b28b00;color:#fff}
+[data-color-scheme="dark"] .stt-text mark{background:#b28b00;color:#fff}
 body.stt-modal-open{overflow:hidden}
 
 @media (max-width:600px){

@@ -160,7 +160,7 @@ def test_every_group_2_3_section_renders_its_panel_and_script(env):
         assert 'id="settings-syndication-root"' in body, slug
         assert 'id="pref-toast"' in body, slug
         assert '<script src="/static/js/console_syndication.js" defer></script>' in body, slug
-        assert 'id="console-theme-select"' in body, slug
+        assert 'id="console-kb-select"' in body, slug
         assert "/admin/" not in body, slug
         for marker in OPERATOR_ONLY_MARKERS:
             assert marker not in body, (slug, marker)
@@ -276,7 +276,7 @@ def test_js_bundle_scopes_storage_and_excludes_operator_data():
     src = JS_BUNDLE.read_text(encoding="utf-8")
     assert '"claire_synd_prefs_v2:" + storageKey + ":t" + THEME_REF' in src
     assert 'meta[name="claire-storage-key"]' in src
-    assert 'byId("console-theme-select")' in src
+    assert 'byId("console-kb-select")' in src
     assert "a[data-nav-section]" in src
     assert "document.modelContext" in src
     assert "consequentialHint" in src

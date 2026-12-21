@@ -305,7 +305,7 @@ test.describe('3-Stage Syndication, Direct KB Reference Layers, and Unified Medi
       const acceptedBanner = page.locator('[data-mediate-accepted-banner="1"]');
       await expect(acceptedBanner).toBeVisible();
       const acceptedGraphHref = await acceptedBanner.locator('[data-mediate-open-accepted-graph="1"]').getAttribute('href');
-      expect(acceptedGraphHref).toContain(`/kb/${revNum}/graph`);
+      expect(acceptedGraphHref).toContain(`/kb/${revNum}/entities`);
       expect(acceptedGraphHref).toContain('layers=1');
       await page.locator('#btn-mediate-manual-toggle').click();
       await expect(page.locator('#mediate-manual-panel')).toBeVisible();
@@ -399,8 +399,8 @@ test.describe('3-Stage Syndication, Direct KB Reference Layers, and Unified Medi
     });
 
     try {
-      // Open /kb/{loreNum}/graph WITHOUT ?layers=1: auto-2.5D turns ON automatically.
-      await authenticateWithCookie(page, adminCookie, `/kb/${loreNum}/graph`, { origin: srv.origin });
+      // Open /kb/{loreNum}/entities WITHOUT ?layers=1: auto-2.5D turns ON automatically.
+      await authenticateWithCookie(page, adminCookie, `/kb/${loreNum}/entities`, { origin: srv.origin });
       await expect(page.locator('#netwrap')).toBeVisible();
       await expect.poll(() => page.evaluate(() => window.claireDebug?.stabilized)).toBe(true);
       await expect(page.locator('#layer25d-btn')).toHaveAttribute('aria-pressed', 'true');
@@ -410,13 +410,13 @@ test.describe('3-Stage Syndication, Direct KB Reference Layers, and Unified Medi
 
       await page.screenshot({ path: path.join('test-results', 'phase4-bridges', 'auto_25d_light.png'), fullPage: false });
       await page.evaluate(() => {
-        if (typeof window.toggleTheme === 'function') window.toggleTheme();
+        if (typeof window.toggleClaireColorScheme === 'function') window.toggleClaireColorScheme();
       });
-      await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+      await expect(page.locator('html')).toHaveAttribute('data-color-scheme', 'dark');
       await expect.poll(() => page.evaluate(() => Boolean(window.claireDebug?.graphRenderer?.nodes))).toBe(true);
       await page.screenshot({ path: path.join('test-results', 'phase4-bridges', 'auto_25d_dark.png'), fullPage: false });
       await page.evaluate(() => {
-        if (typeof window.toggleTheme === 'function') window.toggleTheme();
+        if (typeof window.toggleClaireColorScheme === 'function') window.toggleClaireColorScheme();
       });
 
       // Click the remote Sachertorte node and trigger inline opt-out ("이 자동 참조 숨기기").
@@ -430,7 +430,7 @@ test.describe('3-Stage Syndication, Direct KB Reference Layers, and Unified Medi
       expect(remotePoint).not.toBeNull();
       await page.mouse.click(remotePoint.x, remotePoint.y);
 
-      const crossCard = page.locator('#panel .cross-layer-card');
+      const crossCard = page.locator('#dock-card-slot .cross-layer-card');
       await expect(crossCard).toBeVisible();
       const hideBtn = crossCard.locator('button[onclick*="rejectCrossLayerBridge"]');
       await expect(hideBtn).toBeVisible();

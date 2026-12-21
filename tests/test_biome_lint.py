@@ -81,8 +81,8 @@ def test_biome_install_script_and_dockerfile_versions_match() -> None:
 def test_theme_css_color_scheme_and_forced_colors() -> None:
     theme_css = (REPO_ROOT / "src" / "bible" / "static" / "css" / "theme.css").read_text(encoding="utf-8")
     assert "color-scheme:light dark" in theme_css or "color-scheme: light dark" in theme_css
-    assert '[data-theme="light"]' in theme_css
-    assert '[data-theme="dark"]' in theme_css
+    assert '[data-color-scheme="light"]' in theme_css
+    assert '[data-color-scheme="dark"]' in theme_css
     assert "@media (forced-colors: active)" in theme_css
     assert "ButtonBorder" in theme_css
     assert "CanvasText" in theme_css

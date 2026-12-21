@@ -2,7 +2,7 @@
 
 These tests verify:
 1. Pure static JavaScript files (doc_content.js, reader.js, app.js) have valid syntax via `node --check`.
-2. Standalone bundled HTML pages (GRAPH_HTML, _SHARED_HTML) have valid JavaScript syntax.
+2. Standalone bundled HTML pages (WORKSPACE_HTML, _SHARED_HTML) have valid JavaScript syntax.
 3. HTML templates and bundles maintain matching structural tags (<head>, <body>, <style>).
 
 Legacy fake DOM simulation tests (MockElement) have been retired in favor of
@@ -19,7 +19,7 @@ import tempfile
 
 import pytest
 
-from claire_bible.web.pages import _SHARED_HTML, GRAPH_HTML, _graph_html_for, _shared_html_for
+from claire_bible.web.pages import _SHARED_HTML, WORKSPACE_HTML, _shared_html_for, _workspace_html_for
 
 _BIBLE_DIR = Path(__file__).resolve().parent.parent / "src" / "bible"
 _STATIC_JS_DIR = _BIBLE_DIR / "static" / "js"
@@ -82,13 +82,13 @@ def test_static_js_files_syntax(node_available: bool) -> None:
 
 
 def test_graphview_bundle_js_syntax(node_available: bool) -> None:
-    """Verify that standalone GRAPH_HTML bundle contains valid JavaScript."""
+    """Verify that standalone WORKSPACE_HTML bundle contains valid JavaScript."""
     if not node_available:
         pytest.skip("Node.js is not installed on the system")
 
     # The translation slots of the page are resolved for one locale before the scripts run (claire_bible.web.pages.localize_page).
-    scripts = extract_scripts(_graph_html_for("en"))
-    assert len(scripts) >= 1, "GRAPH_HTML should contain at least one <script> block"
+    scripts = extract_scripts(_workspace_html_for("en"))
+    assert len(scripts) >= 1, "WORKSPACE_HTML should contain at least one <script> block"
 
     for i, script in enumerate(scripts):
         with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as f:
@@ -100,7 +100,7 @@ def test_graphview_bundle_js_syntax(node_available: bool) -> None:
                 capture_output=True,
                 text=True,
             )
-            assert res.returncode == 0, f"JS Syntax error in GRAPH_HTML script #{i + 1}:\n{res.stderr}"
+            assert res.returncode == 0, f"JS Syntax error in WORKSPACE_HTML script #{i + 1}:\n{res.stderr}"
         finally:
             Path(tmp_path).unlink(missing_ok=True)
 
@@ -136,7 +136,7 @@ def test_html_tag_structure_integrity():
     targets = [
         ("index.html template", index_tmpl),
         ("share.html template", share_tmpl),
-        ("GRAPH_HTML bundle", GRAPH_HTML),
+        ("WORKSPACE_HTML bundle", WORKSPACE_HTML),
         ("_SHARED_HTML bundle", _SHARED_HTML),
     ]
 
@@ -153,7 +153,7 @@ def test_html_tag_structure_integrity():
             f"{name}: unmatched <body> tags"
         )
 
-    for name, html in [("GRAPH_HTML bundle", GRAPH_HTML), ("_SHARED_HTML bundle", _SHARED_HTML)]:
+    for name, html in [("WORKSPACE_HTML bundle", WORKSPACE_HTML), ("_SHARED_HTML bundle", _SHARED_HTML)]:
         assert "<style>" in html
         assert "</style>" in html
         assert html.count("<style>") == html.count("</style>"), f"{name}: unmatched <style> tags"

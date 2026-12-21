@@ -69,9 +69,9 @@ def test_static_app_js_is_pwa_or_mobile_launch_contract():
 
 
 def test_static_app_js_should_default_to_reader_contract():
-    """Verify shouldDefaultToReader helper evaluates node query, active ingest/jobs, and mobile/PWA status."""
+    """Verify shouldDefaultToDocuments helper evaluates node query, active ingest/jobs, and mobile/PWA status."""
     content = APP_JS_PATH.read_text(encoding="utf-8")
-    assert "function shouldDefaultToReader(stats)" in content
+    assert "function shouldDefaultToDocuments(stats)" in content
     # Node deep-link bypass: ?node= preserves graph view
     assert "OPEN_ITEM.kind === 'entity'" in content
     # Ingest job checks
@@ -87,23 +87,23 @@ def test_static_app_js_load_theme_documents_auto_select_contract():
     # When documents exist and centerView is reader, auto-select first document
     assert "allDocs[0].id" in content
     assert "selectDoc(firstDocId)" in content or "openReader(firstDocId" in content
-    assert "centerView === 'reader'" in content
+    assert "centerView === 'documents'" in content
 
 
 def test_static_app_js_initial_startup_reader_hook_contract():
-    """Verify startup sequence hooks into shouldDefaultToReader to set initial centerView to reader."""
+    """Verify startup sequence hooks into shouldDefaultToDocuments to set initial centerView to documents."""
     content = APP_JS_PATH.read_text(encoding="utf-8")
     # Initial state initialization
-    assert "initialDefaultToReader" in content
+    assert "initialDefaultToDocuments" in content
     # Stats callback view resolution hook
-    assert "shouldDefaultToReader(d)" in content or "shouldDefaultToReader(stats)" in content
-    assert "setCenterView('reader')" in content
+    assert "shouldDefaultToDocuments(d)" in content or "shouldDefaultToDocuments(stats)" in content
+    assert "setCenterView('documents')" in content
 
 
 def test_static_app_js_window_exports():
-    """Verify shouldDefaultToReader and isPwaOrMobileLaunch are exposed on window for external callers."""
+    """Verify shouldDefaultToDocuments and isPwaOrMobileLaunch are exposed on window for external callers."""
     content = APP_JS_PATH.read_text(encoding="utf-8")
-    assert "window.shouldDefaultToReader = shouldDefaultToReader;" in content
+    assert "window.shouldDefaultToDocuments = shouldDefaultToDocuments;" in content
     assert "window.isPwaOrMobileLaunch = isPwaOrMobileLaunch;" in content
     assert "window.switchView =" in content
 
@@ -140,7 +140,7 @@ vm.createContext(context);
 vm.runInContext("Object.defineProperty(globalThis, 'OPEN_ITEM', {{get(){{ const n = new URLSearchParams(window.location.search).get('node'); return n ? {{kind: 'entity', id: n}} : {{kind: '', id: ''}}; }}}});", context);
 
 // Extract helper functions
-const funcMatch = code.match(/function isPwaOrMobileLaunch\\(\\)[\\s\\S]*?var initialDefaultToReader = shouldDefaultToReader\\(null\\);/);
+const funcMatch = code.match(/function isPwaOrMobileLaunch\\(\\)[\\s\\S]*?var initialDefaultToDocuments = shouldDefaultToDocuments\\(null\\);/);
 if (!funcMatch) throw new Error('Helpers not found in app.js');
 vm.runInContext(funcMatch[0], context);
 vm.runInContext({json.dumps(setup_js)}, context);
@@ -213,14 +213,14 @@ def test_should_default_to_reader_decision_matrix(
     stats_data: dict[str, Any] | None,
     expected_default_reader: bool,
 ):
-    """Test full decision matrix for shouldDefaultToReader(stats)."""
+    """Test full decision matrix for shouldDefaultToDocuments(stats)."""
     stats_json = json.dumps(stats_data)
     setup = f"""
     window.location.search = '{query}';
     window.matchMedia = (q) => ({{ matches: (q.includes('max-width: 900px') && {str(max_width).lower()}) || (q.includes('display-mode: standalone') && {str(standalone).lower()}) }});
     window.navigator.standalone = {str(standalone).lower()};
     """
-    actual = _eval_in_node(setup, f"shouldDefaultToReader({stats_json})")
+    actual = _eval_in_node(setup, f"shouldDefaultToDocuments({stats_json})")
     assert actual is expected_default_reader
 
 
@@ -318,9 +318,9 @@ def _assert_workspace_syndication_rule(html: str) -> None:
 def test_syndication_excluded_from_mobile_workspace_templates():
     """The workspace has no syndication view, tab, or drawer. It links to /syndication from the application bar and the stage strip only."""
     # The application bar is a shared partial (ui_chrome.py), thus the rule applies to the markup of the workspace page that the server builds, not to the template file.
-    from claire_bible.web.pages import GRAPH_HTML
+    from claire_bible.web.pages import WORKSPACE_HTML
 
-    _assert_workspace_syndication_rule(re.sub(r"<script\b.*?</script>", "", GRAPH_HTML, flags=re.S))
+    _assert_workspace_syndication_rule(re.sub(r"<script\b.*?</script>", "", WORKSPACE_HTML, flags=re.S))
 
 
 def test_syndication_excluded_from_app_js():

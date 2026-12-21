@@ -228,7 +228,7 @@ _ACCOUNT_HTML_PATHS: frozenset[str] = frozenset(
         "/home-following",
         "/followers",
         "/following",
-        "/read",
+        "/entities",
         "/posts/{post_id}/thread",
         "/posts/{post_id}/thread/{key}",
         "/api/locale",
@@ -729,7 +729,7 @@ def render_reference_html(
     )
 
     return f"""<!doctype html>
-<html lang="{html_lib.escape(safe_locale, quote=True)}" data-theme="dark">
+<html lang="{html_lib.escape(safe_locale, quote=True)}" data-color-scheme="dark">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -748,7 +748,7 @@ def render_reference_html(
   <link rel="mask-icon" href="/favicon.svg" color="#00ffaa" />
   <meta name="theme-color" content="#0e1116" />
   <style>
-    :root, [data-theme="dark"] {{
+    :root, [data-color-scheme="dark"] {{
       --scalar-font: 'Noto Sans KR', 'Noto Sans Korean', system-ui, -apple-system, sans-serif;
       --scalar-font-code: 'D2Coding', ui-monospace, SFMono-Regular, monospace;
       --scalar-background-1: #0e1116;

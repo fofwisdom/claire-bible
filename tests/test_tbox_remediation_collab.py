@@ -31,7 +31,6 @@ def _make_settings(tmp_path: Path) -> Settings:
     data_dir.mkdir(parents=True, exist_ok=True)
     return Settings(
         _env_file=None,
-        CLAIRE_DATA_DIR=str(data_dir),
         CLAIRE_DB_PATH=str(data_dir / "claire.db"),
         CLAIRE_PROVIDER="mock",
         CLAIRE_ENVIRONMENT="development",
@@ -247,11 +246,11 @@ class _DummyEmbedder:
 
 
 class _BidirectionalJudgements:
-    path = "api"
-    calls_provider = False
-    answers_relationships = True
-    entity_judge_workers = 1
-    no_answer_status = "error"
+    path: es.PathName = "api"
+    calls_provider: bool = False
+    answers_relationships: bool = True
+    entity_judge_workers: int = 1
+    no_answer_status: str = "error"
 
     def __init__(self, judgement: RelationJudgement) -> None:
         self._judgement = judgement

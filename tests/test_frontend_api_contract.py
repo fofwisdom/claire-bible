@@ -436,6 +436,6 @@ def test_templates_and_bundles_wire_color_scheme_and_api_endpoints() -> None:
     dir_head = public_kb_routes.directory_head_markup(fake_req)
     assert dir_head.index("/static/js/i18n.js") < dir_head.index("/static/js/api_endpoints.js") < dir_head.index("/static/js/shared_ui.js")
 
-    for bundle_name, bundle in (("GRAPH_HTML", pages.GRAPH_HTML), ("SYNDICATION_HTML", pages.SYNDICATION_HTML)):
+    for bundle_name, bundle in (("WORKSPACE_HTML", pages.WORKSPACE_HTML), ("SYNDICATION_HTML", pages.SYNDICATION_HTML)):
         assert bundle.index("ClaireI18n") < bundle.index("ClaireApi") < bundle.index("ClaireUi"), f"Bad inline bundle order in {bundle_name}"
     assert "ClaireApi" in pages._SHARED_HTML

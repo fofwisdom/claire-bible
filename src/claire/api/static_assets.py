@@ -19,7 +19,7 @@ from starlette.types import Scope
 BUNDLE_DIR = "bundle"
 BUNDLE_CACHE_CONTROL = "public, max-age=31536000, immutable"
 THEME_CSS_PATH = "css/theme.css"
-THEME_OVERRIDE_PREFIX = "css/themes/"
+STYLE_OVERRIDE_PREFIX = "css/styles/"
 THEME_CSS_CACHE_CONTROL = "public, max-age=0, must-revalidate"
 THEME_CSS_MEDIA_TYPE = "text/css; charset=utf-8"
 
@@ -72,7 +72,7 @@ class BundleStaticFiles(StaticFiles):
         head, _, name = path.partition(os.sep)
         if head != BUNDLE_DIR:
             response = await super().get_response(path, scope)
-            if normalized.startswith(THEME_OVERRIDE_PREFIX) and normalized.endswith(".css"):
+            if normalized.startswith(STYLE_OVERRIDE_PREFIX) and normalized.endswith(".css"):
                 response.headers.setdefault("Cache-Control", THEME_CSS_CACHE_CONTROL)
             return response
         if scope["method"] not in ("GET", "HEAD"):

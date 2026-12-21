@@ -82,19 +82,31 @@
     meta.setAttribute("content", theme === "dark" ? "dark" : theme === "light" ? "light" : "light dark");
   }
 
-  function applyStoredTheme() {
-    var theme = "light";
+  function readStoredColorScheme() {
     try {
-      var stored = localStorage.getItem("claireTheme");
-      if (stored === "dark" || stored === "light") {
-        theme = stored;
-      } else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) {
-        theme = "dark";
+      var stored = localStorage.getItem("claireColorScheme");
+      if (stored === "dark" || stored === "light") return stored;
+      var legacy = localStorage.getItem("claireTheme");
+      if (legacy === "dark" || legacy === "light") {
+        localStorage.setItem("claireColorScheme", legacy);
+        localStorage.removeItem("claireTheme");
+        return legacy;
       }
     } catch (_) {}
-    document.documentElement.setAttribute("data-theme", theme);
-    syncColorSchemeMeta(theme);
-    return theme;
+    return null;
+  }
+
+  function applyStoredColorScheme() {
+    var scheme = "light";
+    var stored = readStoredColorScheme();
+    if (stored === "dark" || stored === "light") {
+      scheme = stored;
+    } else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) {
+      scheme = "dark";
+    }
+    document.documentElement.setAttribute("data-color-scheme", scheme);
+    syncColorSchemeMeta(scheme);
+    return scheme;
   }
 
   function syncThemeButton(theme) {
@@ -104,16 +116,16 @@
     btn.setAttribute("aria-pressed", theme === "dark" ? "true" : "false");
   }
 
-  function toggleTheme() {
-    var cur = document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
+  function toggleColorScheme() {
+    var cur = document.documentElement.getAttribute("data-color-scheme") === "dark" ? "dark" : "light";
     var next = cur === "dark" ? "light" : "dark";
-    document.documentElement.setAttribute("data-theme", next);
+    document.documentElement.setAttribute("data-color-scheme", next);
     syncColorSchemeMeta(next);
-    try { localStorage.setItem("claireTheme", next); } catch (_) {}
+    try { localStorage.setItem("claireColorScheme", next); } catch (_) {}
     syncThemeButton(next);
   }
 
-  var initialTheme = applyStoredTheme();
+  var initialTheme = applyStoredColorScheme();
   document.documentElement.classList.add("sc-enabled");
   if (document.body) document.body.classList.add("sc-enabled");
 
@@ -165,7 +177,7 @@
   if (scGraphCountBot) scGraphCountBot.textContent = String(initialEntityCount);
   syncThemeButton(initialTheme);
   if (scThemeBtn) {
-    scThemeBtn.addEventListener("click", toggleTheme);
+    scThemeBtn.addEventListener("click", toggleColorScheme);
   }
 
   var state = {

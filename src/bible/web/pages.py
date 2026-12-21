@@ -2,8 +2,8 @@
 
 Each of the three pages (workspace, syndication, shared document) has two forms that the builders make from the same templates and static files:
 
-- the standalone form (``GRAPH_HTML``, ``SYNDICATION_HTML``, ``_SHARED_HTML``) has the CSS and the JS in the page;
-- the linked form (``GRAPH_PAGE_HTML``, ``SYNDICATION_PAGE_HTML``, ``_SHARED_PAGE_HTML``) has a ``<link>`` and a ``<script src>`` to page bundles. The server sends the linked form. The page of a request then has only the markup and the values of that request, and the browser keeps the bundles.
+- the standalone form (``WORKSPACE_HTML``, ``SYNDICATION_HTML``, ``_SHARED_HTML``) has the CSS and the JS in the page;
+- the linked form (``WORKSPACE_PAGE_HTML``, ``SYNDICATION_PAGE_HTML``, ``_SHARED_PAGE_HTML``) has a ``<link>`` and a ``<script src>`` to page bundles. The server sends the linked form. The page of a request then has only the markup and the values of that request, and the browser keeps the bundles.
 
 A page bundle is the same text that the standalone form has in the page. Its name has a hash of its content (``BUNDLE_ASSETS``), thus the address of a given content never changes and a browser can keep it without a time limit.
 """
@@ -19,7 +19,7 @@ import re
 from types import SimpleNamespace
 from typing import Any
 
-from . import chrome, ui_themes
+from . import chrome, ui_styles
 from .metadata import render_ga_tag, render_open_graph_tags
 
 _PACKAGE_DIR = Path(__file__).resolve().parent.parent
@@ -41,21 +41,21 @@ _GRAPH_ENGINE_FILES = (
 __all__ = [
     "BUNDLE_ASSETS",
     "BUNDLE_URL_PREFIX",
-    "GRAPH_HTML",
-    "GRAPH_PAGE_HTML",
     "SYNDICATION_HTML",
     "SYNDICATION_PAGE_HTML",
+    "WORKSPACE_HTML",
+    "WORKSPACE_PAGE_HTML",
     "_SHARED_HTML",
     "_SHARED_PAGE_HTML",
-    "_build_standalone_graph_html",
     "_build_standalone_shared_html",
     "_build_standalone_syndication_html",
+    "_build_standalone_workspace_html",
     "inline_bundles",
     "localize_page",
-    "reload_ui_theme_bundles",
-    "render_graph_page",
+    "reload_ui_style_bundles",
     "render_shared_page",
     "render_syndication_page",
+    "render_workspace_page",
 ]
 
 
@@ -63,8 +63,8 @@ BUNDLE_URL_PREFIX = "/static/bundle/"
 # Name of each page bundle -> (content, media type). The static file handler of the server sends these (``claire.api.static_assets``).
 BUNDLE_ASSETS: dict[str, tuple[bytes, str]] = {}
 _PAGE_SLOT = re.compile(r"\$\{(?:(t|tj):([a-z0-9_.]+)|html_lang)\}")
-# Slots that ``render_graph_page``, ``render_syndication_page`` and ``render_shared_page`` fill for each request. A page bundle is the same for all requests, thus it must have none of them.
-_REQUEST_SLOTS = ("__SOURCE_BASE_URL__", "__GITHUB_REPOSITORY__", "__THEME_MODE__", "__API_PROVIDER_AVAILABLE__", "__THEMES_JSON__", "__CLAIRE_ROOT_BASE__", "__CLAIRE_STORAGE_KEY__", "__ACTIVE_THEME_ID__", "__AUTH_SCOPE__", "__SYND_WORKSPACE_HOME__", "__DATA__", "__TITLE__")
+# Slots that ``render_workspace_page``, ``render_syndication_page`` and ``render_shared_page`` fill for each request. A page bundle is the same for all requests, thus it must have none of them.
+_REQUEST_SLOTS = ("__SOURCE_BASE_URL__", "__GITHUB_REPOSITORY__", "__KB_MODE__", "__API_PROVIDER_AVAILABLE__", "__KBS_JSON__", "__CLAIRE_ROOT_BASE__", "__CLAIRE_STORAGE_KEY__", "__ACTIVE_KB_ID__", "__AUTH_SCOPE__", "__SYND_WORKSPACE_HOME__", "__DATA__", "__TITLE__")
 
 
 def _bundle_address(stem: str, suffix: str, text: str) -> str:
@@ -101,14 +101,14 @@ def inline_bundles(page_html: str) -> str:
     return _BUNDLE_LINK.sub(_inline, page_html)
 
 
-def _build_standalone_graph_html() -> str:
-    """Combine static CSS/JS assets and templates/index.html into standalone GRAPH_HTML."""
-    return _build_graph_html(linked=False)
+def _build_standalone_workspace_html() -> str:
+    """Combine static CSS/JS assets and templates/index.html into standalone WORKSPACE_HTML."""
+    return _build_workspace_html(linked=False)
 
 
-def _build_graph_html(*, linked: bool) -> str:
+def _build_workspace_html(*, linked: bool) -> str:
     """The workspace page from templates/index.html: standalone, or linked to its page bundles."""
-    theme_css = ui_themes.compose_theme_css(ui_themes.DEFAULT_UI_THEME, base_theme_path=_STATIC_DIR / "css" / "theme.css")
+    theme_css = ui_styles.compose_style_css(ui_styles.DEFAULT_UI_STYLE, base_theme_path=_STATIC_DIR / "css" / "theme.css")
     shared_ui_css = (_STATIC_DIR / "css" / "shared_ui.css").read_text(encoding="utf-8")
     ws_css = (_STATIC_DIR / "css" / "workspace.css").read_text(encoding="utf-8")
     reader_css = (_STATIC_DIR / "css" / "reader.css").read_text(encoding="utf-8")
@@ -142,23 +142,23 @@ def _build_graph_html(*, linked: bool) -> str:
     index_tmpl = (_TEMPLATES_DIR / "index.html").read_text(encoding="utf-8")
 
     ws_kb_picker = (
-        '<div class="theme-picker-wrap" id="theme-picker-wrap" __THEME_PICKER_TITLE_ATTR__ __THEME_PICKER_STYLE_ATTR__>'
-        '<label for="theme-select" class="sr-only" data-i18n="nav.theme_select">${t:nav.theme_select}</label>'
-        '<div class="theme-select-control" id="theme-select-control" __THEME_SELECT_STYLE_ATTR__>'
-        '<select id="theme-select" class="theme-select" onchange="switchKnowledgeTheme(this.value)" data-i18n-title="ws.bar.theme_title" data-i18n-aria-label="nav.theme_select" title="${t:ws.bar.theme_title}" aria-label="${t:nav.theme_select}"><option value="0">${t:ws.bar.theme_default}</option></select>'
-        '<span class="theme-caret" aria-hidden="true">▾</span>'
+        '<div class="kb-picker-wrap" id="kb-picker-wrap" __THEME_PICKER_TITLE_ATTR__ __THEME_PICKER_STYLE_ATTR__>'
+        '<label for="kb-select" class="sr-only" data-i18n="nav.kb_select">${t:nav.kb_select}</label>'
+        '<div class="kb-select-control" id="kb-select-wrap" __THEME_SELECT_STYLE_ATTR__>'
+        '<select id="kb-select" class="kb-select" onchange="switchKnowledgeBase(this.value)" data-i18n-title="ws.bar.kb_title" data-i18n-aria-label="nav.kb_select" title="${t:ws.bar.kb_title}" aria-label="${t:nav.kb_select}"><option value="0">${t:ws.bar.kb_default}</option></select>'
+        '<span class="kb-caret" aria-hidden="true">▾</span>'
         "</div>"
-        '<div class="theme-plain-display" id="theme-plain-display" __THEME_PLAIN_STYLE_ATTR__>'
-        '<span class="theme-plain-label" id="theme-plain-label">__THEME_PLAIN_LABEL__</span>'
+        '<div class="kb-plain-display" id="kb-plain-display" __THEME_PLAIN_STYLE_ATTR__>'
+        '<span class="kb-plain-label" id="kb-plain-label">__THEME_PLAIN_LABEL__</span>'
         "</div></div>"
     )
     ws_hamburger_extra = (
         '<button type="button" id="palettebtn" onclick="openCommandPaletteFromMenu()" data-i18n-title="nav.palette.open_title" data-i18n-aria-label="nav.palette.open"><span class="btn-icon" data-icon="search"></span> <span class="app-menu-label" data-i18n="nav.palette.open">${t:nav.palette.open}</span><kbd class="app-menu-kbd">/</kbd></button>'
-        '<div id="graph-section" class="app-menu-sec" aria-label="${t:ws.menu.graph_tools}">'
+        '<div id="graph-section" class="app-menu-sec" aria-label="${t:ws.menu.workspace_tools}">'
         '<hr class="app-menu-sep"/>'
         '<div class="app-menu-sec-title" id="menu-section-title">${t:ws.menu.section_title}</div>'
         '<button type="button" id="pathbtn" onclick="togglePathMode()" title="${t:ws.menu.path_title}" aria-label="${t:ws.menu.path}"><span class="btn-icon" data-icon="link"></span> <span class="btn-label">${t:ws.menu.path}</span></button>'
-        '<button type="button" id="synthbtn" onclick="ClaireWorkspaceGraph.synthesizeTrail()" title="${t:ws.menu.synth} (0)" hidden><span class="btn-icon" data-icon="puzzle"></span> <span class="btn-label">${t:ws.menu.synth} (0)</span></button>'
+        '<button type="button" id="reportbtn" onclick="ClaireWorkspaceGraph.generateReportFromSelection()" title="${t:ws.menu.report} (0)" hidden><span class="btn-icon" data-icon="puzzle"></span> <span class="btn-label">${t:ws.menu.report} (0)</span></button>'
         '<hr class="app-menu-sep menu-danger-sep" hidden/>'
         '<button type="button" id="purgebtn" class="app-menu-danger" onclick="openPurge()" title="${t:ws.menu.purge_title}" aria-label="${t:ws.menu.purge}" hidden><span class="btn-icon" data-icon="flame"></span> <span class="btn-label">${t:ws.menu.purge}</span></button>'
         "</div>"
@@ -202,11 +202,11 @@ def _build_graph_html(*, linked: bool) -> str:
     config_js = """  window.__CLAIRE_CONFIG = {
     sourceBaseUrl: '__SOURCE_BASE_URL__',
     githubRepository: '__GITHUB_REPOSITORY__',
-    themeMode: '__THEME_MODE__',
+    kbMode: '__KB_MODE__',
     apiProviderAvailable: __API_PROVIDER_AVAILABLE__,
-    themes: __THEMES_JSON__
+    kbs: __KBS_JSON__
   };
-  window.__CLAIRE_THEMES__ = window.__CLAIRE_CONFIG.themes;"""
+  window.__CLAIRE_KBS__ = window.__CLAIRE_CONFIG.kbs;"""
 
     js_text = f"{interaction_timing_js}\n{i18n_js}\n{time_js}\n{api_endpoints_js}\n{icons_js}\n{appbar_js}\n{shared_ui_js}\n{kb_dialogs_js}\n{ingest_dialogs_js}\n{graph_js}\n{doc_content_js}\n{doc_view_js}\n{local_graph_js}\n{reader_js}\n{command_palette_js}\n{mention_field_js}\n{ap_interactions_js}\n{translation_js}\n{user_home_ap_js}\n{app_js}\n"
     # The configuration has the values of the request, thus it stays in the page. It comes before the code that reads it.
@@ -222,7 +222,7 @@ def _build_standalone_shared_html() -> str:
 
 def _build_shared_html(*, linked: bool) -> str:
     """The shared document page from templates/share.html: standalone, or linked to its page bundles."""
-    theme_css = ui_themes.compose_theme_css(ui_themes.DEFAULT_UI_THEME, base_theme_path=_STATIC_DIR / "css" / "theme.css")
+    theme_css = ui_styles.compose_style_css(ui_styles.DEFAULT_UI_STYLE, base_theme_path=_STATIC_DIR / "css" / "theme.css")
     reader_css = (_STATIC_DIR / "css" / "reader.css").read_text(encoding="utf-8")
     local_graph_css = (_STATIC_DIR / "css" / "local_graph.css").read_text(encoding="utf-8")
     silvercord_css = (_STATIC_DIR / "css" / "silvercord.css").read_text(encoding="utf-8")
@@ -276,7 +276,7 @@ def _build_standalone_syndication_html() -> str:
 
 def _build_syndication_html(*, linked: bool) -> str:
     """The syndication page from templates/syndication.html: standalone, or linked to its page bundles."""
-    theme_css = ui_themes.compose_theme_css(ui_themes.DEFAULT_UI_THEME, base_theme_path=_STATIC_DIR / "css" / "theme.css")
+    theme_css = ui_styles.compose_style_css(ui_styles.DEFAULT_UI_STYLE, base_theme_path=_STATIC_DIR / "css" / "theme.css")
     synd_css = (_STATIC_DIR / "css" / "syndication.css").read_text(encoding="utf-8")
     console_ui_css = (_STATIC_DIR / "css" / "console_ui.css").read_text(encoding="utf-8")
     doc_view_css = (_STATIC_DIR / "css" / "doc_view.css").read_text(encoding="utf-8")
@@ -285,11 +285,11 @@ def _build_syndication_html(*, linked: bool) -> str:
     synd_live_js = (_STATIC_DIR / "js" / "syndication_live.js").read_text(encoding="utf-8")
     syndication_tmpl = (_TEMPLATES_DIR / "syndication.html").read_text(encoding="utf-8")
     synd_kb_picker = (
-        '<div class="theme-picker-wrap kb-only" data-i18n-title="ws.bar.theme_title" title="${t:ws.bar.theme_title}">'
-        '<label for="theme-selector" class="sr-only" data-i18n="nav.theme_select">${t:nav.theme_select}</label>'
-        '<div class="theme-select-control">'
-        '<select id="theme-selector" class="theme-select" data-i18n-title="ws.bar.theme_title" data-i18n-aria-label="nav.theme_select" title="${t:ws.bar.theme_title}" aria-label="${t:nav.theme_select}"></select>'
-        '<span class="theme-caret" aria-hidden="true">▾</span>'
+        '<div class="kb-picker-wrap kb-only" data-i18n-title="ws.bar.kb_title" title="${t:ws.bar.kb_title}">'
+        '<label for="kb-select-control" class="sr-only" data-i18n="nav.kb_select">${t:nav.kb_select}</label>'
+        '<div class="kb-select-control">'
+        '<select id="kb-select-control" class="kb-select" data-i18n-title="ws.bar.kb_title" data-i18n-aria-label="nav.kb_select" title="${t:ws.bar.kb_title}" aria-label="${t:nav.kb_select}"></select>'
+        '<span class="kb-caret" aria-hidden="true">▾</span>'
         "</div></div>"
     )
     synd_end_extra = (
@@ -377,22 +377,22 @@ def _build_syndication_html(*, linked: bool) -> str:
     return html
 
 
-GRAPH_HTML: str = _build_standalone_graph_html()
+WORKSPACE_HTML: str = _build_standalone_workspace_html()
 _SHARED_HTML: str = _build_standalone_shared_html()
 SYNDICATION_HTML: str = _build_standalone_syndication_html()
-GRAPH_PAGE_HTML: str = _build_graph_html(linked=True)
+WORKSPACE_PAGE_HTML: str = _build_workspace_html(linked=True)
 _SHARED_PAGE_HTML: str = _build_shared_html(linked=True)
 SYNDICATION_PAGE_HTML: str = _build_syndication_html(linked=True)
 
 
-def reload_ui_theme_bundles() -> None:
-    """Rebuild all page bundles and cached HTML strings with the active UI theme CSS."""
-    global GRAPH_HTML, _SHARED_HTML, SYNDICATION_HTML, GRAPH_PAGE_HTML, _SHARED_PAGE_HTML, SYNDICATION_PAGE_HTML
+def reload_ui_style_bundles() -> None:
+    """Rebuild all page bundles and cached HTML strings with the active UI style CSS."""
+    global WORKSPACE_HTML, _SHARED_HTML, SYNDICATION_HTML, WORKSPACE_PAGE_HTML, _SHARED_PAGE_HTML, SYNDICATION_PAGE_HTML
     BUNDLE_ASSETS.clear()
-    GRAPH_HTML = _build_standalone_graph_html()
+    WORKSPACE_HTML = _build_standalone_workspace_html()
     _SHARED_HTML = _build_standalone_shared_html()
     SYNDICATION_HTML = _build_standalone_syndication_html()
-    GRAPH_PAGE_HTML = _build_graph_html(linked=True)
+    WORKSPACE_PAGE_HTML = _build_workspace_html(linked=True)
     _SHARED_PAGE_HTML = _build_shared_html(linked=True)
     SYNDICATION_PAGE_HTML = _build_syndication_html(linked=True)
 
@@ -463,16 +463,16 @@ def render_shared_page(bundle_html: str, *, doc: dict[str, Any], ga_id: str = ""
     )
 
 
-def render_graph_page(bundle_html: str, *, base_url: str, repo: str, ga_tag: str, catalog_json: str, theme_mode: str, themes_json_safe: str, picker_style_attr: str, picker_title_attr: str, select_style_attr: str, plain_style_attr: str, plain_label: str, api_base: str, root_base: str, storage_key: str, api_provider_available: bool = True) -> str:
-    """Fill slots in a localized graph workspace bundle from plain DTO values."""
+def render_workspace_page(bundle_html: str, *, base_url: str, repo: str, ga_tag: str, catalog_json: str, kb_mode: str, kbs_json_safe: str, picker_style_attr: str, picker_title_attr: str, select_style_attr: str, plain_style_attr: str, plain_label: str, api_base: str, root_base: str, storage_key: str, api_provider_available: bool = True) -> str:
+    """Fill slots in a localized workspace bundle from plain DTO values."""
     res = (
         bundle_html.replace("__SOURCE_BASE_URL__", base_url)
         .replace("__GITHUB_REPOSITORY__", repo)
         .replace("<!-- __GA_TAG__ -->", ga_tag)
         .replace("<!-- __I18N_CATALOG__ -->", f'<script id="claire-i18n-catalog" type="application/json">{catalog_json}</script>')
-        .replace("__THEME_MODE__", theme_mode)
+        .replace("__KB_MODE__", kb_mode)
         .replace("__API_PROVIDER_AVAILABLE__", "true" if api_provider_available else "false")
-        .replace("__THEMES_JSON__", themes_json_safe)
+        .replace("__KBS_JSON__", kbs_json_safe)
         .replace("__THEME_PICKER_STYLE_ATTR__", picker_style_attr)
         .replace("__THEME_PICKER_TITLE_ATTR__", picker_title_attr)
         .replace("__THEME_SELECT_STYLE_ATTR__", select_style_attr)
@@ -498,10 +498,10 @@ def render_syndication_page(
     base_url: str,
     repo: str,
     ga_tag: str,
-    theme_mode: str,
+    kb_mode: str,
     active_kb_id: str,
     safe_scope: str,
-    themes_json_safe: str,
+    kbs_json_safe: str,
     storage_key: str,
     catalog_json: str,
     home_url: str | None = None,
@@ -516,12 +516,12 @@ def render_syndication_page(
         bundle_html.replace("__SOURCE_BASE_URL__", base_url)
         .replace("__GITHUB_REPOSITORY__", repo)
         .replace("<!-- __GA_TAG__ -->", ga_tag)
-        .replace("__THEME_MODE__", theme_mode)
-        .replace("__ACTIVE_THEME_ID__", active_kb_id)
+        .replace("__KB_MODE__", kb_mode)
+        .replace("__ACTIVE_KB_ID__", active_kb_id)
         .replace("__AUTH_SCOPE__", safe_scope)
         .replace("__API_PROVIDER_AVAILABLE__", "true" if api_provider_available else "false")
         .replace("__IS_ADMIN_VIEWER__", "true" if is_admin_viewer else "false")
-        .replace("__THEMES_JSON__", themes_json_safe)
+        .replace("__KBS_JSON__", kbs_json_safe)
         .replace("__CLAIRE_STORAGE_KEY__", storage_key)
         .replace("<!-- __CONSOLE_BOOTSTRAP__ -->", f'<script id="console-bootstrap" type="application/json">{console_bootstrap_json}</script>')
         .replace("<!-- __I18N_CATALOG__ -->", f'<script id="claire-i18n-catalog" type="application/json">{catalog_json}</script>')

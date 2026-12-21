@@ -50,7 +50,7 @@ This document records settled engineering decisions so contributors and agents d
 
 ## 5. `ClaireApi` IIFE Global Endpoint Registry
 
-- **Decision [결정]**: Centralize client HTTP endpoint templates, KB-scoped path construction, and fetch priority defaults in `src/bible/static/js/api_endpoints.js` exposed as a frozen `window.ClaireApi` IIFE global, loaded right after `i18n.js` and before `shared_ui.js` in both standalone template scripts and the concatenated inline bundles of `src/bible/web/pages.py` (`src/bible/web/pages.py::_build_standalone_graph_html`, `src/bible/web/pages.py::_build_standalone_shared_html`, `src/bible/web/pages.py::_build_standalone_syndication_html`).
+- **Decision [결정]**: Centralize client HTTP endpoint templates, KB-scoped path construction, and fetch priority defaults in `src/bible/static/js/api_endpoints.js` exposed as a frozen `window.ClaireApi` IIFE global, loaded right after `i18n.js` and before `shared_ui.js` in both standalone template scripts and the concatenated inline bundles of `src/bible/web/pages.py` (`src/bible/web/pages.py::_build_standalone_workspace_html`, `src/bible/web/pages.py::_build_standalone_shared_html`, `src/bible/web/pages.py::_build_standalone_syndication_html`).
 - **Rationale**:
   - `src/bible/web/pages.py` concatenates JS files directly into classic `<script>` tags without an ES module bundler; ES `import`/`export` syntax would throw a syntax error at runtime.
   - Every `ClaireApi.ENDPOINTS` and `ClaireApi.KB_PATHS` entry is contract-verified against the real Starlette application (`src/claire/api/server.py::create_app`, `src/claire/api/security.py::ROUTE_POLICY`, `src/claire/api/v1/router.py::V1_ROUTE_SPECS`).

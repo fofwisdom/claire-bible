@@ -14,7 +14,7 @@ import pytest
 from claire.core.config import Settings, get_settings
 from claire.extract.prompts import doc_to_prompt
 from claire.extract.provider import MockProvider
-from claire_bible.web.pages import GRAPH_HTML
+from claire_bible.web.pages import WORKSPACE_HTML
 from claire.ingest.fetchers.pdf import PdfExtractResult
 from claire.ingest.fetchers.presentation import (
     PresentationExtract,
@@ -540,12 +540,12 @@ def test_graphview_exposes_presentation_metadata():
     detail = document_detail(conn, doc.id)
     assert detail["presentation_pdf"]["public_url"] == PDF_URL
     assert detail["presentation_pdfs"][0]["parser_used"] == "pypdf"
-    assert "↗ Presentation PDF" in GRAPH_HTML
-    assert "CC×PDF" in GRAPH_HTML
-    assert "STT×PDF" in GRAPH_HTML
-    assert '<span data-icon="captions"></span><span data-icon="doc"></span>' in GRAPH_HTML
-    assert '<span data-icon="mic"></span><span data-icon="doc"></span>' in GRAPH_HTML
-    assert "📎 Presentation PDF" not in GRAPH_HTML
+    assert "↗ Presentation PDF" in WORKSPACE_HTML
+    assert "CC×PDF" in WORKSPACE_HTML
+    assert "STT×PDF" in WORKSPACE_HTML
+    assert '<span data-icon="captions"></span><span data-icon="doc"></span>' in WORKSPACE_HTML
+    assert '<span data-icon="mic"></span><span data-icon="doc"></span>' in WORKSPACE_HTML
+    assert "📎 Presentation PDF" not in WORKSPACE_HTML
 
 
 def test_graphview_doc_meta_html_renders_cc_and_stt_bundles():
@@ -556,9 +556,9 @@ def test_graphview_doc_meta_html_renders_cc_and_stt_bundles():
     if shutil.which("node") is None:
         pytest.skip("Node.js is not installed on the system")
 
-    start = GRAPH_HTML.index("function docMetaHtml(dc){")
-    end = GRAPH_HTML.index("function renderReader(dc){")
-    fn = GRAPH_HTML[start:end]
+    start = WORKSPACE_HTML.index("function docMetaHtml(dc){")
+    end = WORKSPACE_HTML.index("function renderReader(dc){")
+    fn = WORKSPACE_HTML[start:end]
 
     js = f"""
     function esc(s){{ return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }}

@@ -253,11 +253,11 @@ test('known servers: screenshots for the owner in Korean, in the light and the d
   test.setTimeout(120_000);
   for (const theme of ['light', 'dark']) {
     const context = await browser.newContext({ serviceWorkers: 'block', locale: 'ko-KR', viewport: { width: 1360, height: 1000 }, deviceScaleFactor: 2 });
-    await context.addInitScript((value) => { try { localStorage.setItem('claireTheme', value); } catch (_err) { /* no storage */ } }, theme);
+    await context.addInitScript((value) => { try { localStorage.setItem('claireColorScheme', value); } catch (_err) { /* no storage */ } }, theme);
     const page = await context.newPage();
     const errors = watchPage(page);
     await openTab(page);
-    await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+    await expect(page.locator('html')).toHaveAttribute('data-color-scheme', theme);
     const shot = (name) => testInfo.outputPath(`${name}-${theme}.png`);
     // Wait for the end of each transition and the end of the toasts.
     const settle = () => page.waitForTimeout(400);

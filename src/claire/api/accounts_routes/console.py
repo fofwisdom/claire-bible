@@ -526,14 +526,14 @@ def _build_theme_selector_html(
         sel = " selected" if theme.id == selected_id else ""
         options.append(f'<option value="{escape(ref)}"{sel}>{escape(theme.label)}</option>')
     # Same knowledge base selector chrome as the shared application bar (static/css/appbar.css).
-    label = escape(t("nav.theme_select"))
-    title = escape(t("ws.bar.theme_title"))
+    label = escape(t("nav.kb_select"))
+    title = escape(t("ws.bar.kb_title"))
     return (
-        f'<div class="theme-picker-wrap" data-i18n-title="ws.bar.theme_title" title="{title}">'
-        f'<label for="console-theme-select" class="sr-only" data-i18n="nav.theme_select">{label}</label>'
-        '<div class="theme-select-control">'
-        f'<select id="console-theme-select" class="theme-select" data-i18n-title="ws.bar.theme_title" data-i18n-aria-label="nav.theme_select" title="{title}" aria-label="{label}">{"".join(options)}</select>'
-        '<span class="theme-caret" aria-hidden="true">▾</span>'
+        f'<div class="kb-picker-wrap" data-i18n-title="ws.bar.kb_title" title="{title}">'
+        f'<label for="console-kb-select" class="sr-only" data-i18n="nav.kb_select">{label}</label>'
+        '<div class="kb-select-control">'
+        f'<select id="console-kb-select" class="kb-select" data-i18n-title="ws.bar.kb_title" data-i18n-aria-label="nav.kb_select" title="{title}" aria-label="{label}">{"".join(options)}</select>'
+        '<span class="kb-caret" aria-hidden="true">▾</span>'
         "</div></div>"
     )
 
@@ -833,7 +833,7 @@ def _build_settings_account_section(
     return SettingsSectionRender(
         body_html=f'<div class="settings-group1" data-settings-section="{escape(spec.slug)}">{body}</div>',
         extra_bootstrap={"settings_account": extra},
-        extra_scripts_html='<script src="/static/js/console_account.js" defer></script>' + ('<script src="/static/js/console_languages.js" defer></script><script src="/static/js/console_time_zone.js" defer></script><script src="/static/js/console_ui_theme.js" defer></script>' if spec.slug == "profile" else ""),
+        extra_scripts_html='<script src="/static/js/console_account.js" defer></script>' + ('<script src="/static/js/console_languages.js" defer></script><script src="/static/js/console_time_zone.js" defer></script><script src="/static/js/console_ui_style.js" defer></script>' if spec.slug == "profile" else ""),
     )
 
 
@@ -1228,7 +1228,7 @@ def _account_profile_body(
         + _settings_languages_html(account)
         + _settings_translation_html(ctx, account)
         + _settings_time_zone_html(account)
-        + _settings_ui_theme_html(ctx, account)
+        + _settings_ui_style_html(ctx, account)
         + _settings_entity_language_html(account)
         + console_card(
             escape(t("console.settings.account.quota_title")),
@@ -1449,77 +1449,77 @@ def _settings_time_zone_html(account: accounts_store.Account) -> str:
     )
 
 
-def _settings_ui_theme_html(ctx: AccountsContext, account: accounts_store.Account) -> str:
-    """The card "UI theme" ``#settings-ui-theme`` on ``/account/profile``. ``console_ui_theme.js`` saves with ``PATCH /api/me`` (``ui_theme``: a slug, or null to follow the server default)."""
-    from ...accounts import ui_theme_prefs
+def _settings_ui_style_html(ctx: AccountsContext, account: accounts_store.Account) -> str:
+    """The card "UI style" ``#settings-ui-style`` on ``/account/profile``. ``console_ui_style.js`` saves with ``PATCH /api/me`` (``ui_style``: a slug, or null to follow the server default)."""
+    from ...accounts import ui_style_prefs
 
     conn = open_db(ctx, readonly=True)
     try:
-        server_default = ui_theme_prefs.server_ui_theme(conn)
+        server_default = ui_style_prefs.server_ui_style(conn)
     finally:
         conn.close()
-    themes = ui_theme_prefs.available_ui_themes()
-    follows = account.ui_theme is None
-    effective = ui_theme_prefs.resolve_effective_ui_theme(
+    styles = ui_style_prefs.available_ui_styles()
+    follows = account.ui_style is None
+    effective = ui_style_prefs.resolve_effective_ui_style(
         account_id=account.id,
-        account_theme=account.ui_theme,
-        cookie_theme=None,
+        account_style=account.ui_style,
+        cookie_style=None,
         server_default=server_default,
     )
-    by_id = {item["id"]: item for item in themes}
-    selected_id = account.ui_theme if account.ui_theme in by_id else (server_default if server_default in by_id else "default")
+    by_id = {item["id"]: item for item in styles}
+    selected_id = account.ui_style if account.ui_style in by_id else (server_default if server_default in by_id else "default")
     effective_name = by_id.get(effective, {}).get("name") or effective
     server_default_name = by_id.get(server_default, {}).get("name") or server_default
     selected_desc = by_id.get(selected_id, {}).get("description") or ""
-    pill_text = t("console.settings.ui_theme.state_follow", theme=effective_name) if follows else t("console.settings.ui_theme.state_own", theme=effective_name)
-    pill = console_pill(pill_text, tone="neutral" if follows else "ok", attrs={"data-ui-theme-pill": True})
+    pill_text = t("console.settings.ui_style.state_follow", style=effective_name) if follows else t("console.settings.ui_style.state_own", style=effective_name)
+    pill = console_pill(pill_text, tone="neutral" if follows else "ok", attrs={"data-ui-style-pill": True})
     renderer = get_web_ui_renderer()
     options = "".join(
         f'<option value="{escape(item["id"])}" data-name="{escape(item.get("name") or item["id"])}"'
         f' data-desc="{escape(item.get("description") or "")}"'
-        f' data-href="{escape(renderer.theme_override_href(item["id"]) or "")}"'
+        f' data-href="{escape(renderer.style_override_href(item["id"]) or "")}"'
         f'{" selected" if item["id"] == selected_id else ""}>'
         f'{escape(item.get("name") or item["id"])}</option>'
-        for item in themes
+        for item in styles
     )
     picker_hidden = " hidden" if follows else ""
     picker_html = (
-        f'<div class="console-form-row" data-ui-theme-picker{picker_hidden}>'
+        f'<div class="console-form-row" data-ui-style-picker{picker_hidden}>'
         + console_field(
-            t("console.settings.ui_theme.select_label"),
-            f'<select id="pref-ui-theme-select" name="ui_theme" class="pref-select" data-ui-theme-select>{options}</select>',
-            for_id="pref-ui-theme-select",
-            hint_html=f'<span data-ui-theme-desc>{escape(selected_desc)}</span>',
+            t("console.settings.ui_style.select_label"),
+            f'<select id="pref-ui-style-select" name="ui_style" class="pref-select" data-ui-style-select>{options}</select>',
+            for_id="pref-ui-style-select",
+            hint_html=f'<span data-ui-style-desc>{escape(selected_desc)}</span>',
         )
         + "</div>"
     )
     body = (
         console_toggle_row(
-            t("console.settings.ui_theme.follow_label"),
-            "pref-ui-theme-follow",
-            desc_html=escape(t("console.settings.ui_theme.follow_desc", theme=server_default_name)),
+            t("console.settings.ui_style.follow_label"),
+            "pref-ui-style-follow",
+            desc_html=escape(t("console.settings.ui_style.follow_desc", style=server_default_name)),
             checked=follows,
-            attrs={"data-ui-theme-follow": True},
+            attrs={"data-ui-style-follow": True},
         )
         + picker_html
         + console_actions(
-            f'<button type="button" class="pref-btn pref-btn-accent" data-ui-theme-save>{escape(t("console.settings.ui_theme.save"))}</button>'
+            f'<button type="button" class="pref-btn pref-btn-accent" data-ui-style-save>{escape(t("console.settings.ui_style.save"))}</button>'
         )
-        + console_result(attrs={"data-ui-theme-result": True})
+        + console_result(attrs={"data-ui-style-result": True})
     )
     return console_card(
-        escape(t("console.settings.ui_theme.title")),
+        escape(t("console.settings.ui_style.title")),
         body,
-        id="settings-ui-theme",
+        id="settings-ui-style",
         icon="sun",
         badge_html=pill,
-        hint_html=escape(t("console.settings.ui_theme.hint")),
-        aria_label=t("console.settings.ui_theme.title"),
+        hint_html=escape(t("console.settings.ui_style.hint")),
+        aria_label=t("console.settings.ui_style.title"),
         attrs={
-            "data-ui-theme-mode": "account",
-            "data-ui-theme-endpoint": "/api/me",
-            "data-ui-theme-server-default": server_default,
-            "data-ui-theme-server-default-name": server_default_name,
+            "data-ui-style-mode": "account",
+            "data-ui-style-endpoint": "/api/me",
+            "data-ui-style-server-default": server_default,
+            "data-ui-style-server-default-name": server_default_name,
         },
     )
 

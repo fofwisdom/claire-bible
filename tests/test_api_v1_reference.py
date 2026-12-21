@@ -217,7 +217,7 @@ def test_build_admin_openapi_spec_matches_route_policy_and_excludes_ssr_html() -
 
 def test_render_reference_html_respects_locale_role_filtering_and_offline_scalar_config() -> None:
     anon_html = render_reference_html(auth_scope=None, is_admin=False, locale="en", base_url="https://claire.example.com")
-    assert '<html lang="en" data-theme="dark">' in anon_html
+    assert '<html lang="en" data-color-scheme="dark">' in anon_html
     assert 'src="/static/docs/scalar.standalone.js"' in anon_html
     assert "https://cdn." not in anon_html
     assert "/openapi/v1.json" in anon_html
@@ -233,7 +233,7 @@ def test_render_reference_html_respects_locale_role_filtering_and_offline_scalar
     assert [src["slug"] for src in anon_cfg["sources"]] == ["v1"]
 
     owner_html = render_reference_html(auth_scope="owner", is_admin=False, locale="ko")
-    assert '<html lang="ko" data-theme="dark">' in owner_html
+    assert '<html lang="ko" data-color-scheme="dark">' in owner_html
     assert "/openapi/account.json" in owner_html
     assert "/openapi/admin.json" not in owner_html
 
@@ -322,7 +322,7 @@ def test_e2e_reference_and_openapi_endpoints_in_live_app(tmp_path: Path) -> None
     client.cookies.clear()
     r_ref_owner = client.get("/reference", headers={"Cookie": f"claire_session={alice_session}", "Accept-Language": "en"})
     assert r_ref_owner.status_code == 200
-    assert '<html lang="en" data-theme="dark">' in r_ref_owner.text
+    assert '<html lang="en" data-color-scheme="dark">' in r_ref_owner.text
     assert "/openapi/account.json" in r_ref_owner.text
     assert "/openapi/admin.json" not in r_ref_owner.text
 

@@ -11,7 +11,7 @@
   function docReadHref(baseHref, docId) {
     var base = String(baseHref || "/");
     if (base.charAt(base.length - 1) !== "/") base += "/";
-    return docId ? base + "read/" + encodeURIComponent(docId) : base;
+    return docId ? base + "documents" : base;
   }
   function roleLabel(role) { return role ? t("kb.role." + role) : "—"; }
   function levelTag(level) { return '<span class="claire-tag ' + (level === "good" ? "ok" : (level === "limited" ? "warn" : "danger")) + '">' + esc(t("kb.level." + level)) + "</span>"; }

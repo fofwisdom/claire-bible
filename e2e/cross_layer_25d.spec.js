@@ -192,7 +192,7 @@ test.describe.serial('Phase 3 CL6: Cross-Layer Bridges & 2.5D Elevation Graph UX
     await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
     await expect.poll(() => page.evaluate(() => window.claireDebug?.stabilized)).toBe(true);
 
-    await page.locator('#centertab-graph').click();
+    await page.locator('#centertab-entities').click();
     await expect(page.locator('#netwrap')).toBeVisible();
     // Phase 4: when cross-layer bridges exist, 2.5D mode turns ON automatically on open unless ?layers=0.
     await expect(page.locator('#layer25d-btn')).toHaveAttribute('aria-pressed', 'true');
@@ -202,7 +202,7 @@ test.describe.serial('Phase 3 CL6: Cross-Layer Bridges & 2.5D Elevation Graph UX
     await expect.poll(() => page.evaluate(() => Math.abs((window.claireDebug?.tilt || 0) - 0.58) < 0.02)).toBe(true);
 
     // Explicitly opening with ?layers=0 keeps 2.5D OFF, and toggling via #layer25d-btn re-enables it.
-    await page.goto(`${srv.origin}/kb/${memberPkbNum}/graph?layers=0`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${srv.origin}/kb/${memberPkbNum}/entities?layers=0`, { waitUntil: 'domcontentloaded' });
     await expect.poll(() => page.evaluate(() => window.claireDebug?.stabilized)).toBe(true);
     await expect(page.locator('#layer25d-btn')).toHaveAttribute('aria-pressed', 'false');
     await expect(page.locator('#layerstack')).toBeHidden();
@@ -227,15 +227,15 @@ test.describe.serial('Phase 3 CL6: Cross-Layer Bridges & 2.5D Elevation Graph UX
 
     // Switch to Dark theme and capture Dark theme full-window screenshot.
     await page.evaluate(() => {
-      if (typeof window.toggleTheme === 'function') window.toggleTheme();
+      if (typeof window.toggleClaireColorScheme === 'function') window.toggleClaireColorScheme();
     });
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await expect(page.locator('html')).toHaveAttribute('data-color-scheme', 'dark');
     await expect.poll(() => page.evaluate(() => Boolean(window.claireDebug?.graphRenderer?.nodes))).toBe(true);
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'cl5_25d_dark.png'), fullPage: false });
 
     // Switch back to Light theme for interaction checks.
     await page.evaluate(() => {
-      if (typeof window.toggleTheme === 'function') window.toggleTheme();
+      if (typeof window.toggleClaireColorScheme === 'function') window.toggleClaireColorScheme();
     });
 
     // 7. Test keyboard shortcuts '[' and ']' cycling layer focus, and 'L' toggle round-trip.
@@ -274,12 +274,12 @@ test.describe.serial('Phase 3 CL6: Cross-Layer Bridges & 2.5D Elevation Graph UX
       page.waitForURL(new RegExp(`/kb/${ficKbNum}/`)),
       diveBtn.click(),
     ]);
-    // The shared KB page is the common workspace home (72b8fba6): the name of the KB is in #home-theme-label, and the contributed document is a row of the recent contributions.
+    // The shared KB page is the common workspace home (72b8fba6): the name of the KB is in #home-kb-label, and the contributed document is a row of the recent contributions.
     // Verify the target KB is loaded (KB navigation may preserve the active 엔티티 tab), then check its Home view.
     if ((await page.locator('body').getAttribute('data-center-view')) !== 'home') {
       await page.locator('#centertab-home').click();
     }
-    await expect(page.locator('#home-theme-label')).toHaveText('Chronicle 1999 Wiki');
+    await expect(page.locator('#home-kb-label')).toHaveText('Chronicle 1999 Wiki');
     await expect(page.locator('#home-recent-list .home-row', { hasText: 'Chronicle 1999 Lore Compendium' })).toBeVisible();
     await expectNoRawKeys(page);
 

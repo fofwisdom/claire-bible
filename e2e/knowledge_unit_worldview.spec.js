@@ -95,6 +95,7 @@ async function openWorkspace(page, kbNum) {
 
 async function openDirectDialog(page, kbNum) {
   await openWorkspace(page, kbNum);
+  await page.locator('#centertab-documents').click();
   const bar = page.locator('#shared-kb-bar');
   await bar.locator('[data-kb-act="direct"]').click();
   const dlg = page.locator('dialog.claire-dlg[open]');
@@ -146,7 +147,7 @@ test.describe.serial('Worldview of entities and propositions: marks, statement c
     await page.setViewportSize({ width: 1280, height: 820 });
     await openWorkspace(page, owner.personal_kb_number);
     const tr = await textOf(page);
-    await page.locator('#centertab-graph').click();
+    await page.locator('#centertab-entities').click();
 
     // Workspace entity list, entity inspector, and document panel render zero worldview badges, toggles, or statement counts.
     await expect(page.locator(`#entlist .entitem[data-ent-id="${state.ids.london}"]`)).toBeVisible();

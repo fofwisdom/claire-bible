@@ -1095,7 +1095,7 @@
     var path = window.location.pathname || "/";
     if (!base || !path.startsWith(base)) return false;
     var rel = path.slice(base.length).replace(/\/+$/, "");
-    return rel === "read" || rel.startsWith("read/") || rel === "graph" || rel.startsWith("graph/");
+    return rel === "documents" || rel.startsWith("documents/") || rel === "entities" || rel.startsWith("entities/");
   }
 
   function syncUserHomeUrl(opts, mode) {

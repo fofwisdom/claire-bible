@@ -22,7 +22,7 @@ from claire.core.config import Settings
 from claire.ontology.base import Document
 from claire.store import db as dbm
 from claire.store.accounts import AccountStore
-from tests.auth_helpers import bearer_headers
+from tests.auth_helpers import issue_session_token
 
 NOV_1_UTC = datetime(2026, 11, 1, tzinfo=timezone.utc).timestamp()
 
@@ -154,6 +154,7 @@ def test_expiry_text_english_plural_and_past():
 
 def test_export_date_uses_the_zone_of_the_account(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seoul_clock):
     from claire.api.server import create_app
+    from claire.store import permalinks
 
     db_file = tmp_path / "claire.db"
     conn = sqlite3.connect(str(db_file))
@@ -161,14 +162,15 @@ def test_export_date_uses_the_zone_of_the_account(tmp_path: Path, monkeypatch: p
     dbm.init_db(conn)
     # 2027-01-15T08:00:00Z: in Honolulu (UTC-10:00) it is 2027-01-14 22:00.
     conn.execute("INSERT INTO documents (id, title, raw_text, fetched_at, detail, detail_format) VALUES ('doc-z', 'Z', 'raw', 1800000000.0, '== A', 'adoc')")
+    token = permalinks.ensure_document(conn, "doc-z", 0)
     conn.commit()
     conn.close()
     settings = Settings(db_path=str(db_file), environment="development", fqdn="127.0.0.1:8765", _env_file=None)
-    owner = bearer_headers(db_file, scope="owner")
+    owner = {"Cookie": f"claire_session={issue_session_token(db_file, scope='owner')}"}
     with TestClient(create_app(settings), base_url=settings.public_url) as client:
-        assert "\ndate: 2027-01-15\n" in client.get("/document/export?id=doc-z&format=markdown", headers=owner).text
+        assert "\ndate: 2027-01-15\n" in client.get(f"/silvercord/{token}/export/markdown", headers=owner).text
         _zone_of(dbm.ADMIN_ACCOUNT_ID, "Pacific/Honolulu", monkeypatch)
-        assert "\ndate: 2027-01-14\n" in client.get("/document/export?id=doc-z&format=markdown", headers=owner).text
+        assert "\ndate: 2027-01-14\n" in client.get(f"/silvercord/{token}/export/markdown", headers=owner).text
 
 
 # --- U4 and preflight -----------------------------------------------------

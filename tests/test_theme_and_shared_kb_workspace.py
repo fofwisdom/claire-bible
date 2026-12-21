@@ -266,21 +266,25 @@ def test_theme_workspace_routes_and_documents_404(workspace_env) -> None:
     html_hdr = {"Accept": "text/html"}
     json_hdr = {"Accept": "application/json"}
 
-    # Bare /themes/{number}/ (even with retired ?view= query) renders theme_detail; /themes/{number}/documents stays 404.
+    # Bare /themes/{number}/ (even with retired ?view= query) renders theme_detail.
     for path in (f"/themes/{num.theme}/", f"/themes/{num.theme}/?view=reader", f"/themes/{num.theme}/?view=graph"):
         bare = client.get(path, headers=html_hdr)
         assert bare.status_code == 200, path
         assert 'data-public-view="theme_detail"' in bare.text, path
-    assert client.get(f"/themes/{num.theme}/documents", headers=html_hdr).status_code == 404
-    assert client.get(f"/themes/{num.theme}/documents", headers=json_hdr).status_code == 404
 
-    # The item paths (/read/{doc_id}, /graph/{entity_id}) are retired (PERMALINK_UNIFICATION_DESIGN.md PR-D1): 404.
-    for path in (f"/themes/{num.theme}/read/doc_k1_a", f"/themes/{num.theme}/graph/{env.kb1.id}_harbor"):
-        assert client.get(path, headers=html_hdr).status_code == 404, path
-    # Fixed workspace section paths (/read, /graph) enter theme workspace HTML on HTML requests and return 404 for JSON.
+    # Retired /read, /graph, /read/{doc_id}, and /graph/{entity_id} paths return 404.
     for path in (
         f"/themes/{num.theme}/read",
         f"/themes/{num.theme}/graph",
+        f"/themes/{num.theme}/read/doc_k1_a",
+        f"/themes/{num.theme}/graph/{env.kb1.id}_harbor",
+    ):
+        assert client.get(path, headers=html_hdr).status_code == 404, path
+        assert client.get(path, headers=json_hdr).status_code == 404, path
+    # Fixed workspace section paths (/documents, /entities) enter theme workspace HTML on HTML requests and return 404 for JSON.
+    for path in (
+        f"/themes/{num.theme}/documents",
+        f"/themes/{num.theme}/entities",
     ):
         anon_resp = client.get(path, headers=html_hdr)
         assert anon_resp.status_code == 200, path
@@ -307,7 +311,7 @@ def test_theme_workspace_routes_and_documents_404(workspace_env) -> None:
         assert client.get(path, headers=json_hdr).status_code == 404, path
 
     # Authenticated viewer gets a<public_id> storage-key and private personal KB in selector.
-    auth_resp = client.get(f"/themes/{num.theme}/read", headers={**env.headers["alice"], **html_hdr})
+    auth_resp = client.get(f"/themes/{num.theme}/documents", headers={**env.headers["alice"], **html_hdr})
     assert auth_resp.status_code == 200
     auth_insp = _inspect_html(auth_resp.text)
     assert auth_insp.meta["claire-storage-key"] == f"a{env.account_pubs['alice']}"
@@ -326,7 +330,7 @@ def test_shared_kb_workspace_routing_and_selector(workspace_env) -> None:
     num = env.numbers
     html_hdr = {"Accept": "text/html"}
 
-    # Bare /kb/{number}/ HTML renders the Common Workspace Home (GRAPH_HTML); Accept: application/json returns {"knowledge_base": ...}.
+    # Bare /kb/{number}/ HTML renders the Common Workspace Home (WORKSPACE_HTML); Accept: application/json returns {"knowledge_base": ...}.
     bare = client.get(f"/kb/{num.kb1}/", headers=html_hdr)
     assert bare.status_code == 200
     assert "data-public-view" not in bare.text
@@ -339,7 +343,7 @@ def test_shared_kb_workspace_routing_and_selector(workspace_env) -> None:
     assert kb_json.status_code == 200
     assert kb_json.json()["knowledge_base"]["number"] == num.kb1
 
-    # ?view=reader|graph|presentation|home enter graph_ui workspace.
+    # ?view=reader|graph|presentation|home enter workspace_ui workspace.
     for mode in ("reader", "graph", "presentation", "home"):
         resp = client.get(f"/kb/{num.kb1}/?view={mode}", headers={**env.headers["alice"], **html_hdr})
         assert resp.status_code == 200, mode
@@ -354,12 +358,14 @@ def test_shared_kb_workspace_routing_and_selector(workspace_env) -> None:
     assert anon_ws.status_code == 200
     assert num.alice_personal not in anon_ws.text
 
-    # The item paths /read/{doc_id} and /graph/{entity_id} are retired (404); the section paths enter the workspace; retired ?doc= and ?node= do not 308 redirect.
-    for path in (f"/kb/{num.kb1}/read/doc_k1_a", f"/kb/{num.kb1}/graph/{env.kb1.id}_harbor"):
+    # Retired /read, /read/{doc_id}, and /graph/{entity_id} return 404; canonical section paths enter the workspace; /graph returns JSON; retired ?doc= and ?node= do not 308 redirect.
+    for path in (f"/kb/{num.kb1}/read", f"/kb/{num.kb1}/read/doc_k1_a", f"/kb/{num.kb1}/graph/{env.kb1.id}_harbor"):
         assert client.get(path, headers=html_hdr).status_code == 404, path
-    for path in (f"/kb/{num.kb1}/read", f"/kb/{num.kb1}/graph"):
+    for path in (f"/kb/{num.kb1}/documents", f"/kb/{num.kb1}/entities"):
         resp = client.get(path, headers=html_hdr)
         assert resp.status_code == 200 and 'id="homewrap"' in resp.text, path
+    kb_graph = client.get(f"/kb/{num.kb1}/graph", headers=html_hdr)
+    assert kb_graph.status_code == 200 and kb_graph.headers["content-type"].startswith("application/json")
     assert client.get(f"/kb/{num.kb1}/?doc=doc_k1_a", headers=html_hdr).status_code == 200
     assert client.get(f"/kb/{num.kb1}/?node={env.kb1.id}_harbor", headers=html_hdr).status_code == 200
 
@@ -507,8 +513,8 @@ def test_appbar_center_tabs_scoping(workspace_env) -> None:
     assert signed_themes.status_code == 200
     signed_insp = _inspect_html(signed_themes.text)
     assert signed_insp.centertab_hrefs["centertab-home"] == "/@alice/"
-    assert signed_insp.centertab_hrefs["centertab-reader"] == "/@alice/read"
-    assert signed_insp.centertab_hrefs["centertab-graph"] == "/@alice/graph"
+    assert signed_insp.centertab_hrefs["centertab-documents"] == "/@alice/documents"
+    assert signed_insp.centertab_hrefs["centertab-entities"] == "/@alice/entities"
     assert signed_insp.centertab_hidden["centertab-syndication"] is False
 
     # Theme detail (/themes/{number}/) scopes link center tabs to the theme fixed paths for both anonymous and signed-in viewers.
@@ -516,20 +522,20 @@ def test_appbar_center_tabs_scoping(workspace_env) -> None:
     anon_insp = _inspect_html(client.get(theme_base, headers=html_hdr).text)
     assert anon_insp.centertab_hrefs["centertab-home"] == theme_base
     assert anon_insp.centertab_current["centertab-home"] == "page"
-    assert anon_insp.centertab_hrefs["centertab-reader"] == f"{theme_base}read"
-    assert anon_insp.centertab_hrefs["centertab-graph"] == f"{theme_base}graph"
+    assert anon_insp.centertab_hrefs["centertab-documents"] == f"{theme_base}documents"
+    assert anon_insp.centertab_hrefs["centertab-entities"] == f"{theme_base}entities"
     assert anon_insp.centertab_hidden["centertab-syndication"] is True
 
     auth_insp = _inspect_html(client.get(theme_base, headers={**env.headers["alice"], **html_hdr}).text)
     assert auth_insp.centertab_hrefs["centertab-home"] == theme_base
     assert auth_insp.centertab_current["centertab-home"] == "page"
-    assert auth_insp.centertab_hrefs["centertab-reader"] == f"{theme_base}read"
-    assert auth_insp.centertab_hrefs["centertab-graph"] == f"{theme_base}graph"
+    assert auth_insp.centertab_hrefs["centertab-documents"] == f"{theme_base}documents"
+    assert auth_insp.centertab_hrefs["centertab-entities"] == f"{theme_base}entities"
     assert auth_insp.centertab_hidden["centertab-syndication"] is False
 
     # Shared KB (/kb/{number}/) renders workspace center tabs with #centertab-home active.
     for hdrs in (html_hdr, {**env.headers["alice"], **html_hdr}):
         kb_insp = _inspect_html(client.get(f"/kb/{num.kb1}/", headers=hdrs).text)
         assert kb_insp.centertab_current["centertab-home"] == "page"
-        assert {"centertab-home", "centertab-reader", "centertab-graph", "centertab-presentation", "centertab-syndication"}.issubset(kb_insp.centertab_current)
+        assert {"centertab-home", "centertab-documents", "centertab-entities", "centertab-presentation", "centertab-syndication"}.issubset(kb_insp.centertab_current)
         assert kb_insp.centertab_hrefs["centertab-syndication"] == "/syndication"

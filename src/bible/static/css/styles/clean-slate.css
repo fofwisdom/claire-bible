@@ -1,7 +1,7 @@
-/* @theme-name: Clean Slate */
-/* @theme-description: Crisp flat-slate canvas, soft neutral borders, and blue primary accents from the visual prototype. */
-/* @theme-author: Claire Bible */
-/* @theme-version: 1.0.0 */
+/* @style-name: Clean Slate */
+/* @style-description: Crisp flat-slate canvas, soft neutral borders, and blue primary accents from the visual prototype. */
+/* @style-author: Claire Bible */
+/* @style-version: 1.0.0 */
 
 :root {
   --bg: #f6f8fa;
@@ -49,7 +49,7 @@
   --scroll-track: #f3f4f6;
 }
 
-[data-theme="dark"] {
+[data-color-scheme="dark"] {
   --bg: #0d1117;
   --fg: #e6edf3;
   --muted: #8b949e;
@@ -96,7 +96,7 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
+  :root:not([data-color-scheme="light"]) {
     --bg: #0d1117;
     --fg: #e6edf3;
     --muted: #8b949e;

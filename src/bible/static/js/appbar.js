@@ -7,9 +7,23 @@
     meta.setAttribute("content", theme === "dark" ? "dark" : theme === "light" ? "light" : "light dark");
   }
 
-  function syncThemeIcons(theme) {
-    var nextIcon = theme === "dark" ? "sun" : "moon";
-    var btn = document.getElementById("themebtn");
+  function readStoredColorScheme() {
+    try {
+      var stored = localStorage.getItem("claireColorScheme");
+      if (stored === "dark" || stored === "light") return stored;
+      var legacy = localStorage.getItem("claireTheme");
+      if (legacy === "dark" || legacy === "light") {
+        localStorage.setItem("claireColorScheme", legacy);
+        localStorage.removeItem("claireTheme");
+        return legacy;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  function syncColorSchemeIcons(scheme) {
+    var nextIcon = scheme === "dark" ? "sun" : "moon";
+    var btn = document.getElementById("color-scheme-btn");
     if (!btn) return;
     var iconEl = btn.querySelector("[data-icon]") || btn;
     iconEl.setAttribute("data-icon", nextIcon);
@@ -18,53 +32,52 @@
     }
   }
 
-  function applyTheme(next, opts) {
+  function applyColorScheme(next, opts) {
     var val = next === "dark" ? "dark" : "light";
-    document.documentElement.setAttribute("data-theme", val);
+    document.documentElement.setAttribute("data-color-scheme", val);
     syncColorSchemeMeta(val);
     if (!opts || opts.persist !== false) {
-      try { localStorage.setItem("claireTheme", val); } catch (_) {}
+      try { localStorage.setItem("claireColorScheme", val); } catch (_) {}
     }
-    syncThemeIcons(val);
-    if (typeof window.__CLAIRE_ON_THEME_CHANGE === "function") {
-      try { window.__CLAIRE_ON_THEME_CHANGE(val); } catch (_) {}
+    syncColorSchemeIcons(val);
+    if (typeof window.__CLAIRE_ON_COLOR_SCHEME_CHANGE === "function") {
+      try { window.__CLAIRE_ON_COLOR_SCHEME_CHANGE(val); } catch (_) {}
     }
     return val;
   }
 
-  var themeSyncBound = false;
-  function bindThemeSyncListeners() {
-    if (themeSyncBound) return;
-    themeSyncBound = true;
+  var colorSchemeSyncBound = false;
+  function bindColorSchemeSyncListeners() {
+    if (colorSchemeSyncBound) return;
+    colorSchemeSyncBound = true;
     window.addEventListener("storage", function (ev) {
-      if (!ev || ev.key !== "claireTheme") return;
+      if (!ev || ev.key !== "claireColorScheme") return;
       var stored = ev.newValue;
       if (stored === "dark" || stored === "light") {
-        applyTheme(stored, { persist: false });
+        applyColorScheme(stored, { persist: false });
         return;
       }
-      document.documentElement.removeAttribute("data-theme");
+      document.documentElement.removeAttribute("data-color-scheme");
       syncColorSchemeMeta("");
       var sysDark = false;
       try { sysDark = !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches); } catch (_) {}
       var effective = sysDark ? "dark" : "light";
-      syncThemeIcons(effective);
-      if (typeof window.__CLAIRE_ON_THEME_CHANGE === "function") {
-        try { window.__CLAIRE_ON_THEME_CHANGE(effective); } catch (_) {}
+      syncColorSchemeIcons(effective);
+      if (typeof window.__CLAIRE_ON_COLOR_SCHEME_CHANGE === "function") {
+        try { window.__CLAIRE_ON_COLOR_SCHEME_CHANGE(effective); } catch (_) {}
       }
     });
     if (typeof window.matchMedia === "function") {
       var mq = window.matchMedia("(prefers-color-scheme: dark)");
       var onSystemChange = function (ev) {
-        var stored = null;
-        try { stored = localStorage.getItem("claireTheme"); } catch (_) {}
+        var stored = readStoredColorScheme();
         if (stored === "dark" || stored === "light") return;
-        var attr = document.documentElement.getAttribute("data-theme");
+        var attr = document.documentElement.getAttribute("data-color-scheme");
         var effective = ev && ev.matches ? "dark" : "light";
         syncColorSchemeMeta(attr === "dark" || attr === "light" ? attr : "");
-        syncThemeIcons(effective);
-        if (typeof window.__CLAIRE_ON_THEME_CHANGE === "function") {
-          try { window.__CLAIRE_ON_THEME_CHANGE(effective); } catch (_) {}
+        syncColorSchemeIcons(effective);
+        if (typeof window.__CLAIRE_ON_COLOR_SCHEME_CHANGE === "function") {
+          try { window.__CLAIRE_ON_COLOR_SCHEME_CHANGE(effective); } catch (_) {}
         }
       };
       if (mq && typeof mq.addEventListener === "function") {
@@ -75,9 +88,9 @@
     }
   }
 
-  function toggleTheme() {
-    var cur = document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
-    return applyTheme(cur === "dark" ? "light" : "dark");
+  function toggleColorScheme() {
+    var cur = document.documentElement.getAttribute("data-color-scheme") === "dark" ? "dark" : "light";
+    return applyColorScheme(cur === "dark" ? "light" : "dark");
   }
 
   function supportsNativeAnchorPos() {
@@ -1688,14 +1701,19 @@
   }
 
   function boot() {
-    var curAttr = document.documentElement.getAttribute("data-theme") || "";
+    var storedScheme = readStoredColorScheme();
+    var curAttr = document.documentElement.getAttribute("data-color-scheme") || "";
+    if (!curAttr && storedScheme) {
+      document.documentElement.setAttribute("data-color-scheme", storedScheme);
+      curAttr = storedScheme;
+    }
     syncColorSchemeMeta(curAttr);
-    syncThemeIcons(curAttr === "dark" ? "dark" : "light");
-    bindThemeSyncListeners();
-    var themeBtn = document.getElementById("themebtn");
-    if (themeBtn && themeBtn.dataset.appbarBound !== "1") {
-      themeBtn.dataset.appbarBound = "1";
-      themeBtn.addEventListener("click", function () { toggleTheme(); });
+    syncColorSchemeIcons(curAttr === "dark" ? "dark" : "light");
+    bindColorSchemeSyncListeners();
+    var schemeBtn = document.getElementById("color-scheme-btn");
+    if (schemeBtn && schemeBtn.dataset.appbarBound !== "1") {
+      schemeBtn.dataset.appbarBound = "1";
+      schemeBtn.addEventListener("click", function () { toggleColorScheme(); });
     }
     var paletteBtn = document.getElementById("palettetrigger");
     if (paletteBtn && paletteBtn.dataset.appbarBound !== "1") {
@@ -1719,22 +1737,22 @@
           var target = next;
           try {
             var curPath = String(window.location.pathname || "/");
-            var viewMatch = curPath.match(/\/(read|graph|entities)(?:\/[^?#]*)?\/?$/);
+            var viewMatch = curPath.match(/\/(documents|entities)(?:\/[^?#]*)?\/?$/);
             var qIdx = next.indexOf("?");
             var basePath = qIdx >= 0 ? next.slice(0, qIdx) : next;
             var baseQuery = qIdx >= 0 ? next.slice(qIdx + 1) : "";
             var params = new URLSearchParams(baseQuery);
             if (viewMatch) {
-              var suffix = viewMatch[1] === "entities" ? "graph" : viewMatch[1];
+              var suffix = viewMatch[1];
               if (basePath.charAt(basePath.length - 1) !== "/") basePath += "/";
               basePath += suffix;
               var curParams = new URLSearchParams(window.location.search || "");
-              if (suffix === "graph") {
+              if (suffix === "entities") {
                 var dock = curParams.get("dock");
                 var dockView = curParams.get("dockView");
                 if (dock === "open" || dock === "closed") params.set("dock", dock);
                 if (dockView) params.set("dockView", dockView);
-              } else if (suffix === "read") {
+              } else if (suffix === "documents") {
                 var rDock = curParams.get("dock");
                 if (rDock === "open" || rDock === "closed") params.set("dock", rDock);
               }
@@ -1755,8 +1773,8 @@
   }
 
   window.ClaireAppBar = {
-    applyTheme: applyTheme,
-    toggleTheme: toggleTheme,
+    applyColorScheme: applyColorScheme,
+    toggleColorScheme: toggleColorScheme,
     closePopovers: closePopovers,
     initMenus: boot,
     setConsoleLink: function (opts) {
@@ -1835,8 +1853,8 @@
     }
   };
 
-  if (typeof window.toggleClaireTheme !== "function") {
-    window.toggleClaireTheme = toggleTheme;
+  if (typeof window.toggleClaireColorScheme !== "function") {
+    window.toggleClaireColorScheme = toggleColorScheme;
   }
 
   if (document.readyState === "loading") {

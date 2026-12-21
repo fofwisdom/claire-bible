@@ -2,8 +2,7 @@
  * Claire Graph Workspace Controller (GT-D1..GT-D8).
  * Manages declarative SceneSpec lifecycle: parallel graph + intelligence fetch with
  * building-state retry and instant client Louvain fallback, on-demand read-only cosine
- * similarity, 5-lens bar (#lensbar), primary strength filter (#strengthbar), floating
- * ordered Thought Trail bar (#trailbar), structured context panel rendering via safe
+ * similarity, structured context panel rendering via safe
  * DOM APIs (replaceChildren, zero innerHTML), 2.5D cross-layer controls, Home Minimap,
  * and window.claireDebug inspection contract.
  */
@@ -103,7 +102,7 @@
       const v = cs.getPropertyValue(name);
       return v && v.trim() ? v.trim() : fb;
     };
-    const dark = docEl && docEl.getAttribute('data-theme') === 'dark';
+    const dark = docEl && docEl.getAttribute('data-color-scheme') === 'dark';
     return {
       dark,
       bg: tok('--net-bg', dark ? '#0e1116' : '#ffffff'),
@@ -623,7 +622,7 @@
       return counts;
     }
 
-    function addToTrail(entityId, opts) {
+    function addToSelection(entityId, opts) {
       if (!model || !entityId) return false;
       const id = String(entityId);
       const idx = model.indexOf.get(id);
@@ -675,7 +674,7 @@
       if (st.trail.some(step => step.id === id)) {
         removeFromTrail(id);
       } else {
-        addToTrail(id);
+        addToSelection(id);
       }
     }
 
@@ -712,7 +711,7 @@
     function buildShareableTrailUrl() {
       const st = ensureState();
       const origin = (global.location && global.location.origin) || '';
-      const pathname = (global.location && global.location.pathname) || '/graph';
+      const pathname = (global.location && global.location.pathname) || '/entities';
       const sp = new URLSearchParams();
       if (st.trail.length) {
         const kept = [];
@@ -753,15 +752,13 @@
     function syncSynthMenuButton() {
       const st = ensureState();
       const count = st.trail.length;
-      const sb = global.document.getElementById('synthbtn');
+      const sb = global.document.getElementById('reportbtn');
       if (sb) {
         const lbl = sb.querySelector('.btn-label');
-        const text = tr('ws.menu.synth') + ' (' + count + ')';
+        const text = tr('ws.menu.report') + ' (' + count + ')';
         if (lbl) lbl.textContent = text;
         sb.title = text;
       }
-      const legacyChips = global.document.getElementById('synthchips');
-      if (legacyChips) legacyChips.replaceChildren();
     }
 
     function hasApiProvider() {
@@ -796,7 +793,7 @@
       const cfg = global.__CLAIRE_CONFIG || {};
       const m = String((global.location && global.location.pathname) || '').match(/\/kb\/([1-9]\d*)\//);
       if (m) return m[1];
-      if (cfg.themeMode === 'multi' || !isThemeWorkspace()) return 'personal';
+      if (cfg.kbMode === 'multi' || !isThemeWorkspace()) return 'personal';
       return '';
     }
 
@@ -849,7 +846,7 @@
       const qHint = global.document.getElementById('dock-queue-api-hint');
       if (qHint) qHint.hidden = apiOk;
       if (typeof global.document.getElementById === 'function') {
-        const sb = global.document.getElementById('synthbtn');
+        const sb = global.document.getElementById('reportbtn');
         if (sb) {
           sb.disabled = !apiOk;
           if (!apiOk) { sb.setAttribute('aria-disabled', 'true'); sb.dataset.apiDisabled = '1'; sb.title = tr('ws.api.synth_no_api'); }
@@ -858,7 +855,7 @@
       }
     }
 
-    async function synthesizeTrail() {
+    async function generateReportFromSelection() {
       if (!canWrite() || isThemeWorkspace()) return;
       if (!hasApiProvider()) {
         if (typeof hooks.onToast === 'function') hooks.onToast(tr('ws.api.synth_no_api'), 'warn');
@@ -877,7 +874,7 @@
           el('p', { className: 'hint' }, [makeIcon('puzzle'), ' ', tr('ws.synth.running', { count: st.trail.length })])
         );
       }
-      if (typeof global.openEntityDock === 'function' && hooks.getCenterView && hooks.getCenterView() === 'graph') {
+      if (typeof global.openEntityDock === 'function' && hooks.getCenterView && hooks.getCenterView() === 'entities') {
         setDockView('queue');
         global.openEntityDock({ dockView: 'queue' });
       } else if (typeof hooks.onOpenDetailPane === 'function') {
@@ -927,176 +924,14 @@
       }
     }
 
-    // --- Canvas Overlays Mounted in #netwrap / #gctxrow ---
+    // --- Dock Controls & Selection Pane ---
     function ensureWorkspaceControls() {
-      // Modern strict-mode-separation UI hosts controls in #entity-workspace & #entity-dock; skip legacy stacked #gt-toolbar/#trailbar.
-      if (global.document.getElementById('entity-dock')) {
-        syncDockHeaderControls();
-        renderDockQueuePane();
-        return;
-      }
-      const netwrap = global.document.getElementById('netwrap');
-      if (!netwrap) return;
-      const gctxrow = global.document.getElementById('gctxrow');
-      let gtToolbar = global.document.getElementById('gt-toolbar');
-      if (!gtToolbar) {
-        gtToolbar = el('div', {
-          id: 'gt-toolbar',
-          className: 'gt-toolbar',
-          role: 'region',
-          'aria-label': tr('ws.lens.aria'),
-        });
-        if (gctxrow && gctxrow.parentNode === netwrap) {
-          netwrap.insertBefore(gtToolbar, gctxrow);
-        } else {
-          netwrap.appendChild(gtToolbar);
-        }
-      }
-      if (!global.document.getElementById('lensbar')) {
-        const lb = el('div', {
-          id: 'lensbar',
-          role: 'tablist',
-          'aria-label': tr('ws.lens.aria'),
-        });
-        gtToolbar.appendChild(lb);
-      }
-      if (!global.document.getElementById('mapmodebar')) {
-        const mb = el('div', {
-          id: 'mapmodebar',
-          role: 'group',
-          'aria-label': tr('ws.map_mode.aria'),
-        });
-        gtToolbar.appendChild(mb);
-      }
-      if (!global.document.getElementById('strengthbar')) {
-        const sb = el('div', {
-          id: 'strengthbar',
-          role: 'group',
-          'aria-label': tr('ws.strength.aria'),
-        });
-        gtToolbar.appendChild(sb);
-      }
-      if (!global.document.getElementById('trailbar')) {
-        const tb = el('div', {
-          id: 'trailbar',
-          role: 'region',
-          'aria-label': tr('ws.trail.aria'),
-        });
-        netwrap.appendChild(tb);
-      }
-      renderLensBar();
-      renderMapModeBar();
-      renderStrengthBar();
-      renderTrailBar();
-    }
-
-    function renderLensBar() {
-      const bar = global.document.getElementById('lensbar');
-      if (!bar) return;
-      const st = ensureState();
-      const conflictCount = intel && intel.contradictions ? intel.contradictions.totalGroups : 0;
-      const defs = [
-        { id: 'map', icon: 'map', label: tr('ws.lens.map'), title: tr('ws.lens.map_title') },
-        { id: 'focus', icon: 'target', label: tr('ws.lens.focus'), title: tr('ws.lens.focus_title') },
-        { id: 'bridge', icon: 'bridge', label: tr('ws.lens.bridge'), title: tr('ws.lens.bridge_title') },
-        { id: 'contradiction', icon: 'tension', label: tr('ws.lens.contradiction'), title: tr('ws.lens.contradiction_title'), badge: conflictCount > 0 ? String(conflictCount) : null },
-        { id: 'discovery', icon: 'discovery', label: tr('ws.lens.discovery'), title: tr('ws.lens.discovery_title') },
-      ];
-      const frag = global.document.createDocumentFragment();
-      for (let i = 0; i < defs.length; i++) {
-        const d = defs[i];
-        const active = st.lens === d.id;
-        const btn = el('button', {
-          type: 'button',
-          className: 'gt-lens-btn',
-          role: 'tab',
-          'aria-selected': active ? 'true' : 'false',
-          title: d.title,
-          dataset: { lens: d.id },
-          onClick: () => setLens(d.id),
-        }, [
-          makeIcon(d.icon),
-          el('span', { text: d.label }),
-          d.badge ? el('span', { className: 'gt-lens-badge', text: d.badge }) : null,
-        ]);
-        frag.appendChild(btn);
-      }
-      bar.replaceChildren(frag);
-    }
-
-    function renderMapModeBar() {
-      const bar = global.document.getElementById('mapmodebar');
-      if (!bar) return;
-      const st = ensureState();
-      const macroCount = (intel && Array.isArray(intel.units)) ? intel.units.filter(u => u.isMacro).length : 0;
-      bar.hidden = st.lens !== 'map' || macroCount < 2;
-      if (bar.hidden) {
-        bar.replaceChildren();
-        return;
-      }
-      const mode = st.mapViewMode === 'meta' ? 'meta' : 'atlas';
-      const frag = global.document.createDocumentFragment();
-      const defs = [
-        { id: 'meta', label: tr('ws.map_mode.meta'), title: tr('ws.map_mode.meta_title') },
-        { id: 'atlas', label: tr('ws.map_mode.atlas'), title: tr('ws.map_mode.atlas_title') },
-      ];
-      for (let i = 0; i < defs.length; i++) {
-        const d = defs[i];
-        frag.appendChild(el('button', {
-          type: 'button',
-          className: 'gt-mapmode-btn',
-          'aria-pressed': mode === d.id ? 'true' : 'false',
-          title: d.title,
-          dataset: { mapMode: d.id },
-          text: d.label,
-          onClick: () => setMapViewMode(d.id),
-        }));
-      }
-      if (mode === 'meta' && Array.isArray(st.expandedUnitIds) && st.expandedUnitIds.length > 0) {
-        frag.appendChild(el('button', {
-          type: 'button',
-          className: 'gt-mapmode-btn',
-          dataset: { mapAction: 'collapse' },
-          text: tr('ws.map_mode.collapse_all'),
-          onClick: () => collapseAllUnits(),
-        }));
-      }
-      bar.replaceChildren(frag);
-    }
-
-    function renderStrengthBar() {
-      const bar = global.document.getElementById('strengthbar');
-      if (!bar) return;
-      const st = ensureState();
-      const isCollapsedMeta = st.mapViewMode === 'meta' && !(Array.isArray(st.expandedUnitIds) && st.expandedUnitIds.length > 0);
-      bar.hidden = st.lens !== 'map' || isCollapsedMeta;
-      if (bar.hidden) {
-        bar.replaceChildren();
-        return;
-      }
-      const defs = [
-        { id: 'all', label: tr('ws.strength.all') },
-        { id: 'balanced', label: tr('ws.strength.balanced') },
-        { id: 'core', label: tr('ws.strength.core') },
-      ];
-      const frag = global.document.createDocumentFragment();
-      for (let i = 0; i < defs.length; i++) {
-        const d = defs[i];
-        const active = st.strengthTier === d.id;
-        frag.appendChild(el('button', {
-          type: 'button',
-          className: 'gt-strength-btn',
-          'aria-pressed': active ? 'true' : 'false',
-          dataset: { strength: d.id },
-          text: d.label,
-          onClick: () => setStrengthTier(d.id),
-        }));
-      }
-      bar.replaceChildren(frag);
+      syncDockHeaderControls();
+      renderDockQueuePane();
     }
 
     function renderTrailBar() {
-      // Floating #trailbar is retired in favor of the structured #dock-pane-queue view inside #entity-dock.
+      // Update the structured #dock-pane-selection badge and pane inside #entity-dock.
       const badge = global.document.getElementById('dock-queue-badge');
       const st = ensureState();
       const count = (st.trail || []).length;
@@ -1106,11 +941,6 @@
       }
       renderDockQueuePane();
       syncApiProviderState();
-      const bar = global.document.getElementById('trailbar');
-      if (bar) {
-        bar.hidden = true;
-        bar.replaceChildren();
-      }
     }
 
     // --- Declarative Scene Projection & Engine Commit ---
@@ -1205,9 +1035,6 @@
       st.transitionKind = 'morph';
 
       syncLayerStackVisibility();
-      renderLensBar();
-      renderMapModeBar();
-      renderStrengthBar();
       renderTrailBar();
       syncDockHeaderControls();
       syncFilterDrawerControls();
@@ -1280,8 +1107,8 @@
 
       projectAndCommit({ animate: true, preserveCamera: false });
       prefetchSimilarityForCurrentLens();
-      if (typeof hooks.setCenterView === 'function' && (!hooks.getCenterView || hooks.getCenterView() !== 'graph')) {
-        hooks.setCenterView('graph');
+      if (typeof hooks.setCenterView === 'function' && (!hooks.getCenterView || hooks.getCenterView() !== 'entities')) {
+        hooks.setCenterView('entities');
       }
       if (nextLens !== 'map' || !st.selectedNodeId) {
         renderOverviewPanel();
@@ -1489,8 +1316,8 @@
     // --- Context Panel Safe DOM Renderers ---
     function syncOverviewIfVisible() {
       const st = ensureState();
-      const cv = typeof hooks.getCenterView === 'function' ? hooks.getCenterView() : 'graph';
-      if (cv !== 'graph') return;
+      const cv = typeof hooks.getCenterView === 'function' ? hooks.getCenterView() : 'entities';
+      if (cv !== 'entities') return;
       if (st.lens === 'map' && st.selectedNodeId) return;
       renderOverviewPanel();
     }
@@ -1739,7 +1566,7 @@
       headActions.appendChild(el('button', {
         type: 'button',
         className: 'ws-btn ws-btn-sm ws-btn-accent',
-        onClick: () => addToTrail(fi.anchorId),
+        onClick: () => addToSelection(fi.anchorId),
       }, [makeIcon('plus'), el('span', { text: tr('ws.trail.promote') })]));
       headActions.appendChild(el('button', {
         type: 'button',
@@ -2048,7 +1875,7 @@
       const stack = el('div', { className: 'gt-panel-stack' });
 
       const scopeSelect = el('select', {
-        className: 'ingest-theme-select',
+        className: 'ingest-kb-select',
         'aria-label': tr('ws.graph.units_title'),
         onChange: (ev) => {
           const v = ev.target.value;
@@ -2226,8 +2053,8 @@
           const rows = Array.from(srcListEl.children);
           rows.forEach(row => {
             const docId = row.dataset && (row.dataset.docId || row.dataset.id);
-            if (docId && (trailDocCounts.get(docId) || 0) >= 2 && !row.querySelector('.gt-trail-doc-badge')) {
-              row.prepend(el('span', { className: 'gt-pill accent gt-trail-doc-badge', text: tr('ws.graph.trail_shared_badge') }));
+            if (docId && (trailDocCounts.get(docId) || 0) >= 2 && !row.querySelector('.gt-selection-doc-badge')) {
+              row.prepend(el('span', { className: 'gt-pill accent gt-selection-doc-badge', text: tr('ws.graph.trail_shared_badge') }));
             }
           });
         }
@@ -2301,7 +2128,7 @@
       const ox = (w - spanX * scale) / 2 - miniCoords.minX * scale;
       const oy = (drawH - spanY * scale) / 2 - miniCoords.minY * scale;
 
-      const dark = global.document.documentElement.getAttribute('data-theme') === 'dark';
+      const dark = global.document.documentElement.getAttribute('data-color-scheme') === 'dark';
       const tokens = readCssTokens();
       const count = pts.length;
       const unit = Math.max(0.75, Math.min(2.4, Math.sqrt((w * drawH) / (count * 26))));
@@ -2630,7 +2457,7 @@
       eng.on('nodeShiftClick', payload => {
         if (!payload || !payload.entityId) return;
         if (typeof hooks.onHideNodePop === 'function') hooks.onHideNodePop();
-        addToTrail(payload.entityId);
+        addToSelection(payload.entityId);
       });
 
       eng.on('nodeClick', payload => {
@@ -2851,7 +2678,7 @@
         edges: { color: { color: tokens.edgeBase, highlight: tokens.accent, opacity: 0.45 }, font: { color: tokens.nodeFont, size: 11, strokeColor: tokens.bg } },
         interaction: { hover: true, multiselect: false, zoomView: true },
         renderer: {
-          fitAvoid: ['#degctl', '#zoomctl', '#trailbar', '#layerstack'],
+          fitAvoid: ['#degctl', '#zoomctl', '#layerstack'],
           elevationMode,
           layerVisibility: Object.assign({}, layerVisibility),
           layerFocus: layerFocusZ,
@@ -3464,14 +3291,14 @@
     }
 
     function renderDockQueuePane() {
-      const pane = global.document.getElementById('dock-pane-queue');
+      const pane = global.document.getElementById('dock-pane-selection');
       if (!pane) return;
       const st = ensureState();
       const steps = st.trail || [];
       const apiOk = hasApiProvider();
       const frag = global.document.createDocumentFragment();
       frag.appendChild(el('div', { className: 'entws-sec-head' }, [
-        el('h3', { className: 'entws-sec-title', text: tr('ws.dock.queue_title') }),
+        el('h3', { className: 'entws-sec-title', text: tr('ws.dock.selection_title') }),
         el('span', { className: 'entws-pill', text: String(steps.length) }),
       ]));
       if (!steps.length) {
@@ -3513,7 +3340,7 @@
         disabled: !apiOk || !steps.length || !canWrite() || isThemeWorkspace(),
         'aria-disabled': !apiOk ? 'true' : null,
         text: tr('ws.trail.synthesize', { count: steps.length }),
-        onClick: synthesizeTrail,
+        onClick: generateReportFromSelection,
       });
       if (!apiOk) {
         synthBtn.dataset.apiDisabled = '1';
@@ -3538,7 +3365,7 @@
       const apiHint = el('div', {
         id: 'dock-queue-api-hint',
         className: 'entws-api-notice',
-        text: tr('ws.dock.queue_api_disabled'),
+        text: tr('ws.dock.selection_api_disabled'),
         hidden: apiOk,
       });
       frag.appendChild(apiHint);
@@ -3983,7 +3810,7 @@
               text: String(dc.title || dc.id),
               onClick: () => {
                 if (typeof global.openReader === 'function') global.openReader(dc.id);
-                if (hooks.setCenterView) hooks.setCenterView('reader');
+                if (hooks.setCenterView) hooks.setCenterView('documents');
               },
             }),
             dc.source_type ? el('span', { className: 'entws-pill', text: String(dc.source_type) }) : null,
@@ -4239,14 +4066,14 @@
       setLayerFocusZ,
       cycleLayerFocusZ,
       diveToLayer,
-      addToTrail,
+      addToSelection,
       removeFromTrail,
       toggleTrail,
       setTrailSequence,
       clearTrail,
       copyTrailLink,
       buildShareableTrailUrl,
-      synthesizeTrail,
+      generateReportFromSelection,
       startBridgeFrom,
       openBridgePair,
       focusUnit,

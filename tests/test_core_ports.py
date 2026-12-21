@@ -12,7 +12,7 @@ import pytest
 import bible
 from bible.adoc import aot, markdown_export, media_transform
 from bible.slides import converter, hud, preprocessor, views
-from bible.web import chrome, favicon, metadata, ui_themes
+from bible.web import chrome, favicon, metadata, ui_styles
 from claire.core import (
     DocumentRendererPort,
     RendererNotConfiguredError,
@@ -91,7 +91,7 @@ class _FakeWebUIRenderer:
     def render_ingest_modals_html(self) -> str:
         return "<div/>"
 
-    def render_graph_html(self, settings: Any = None, *, include_private: bool = True, theme: Any | None = None, host: str | None = None, request: Any | None = None, bootstrap: dict[str, str] | None = None, account_id: int | None = None) -> Any:
+    def render_workspace_html(self, settings: Any = None, *, include_private: bool = True, kb: Any | None = None, host: str | None = None, request: Any | None = None, bootstrap: dict[str, str] | None = None, account_id: int | None = None) -> Any:
         return "<html/>"
 
     def render_syndication_html(self, settings: Any = None, *, include_private: bool = True, theme: Any | None = None, host: str | None = None, auth_scope: str = "owner", request: Any | None = None) -> Any:
@@ -103,16 +103,16 @@ class _FakeWebUIRenderer:
     def link_preview_card(self, doc: dict[str, Any], *, base_url: str = "") -> dict[str, str]:
         return {"title": "", "description": "", "image": "", "card": "summary"}
 
-    def list_ui_themes(self) -> list[dict[str, str]]:
+    def list_ui_styles(self) -> list[dict[str, str]]:
         return [{"id": "default", "name": "Default", "description": "", "author": "", "version": "1"}]
 
-    def is_valid_ui_theme_id(self, theme_id: str) -> bool:
-        return theme_id == "default"
+    def is_valid_ui_style_id(self, style_id: str) -> bool:
+        return style_id == "default"
 
-    def theme_override_href(self, theme_id: str) -> str | None:
+    def style_override_href(self, style_id: str) -> str | None:
         return None
 
-    def compose_theme_css(self, theme_id: str = "default") -> str:
+    def compose_style_css(self, style_id: str = "default") -> str:
         return ":root{}"
 
 
@@ -201,14 +201,14 @@ def test_real_render_modules_satisfy_port_protocols() -> None:
         render_appbar_html = staticmethod(chrome.render_appbar_html)
         render_cmdpalette_html = staticmethod(chrome.render_cmdpalette_html)
         render_ingest_modals_html = staticmethod(chrome.render_ingest_modals_html)
-        render_graph_html = staticmethod(pages.render_graph_html)
+        render_workspace_html = staticmethod(pages.render_workspace_html)
         render_syndication_html = staticmethod(pages.render_syndication_html)
         shared_html = staticmethod(pages.shared_html)
         link_preview_card = staticmethod(metadata.link_preview_card)
-        list_ui_themes = staticmethod(lambda: [{"id": m.id, "name": m.name, "description": m.description, "author": m.author, "version": m.version} for m in ui_themes.list_ui_themes()])
-        is_valid_ui_theme_id = staticmethod(ui_themes.is_valid_ui_theme_id)
-        theme_override_href = staticmethod(lambda theme_id: None if theme_id == "default" else f"/static/css/themes/{theme_id}.css?v={ui_themes.theme_override_etag(theme_id)}")
-        compose_theme_css = staticmethod(ui_themes.compose_theme_css)
+        list_ui_styles = staticmethod(lambda: [{"id": m.id, "name": m.name, "description": m.description, "author": m.author, "version": m.version} for m in ui_styles.list_ui_styles()])
+        is_valid_ui_style_id = staticmethod(ui_styles.is_valid_ui_style_id)
+        style_override_href = staticmethod(lambda style_id: None if style_id == "default" else f"/static/css/styles/{style_id}.css?v={ui_styles.style_override_etag(style_id)}")
+        compose_style_css = staticmethod(ui_styles.compose_style_css)
 
     doc_adapter = _RealDocumentAdapter()
     slide_adapter = _RealSlideAdapter()

@@ -60,7 +60,7 @@
 
   function bridgeGraphHref(kbNum, entityId) {
     const base = kbHrefBase(kbNum).replace(/\/?$/, "/");
-    return entityId ? `${base}graph/${encodeURIComponent(entityId)}?layers=1` : `${base}graph?layers=1`;
+    return entityId ? `${base}entities?anchor=${encodeURIComponent(entityId)}&layers=1` : `${base}entities?layers=1`;
   }
 
   async function api(method, path, body) {
@@ -413,7 +413,7 @@
       return;
     }
     const baseHref = kbHrefBase(M.wv.kb).replace(/\/?$/, "/");
-    const graphHref = `${baseHref}graph/${encodeURIComponent(d.id)}`;
+    const graphHref = `${baseHref}entities?anchor=${encodeURIComponent(d.id)}`;
     const badgeHtml = worldviewBadge(d) || `<span class="synd-wv-unjudged-tag">${esc(tr("synd.mediate.wv.unjudged_label"))}</span>`;
     const actionControl = d.can_edit_worldview
       ? worldviewSegmentedHtml({ kind: "entity", id: d.id, worldview: d.worldview })
@@ -452,7 +452,7 @@
 
     const docs = Array.isArray(d.documents) ? d.documents : [];
     const docsHtml = docs.length
-      ? `<ul class="synd-wv-rel-list">${docs.map((doc) => `<li class="synd-wv-row-item"><span class="synd-wv-row-text"><a href="${esc(`${baseHref}read/${encodeURIComponent(doc.id)}`)}" target="_blank" rel="noopener noreferrer">${esc(doc.title || doc.id)}</a></span></li>`).join("")}</ul>`
+      ? `<ul class="synd-wv-rel-list">${docs.map((doc) => `<li class="synd-wv-row-item"><span class="synd-wv-row-text"><a href="${esc(`${baseHref}documents`)}" target="_blank" rel="noopener noreferrer">${esc(doc.title || doc.id)}</a></span></li>`).join("")}</ul>`
       : `<p class="synd-note">${esc(tr("synd.mediate.wv.no_sources"))}</p>`;
 
     el.innerHTML = `<article class="synd-mediate-card" data-mediate-detail="worldview">

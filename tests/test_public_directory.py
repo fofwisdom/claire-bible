@@ -354,10 +354,12 @@ def test_public_directory_authenticated_user_navigation_e2e(tmp_path: Path):
     assert "Entities" in ws_res.text
     assert "Public directory" not in ws_res.text
 
-    # Fixed workspace /@alice/read/doc1 opens directly, /@alice/?doc=doc1 no longer 308 redirects, and /silvercord/{token}/workspace opens the shared permalink workspace.
+    # Fixed workspace /@alice/documents and /@alice/entities open directly; retired /@alice/read/doc1 returns 404; /@alice/?doc=doc1 no longer 308 redirects; /silvercord/{token}/workspace opens the shared permalink workspace.
     from claire.store import permalinks
 
-    assert client.get("/@alice/read/doc1", follow_redirects=False).status_code == 200
+    assert client.get("/@alice/documents", follow_redirects=False).status_code == 200
+    assert client.get("/@alice/entities", follow_redirects=False).status_code == 200
+    assert client.get("/@alice/read/doc1", follow_redirects=False).status_code == 404
     assert client.get("/@alice/?doc=doc1", follow_redirects=False).status_code == 200
     conn = dbm.connect_existing(ids_dict["db_file"])
     try:

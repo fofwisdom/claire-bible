@@ -80,8 +80,9 @@ v13은 사용자 기능을 더하지 않은 version이다. v9의 테이블, 컬�
 | 94 | 직전 version (아래 "v94" 절) | 이전된 계정의 읽기 전용 잠금(`accounts.moved_locked`) |
 | 95 | 직전 version (아래 "v95" 절) | `documents.meta`에서 `"heatmap_matrix"` 키 제거(`resolution_log` 및 다른 키 보존, 테이블 삭제 없음) |
 | 96 | 직전 version (아래 "v96" 절) | 모순 감사 그룹 및 구성원 테이블(`contradiction_groups`, `contradiction_group_members`)과 `kb_id` 인덱스 추가 |
-| 97 | 현재 version (아래 "v97" 절) | 계정 UI 테마 설정(`accounts.ui_theme`)과 서버 기본 UI 테마(`server_settings.default_ui_theme`) |
-| 98 이상 | 미래 version | 현재 코드가 변경하지 않고 거부 |
+| 97 | 직전 version (아래 "v97" 절) | (이력) 계정 UI 스타일 초기 이름(`accounts.ui_theme`)과 서버 기본값(`server_settings.default_ui_theme`); v98에서 `ui_style`로 이관 |
+| 98 | 현재 version (아래 "v98" 절) | 계정 UI 스타일 설정(`accounts.ui_style`)과 서버 기본 UI 스타일(`server_settings.default_ui_style`) 및 v97 설정 이관 |
+| 99 이상 | 미래 version | 현재 코드가 변경하지 않고 거부 |
 
 v12는 정본 DB에 진단 테이블을 추가해 관측성 저장소 분리 원칙(PRINCIPLES A4)을 위반했던 version이므로 영구 폐기한다(`RETIRED_SCHEMA_VERSIONS`).
 
@@ -946,12 +947,22 @@ Basis: separation of logical conflicts (`conflict`: `asymmetric_reciprocal`, `di
 - **[code]** `src/claire/store/db.py::replace_kb_contradiction_groups` replaces persisted groups atomically for a single `kb_id` when `src/claire/store/inference.py::detect_and_tag_contradictions` runs (respecting `dry_run` and clearing stale rows for that `kb_id`). `propositions.contradiction_group_id` remains populated for backward compatibility, preferring `conflict` over `schema_mismatch`.
 - **[test]** `tests/test_tbox_inference_ingest.py`, `tests/test_tbox_api_mcp_queries.py`, `tests/test_tbox_resolver.py`, `tests/test_schema_v95_strip_heatmap_matrix.py`.
 
-## v97 (`accounts.ui_theme` and `server_settings.default_ui_theme`)
+## v97 (historical: `accounts.ui_theme` and `server_settings.default_ui_theme`)
 
-Basis: moving UI theme selection from environment variables to Web UI controls (server administrator default on `/admin/server` and per-user selection on `/account/profile`; [`UI_THEMING.md`](UI_THEMING.md)).
+Basis: moving UI style selection from environment variables to Web UI controls (server administrator default on `/admin/server` and per-user selection on `/account/profile`). Replaced in v98 by `accounts.ui_style` and `server_settings.default_ui_style` ([`UI_STYLES.md`](UI_STYLES.md)).
 
-- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` is `97`. `src/claire/store/db.py::_migrate_v97_account_ui_theme` runs idempotently on every `init_db` call (`PRINCIPLES.md` A3) and adds `accounts.ui_theme TEXT` via `_ensure_column` (`NULL` means follow the server default). Existing accounts keep `NULL`.
-- **[code]** The server default UI theme is stored in `server_settings` under key `default_ui_theme` (`src/claire/accounts/ui_theme_prefs.py::SERVER_UI_THEME_KEY`). When the key is absent or invalid, resolution falls back to `"default"`.
-- **[code]** `src/claire/store/accounts.py::Account` and `src/claire/store/accounts.py::AccountStore.update_ui_theme` persist `accounts.ui_theme`. `src/claire/accounts/ui_theme_prefs.py::resolve_effective_ui_theme` resolves the active theme for signed-in and anonymous requests.
-- **[test]** `tests/test_ui_themes.py`, `tests/test_ui_theme_web_routes.py`, `tests/test_sealed_prep_contracts.py`.
+- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` was `97` (now `98`; see "v98" below). `src/claire/store/db.py::_migrate_v97_account_ui_theme` remains idempotent in the migration chain on every `init_db` call (`PRINCIPLES.md` A3) and adds historical `accounts.ui_theme TEXT` via `_ensure_column` (`NULL` means follow the server default). Existing accounts keep `NULL`.
+- **[code]** Historically, the server default was stored in `server_settings` under key `default_ui_theme`; v98 copies that value to `default_ui_style`.
+
+## v98 (`accounts.ui_style` and `server_settings.default_ui_style`)
+
+Basis: renaming the pluggable CSS override feature from "UI Theme Pack" to "UI Style" to avoid confusion with domain `theme` (knowledge-base group) and `colorScheme` (`light`/`dark`) ([`UI_STYLES.md`](UI_STYLES.md)).
+
+- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` is `98`. `src/claire/store/db.py::_migrate_v98_account_ui_style` runs idempotently on every `init_db` call (`PRINCIPLES.md` A3):
+  - Adds `accounts.ui_style TEXT` via `_ensure_column` (`NULL` means follow the server default).
+  - When legacy column `accounts.ui_theme` exists, copies values with `UPDATE accounts SET ui_style = ui_theme WHERE ui_style IS NULL AND ui_theme IS NOT NULL`.
+  - When `server_settings` exists and key `default_ui_style` is absent while `default_ui_theme` exists, copies `value`, `updated_at`, and `updated_by` to `default_ui_style`.
+- **[code]** The server default UI style is stored in `server_settings` under key `default_ui_style` (`src/claire/accounts/ui_style_prefs.py::SERVER_UI_STYLE_KEY`). When the key is absent or invalid, resolution falls back to `"default"`.
+- **[code]** `src/claire/store/accounts.py::Account.ui_style` and `src/claire/store/accounts.py::AccountStore.update_ui_style` persist `accounts.ui_style`. `src/claire/accounts/ui_style_prefs.py::resolve_effective_ui_style` resolves the active UI style for signed-in and anonymous requests.
+- **[test]** `tests/test_ui_styles.py`, `tests/test_ui_style_web_routes.py`, `tests/test_sealed_prep_contracts.py`.
 

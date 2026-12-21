@@ -1127,10 +1127,10 @@ def create_app(
         else:
             collection_url = f"{origin}{ns.prefix}/kb"
             if collections.wants_html(request):
-                html_text = get_web_ui_renderer().render_graph_html(
+                html_text = get_web_ui_renderer().render_workspace_html(
                     s,
                     include_private=principal.account_id == ns.account_id and principal.scope in ("owner", "readonly"),
-                    theme=None,
+                    kb=None,
                     host=request.headers.get("host"),
                     request=request,
                     account_id=ns.account_id,
@@ -3512,10 +3512,10 @@ def create_app(
             def _render_theme_workspace() -> str:
                 caller = public_kb_routes._caller_context(request, account_routes.context)
                 storage_key = str(caller.get("storage_key") or "anon")
-                html_text = get_web_ui_renderer().render_graph_html(
+                html_text = get_web_ui_renderer().render_workspace_html(
                     s,
                     include_private=bool(caller["is_authenticated"]),
-                    theme=None,
+                    kb=None,
                     host=request.headers.get("host"),
                     request=request,
                     bootstrap={
@@ -5038,10 +5038,6 @@ def create_app(
         except Exception:
             ns = None
         is_theme_ws = ns is not None and ns.account_id is None and ns.pinned_kb_id is None and ns.prefix.startswith("/themes/")
-        if collections.wants_html(request):
-            resp = await graph_ui(request)
-            resp.headers["Vary"] = "Cookie, Authorization, Sec-Fetch-Dest, Accept"
-            return resp
         if is_theme_ws:
             return PlainTextResponse("Not Found", status_code=404)
         from ..store.queries import graph_json
@@ -5117,7 +5113,7 @@ def create_app(
         return response
 
     async def _shared_kb_root(request: Request) -> Response | None:
-        """``GET /kb/{number}/``: return ``{"knowledge_base": ...}`` for JSON requests, or ``None`` so ``graph_ui`` renders the workspace home."""
+        """``GET /kb/{number}/``: return ``{"knowledge_base": ...}`` for JSON requests, or ``None`` so ``workspace_ui`` renders the workspace home."""
         kb, _ = _get_theme_settings(request)
         wants_html = collections.wants_html(request)
         if not wants_html and "application/json" in request.headers.get("accept", "").lower():
@@ -5136,7 +5132,7 @@ def create_app(
             return JSONResponse({"knowledge_base": await asyncio.to_thread(_item)}, headers={"Vary": "Cookie, Authorization, Sec-Fetch-Dest, Accept"})
         return None
 
-    async def graph_ui(request: Request) -> Response:
+    async def workspace_ui(request: Request) -> Response:
         setup_redirect = await account_routes.setup_redirect(request)
         if setup_redirect is not None:
             return setup_redirect
@@ -5155,7 +5151,7 @@ def create_app(
             return HTMLResponse(page, status_code=503, headers={"Cache-Control": "no-store", "Retry-After": "3600"})
 
         if ns is not None and ns.account_id is None and ns.pinned_kb_id is None and ns.prefix.startswith("/themes/"):
-            # ``/themes/{number}/``: the theme detail page; fixed workspace paths (``/read*``, ``/graph*``) render the theme workspace.
+            # ``/themes/{number}/``: the theme detail page; fixed workspace paths (``/documents*``, ``/entities*``) render the theme workspace.
             return await theme_page_route(request, int(ns.prefix[len("/themes/"):]), force_workspace=(request.url.path != "/"))
 
         if ns is not None and ns.account_id is None and ns.pinned_kb_id is not None and request.url.path == "/":
@@ -5242,10 +5238,10 @@ def create_app(
             raise
         except Exception:
             pass
-        html_text = get_web_ui_renderer().render_graph_html(
+        html_text = get_web_ui_renderer().render_workspace_html(
             s,
             include_private=include_private,
-            theme=theme,
+            kb=theme,
             host=request.headers.get("host"),
             request=request,
             account_id=account_id,
@@ -5599,7 +5595,7 @@ def create_app(
         actor_url, _is_public, _field_urls = await asyncio.to_thread(_profile_actor_info, ns.account_id)
         if actor_url is None:
             return PlainTextResponse("Not Found", status_code=404)
-        return await graph_ui(request)
+        return await workspace_ui(request)
 
     def _parse_connections_query(request: Request, *, max_len: int) -> tuple[int, int | None] | Response:
         raw_limit = request.query_params.get("limit", "40")
@@ -6494,6 +6490,17 @@ def create_app(
         return FileResponse(path)
 
     async def documents_list_route(request: Request) -> Response:
+        try:
+            ns = request_namespace(request)
+        except Exception:
+            ns = None
+        is_theme_ws = ns is not None and ns.account_id is None and ns.pinned_kb_id is None and ns.prefix.startswith("/themes/")
+        if collections.wants_html(request):
+            resp = await workspace_ui(request)
+            resp.headers["Vary"] = "Cookie, Authorization, Sec-Fetch-Dest, Accept"
+            return resp
+        if is_theme_ws:
+            return PlainTextResponse("Not Found", status_code=404)
         from ..store.queries import DOCUMENTS_DEFAULT_LIMIT, DOCUMENTS_MAX_IDS, DOCUMENTS_MAX_LIMIT, documents_list, documents_page
 
         theme, theme_settings = _get_theme_settings(request)
@@ -6568,7 +6575,7 @@ def create_app(
         )
         cached_body = documents_list_cache.get(db_token, body_key)
         if cached_body is not None:
-            return Response(cached_body, media_type="application/json")
+            return Response(cached_body, media_type="application/json", headers={"Vary": "Cookie, Authorization, Sec-Fetch-Dest, Accept"})
 
         def _documents_bytes() -> bytes:
             conn = dbm.connect_existing(theme_settings.db_file, readonly=True)
@@ -6612,13 +6619,13 @@ def create_app(
 
         body = await asyncio.to_thread(_documents_bytes)
         documents_list_cache.put(db_token, body_key, body)
-        return Response(body, media_type="application/json")
+        return Response(body, media_type="application/json", headers={"Vary": "Cookie, Authorization, Sec-Fetch-Dest, Accept"})
 
     async def workspace_view_page_route(request: Request) -> Response:
         ns = request_namespace(request)
         if ns is None or (ns.mode == "network" and not ns.via_prefix):
             return PlainTextResponse("Not Found", status_code=404)
-        return await graph_ui(request)
+        return await workspace_ui(request)
 
     async def node_detail(request: Request) -> JSONResponse:
         from ..store.queries import node_detail as _detail
@@ -9830,16 +9837,16 @@ def create_app(
         Route("/directory", public_directory_route, methods=["GET", "HEAD"]),
         Route("/tags/{tag}", public_tag_route, methods=["GET", "HEAD"]),
         *build_public_about_routes(settings=s, ctx=account_routes.context),
-        Route("/", graph_ui, methods=["GET"]),
+        Route("/", workspace_ui, methods=["GET"]),
         Route("/syndication", syndication_ui_route, methods=["GET", "HEAD"]),
         Route("/api/syndication/dispatch", syndication_dispatch_route, methods=["POST"]),
         Route("/api/syndication/dispatches", syndication_dispatches_route, methods=["GET"]),
         Route("/api/syndication/link-preview", syndication_link_preview_route, methods=["POST"]),
         Route("/api/syndication/mediation", syndication_mediation_route, methods=["GET", "HEAD"]),
         Route("/graph", graph_data, methods=["GET"]),
-        Route("/read", workspace_view_page_route, methods=["GET", "HEAD"]),
+        Route("/entities", workspace_view_page_route, methods=["GET", "HEAD"]),
         Route("/node", node_detail, methods=["GET"]),
-        Route("/documents", documents_list_route, methods=["GET"]),
+        Route("/documents", documents_list_route, methods=["GET", "HEAD"]),
         Route("/image", image_route, methods=["GET"]),
         Route("/images/{filename:path}", presentation_image_route, methods=["GET", "HEAD"]),
         Route("/p/images/{filename:path}", presentation_image_route, methods=["GET", "HEAD"]),
@@ -9901,7 +9908,7 @@ def create_app(
             BundleStaticFiles(
                 directory=str(static_dir),
                 bundles=get_web_ui_renderer().bundle_assets,
-                theme_css_provider=lambda: get_web_ui_renderer().compose_theme_css("default").encode("utf-8"),
+                theme_css_provider=lambda: get_web_ui_renderer().compose_style_css("default").encode("utf-8"),
             ),
             name="static",
         ),

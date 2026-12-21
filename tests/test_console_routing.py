@@ -631,7 +631,7 @@ def test_modern_console_shell_markup_and_security_boundaries(console_env):
     assert 'id="centertab-syndication"' in member_html
     assert member_html.index('id="notifybtn"') < member_html.index('id="queuebtn"') < member_html.index('id="hamburger-btn"')
     assert 'data-icon="layers"' in member_html[member_html.index('id="queuebtn"'):member_html.index('id="hamburger-btn"')]
-    assert member_html.index('id="pop-hamburger-menu"') < member_html.index('id="themebtn"') < member_html.index('id="menusyndlink"') < member_html.index('id="consolelinkbtn"') < member_html.index('action="/logout"')
+    assert member_html.index('id="pop-hamburger-menu"') < member_html.index('id="color-scheme-btn"') < member_html.index('id="menusyndlink"') < member_html.index('id="consolelinkbtn"') < member_html.index('action="/logout"')
     assert 'data-icon="rss"' in member_html[member_html.index('id="menusyndlink"'):member_html.index('id="consolelinkbtn"')]
     assert 'id="moderationlinkbtn"' not in member_html
     assert '/admin/' not in member_html
@@ -647,7 +647,7 @@ def test_modern_console_shell_markup_and_security_boundaries(console_env):
     assert 'id="centertab-syndication"' in admin_html
     assert admin_html.index('id="notifybtn"') < admin_html.index('id="queuebtn"') < admin_html.index('id="hamburger-btn"')
     assert 'data-icon="layers"' in admin_html[admin_html.index('id="queuebtn"'):admin_html.index('id="hamburger-btn"')]
-    assert admin_html.index('id="pop-hamburger-menu"') < admin_html.index('id="themebtn"') < admin_html.index('id="menusyndlink"')
+    assert admin_html.index('id="pop-hamburger-menu"') < admin_html.index('id="color-scheme-btn"') < admin_html.index('id="menusyndlink"')
     assert 'data-icon="rss"' in admin_html[admin_html.index('id="menusyndlink"'):admin_html.index('id="consolelinkbtn"')]
     assert 'id="moderationlinkbtn"' not in admin_html
 

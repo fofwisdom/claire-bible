@@ -183,7 +183,7 @@ def test_public_kb_and_themes_paths_give_html_to_a_browser_and_json_to_an_api_cl
         assert "shared_ui.js" in resp.text and "public_kb.js" in resp.text
         assert "console_admin.js" not in resp.text
 
-    # Bare GET /kb/{number}/ HTML renders the Common Workspace Home (GRAPH_HTML).
+    # Bare GET /kb/{number}/ HTML renders the Common Workspace Home (WORKSPACE_HTML).
     kb_home = client.get(f"/kb/{numbers.kb}/", headers=html_hdr)
     assert kb_home.status_code == 200
     assert kb_home.headers["content-type"].startswith("text/html") and "Accept" in kb_home.headers["vary"]
@@ -201,9 +201,12 @@ def test_public_kb_and_themes_paths_give_html_to_a_browser_and_json_to_an_api_cl
     assert [t["number"] for t in client.get("/themes", headers=json_hdr).json()["themes"]] == [numbers.theme]
     assert client.get(f"/themes/{numbers.theme}/", headers=json_hdr).json()["label"] == "Korean geography"
 
-    # Fixed workspace section paths replace legacy ?doc=/?node= redirects on /kb/{number}/; the item path /read/{doc_id} is retired (the address of an item is /silvercord/{token}).
-    kb_read = client.get(f"/kb/{numbers.kb}/read", headers=html_hdr)
-    assert kb_read.status_code == 200 and "data-public-view" not in kb_read.text
+    # Fixed workspace section paths replace legacy ?doc=/?node= redirects on /kb/{number}/; the retired /read and /read/{doc_id} paths return 404.
+    kb_docs = client.get(f"/kb/{numbers.kb}/documents", headers=html_hdr)
+    assert kb_docs.status_code == 200 and "data-public-view" not in kb_docs.text
+    kb_entities = client.get(f"/kb/{numbers.kb}/entities", headers=html_hdr)
+    assert kb_entities.status_code == 200 and "data-public-view" not in kb_entities.text
+    assert client.get(f"/kb/{numbers.kb}/read", headers=html_hdr).status_code == 404
     assert client.get(f"/kb/{numbers.kb}/read/doc_1", headers=html_hdr).status_code == 404
     assert client.get(f"/kb/{numbers.kb}/?doc=doc_1", headers=html_hdr, follow_redirects=False).status_code == 200
 
@@ -272,59 +275,77 @@ def test_admin_accounts_html_renders_reputation_mod_count_and_sole_moderator_war
     assert ">2<" in html
 
 
-def test_workspace_fixed_paths_and_graph_html_vs_json_content_negotiation(ui_env):
-    """User Home and Shared KB fixed section paths (/read, /graph) serve workspace HTML while /graph returns JSON for API clients. The item paths (/read/{doc_id}, /graph/{entity_id}) are retired and give 404."""
+def test_workspace_fixed_paths_and_documents_html_vs_json_content_negotiation(ui_env):
+    """User Home and Shared KB fixed section paths (/documents, /entities) serve workspace HTML; /documents returns JSON for non-HTML clients; /graph is strictly JSON; /read and item paths return 404."""
     client, admin_hdr, alice_hdr, numbers = ui_env
     html_hdr = {"Accept": "text/html"}
+    doc_hdr = {"Sec-Fetch-Dest": "document"}
     json_hdr = {"Accept": "application/json"}
 
-    # Signed-in owner on private personal KB gets workspace HTML for /read and /graph; the item paths are retired.
-    for retired in ("/@alice/read/doc_1", "/@alice/graph/ent_1"):
+    # Signed-in owner on private personal KB gets workspace HTML for /documents and /entities; /read and item paths return 404.
+    for retired in ("/@alice/read", "/@alice/read/doc_1", "/@alice/graph/ent_1"):
         assert client.get(retired, headers={**alice_hdr, **html_hdr}).status_code == 404, retired
-    for path in ("/@alice/read", "/@alice/graph"):
+    for path in ("/@alice/documents", "/@alice/entities"):
         resp = client.get(path, headers={**alice_hdr, **html_hdr})
         assert resp.status_code == 200, path
         assert resp.headers["content-type"].startswith("text/html"), path
         assert 'id="homewrap"' in resp.text, path
         assert "console_admin.js" not in resp.text, path
 
-    # /@alice/graph with HTML Accept sets Vary header; with JSON Accept returns graph JSON.
-    graph_html = client.get("/@alice/graph", headers={**alice_hdr, **html_hdr})
-    assert graph_html.status_code == 200 and "Accept" in graph_html.headers["vary"]
-    graph_json = client.get("/@alice/graph", headers={**alice_hdr, **json_hdr})
-    assert graph_json.status_code == 200 and graph_json.headers["content-type"].startswith("application/json")
-    g_data = graph_json.json()
-    assert "nodes" in g_data and "edges" in g_data
+    # /@alice/documents negotiates HTML (Accept: text/html or Sec-Fetch-Dest: document) vs JSON list with exact Vary header.
+    for browser_hdr in (html_hdr, doc_hdr):
+        docs_html = client.get("/@alice/documents", headers={**alice_hdr, **browser_hdr})
+        assert docs_html.status_code == 200
+        assert docs_html.headers["content-type"].startswith("text/html")
+        assert "Cookie, Authorization, Sec-Fetch-Dest, Accept" in docs_html.headers["vary"]
+    docs_json = client.get("/@alice/documents", headers={**alice_hdr, **json_hdr})
+    assert docs_json.status_code == 200
+    assert docs_json.headers["content-type"].startswith("application/json")
+    assert "Cookie, Authorization, Sec-Fetch-Dest, Accept" in docs_json.headers["vary"]
+    assert isinstance(docs_json.json()["documents"], list)
 
-    # Anonymous visitor on private personal KB gets the private profile page (no workspace #homewrap) and 404 on JSON /graph.
-    for path in ("/@alice/read",):
-        anon = client.get(path, headers=html_hdr)
-        assert anon.status_code == 200 and 'id="homewrap"' not in anon.text, path
+    # /@alice/graph always returns JSON graph data, even for browser Accept/Sec-Fetch-Dest headers.
+    for req_hdr in (html_hdr, doc_hdr, json_hdr):
+        graph_resp = client.get("/@alice/graph", headers={**alice_hdr, **req_hdr})
+        assert graph_resp.status_code == 200
+        assert graph_resp.headers["content-type"].startswith("application/json")
+        g_data = graph_resp.json()
+        assert "nodes" in g_data and "edges" in g_data
+
+    # Anonymous visitor on private personal KB gets the private profile page (no workspace #homewrap) on /entities and 404 on JSON /graph and /documents.
+    anon_ent = client.get("/@alice/entities", headers=html_hdr)
+    assert anon_ent.status_code == 200 and 'id="homewrap"' not in anon_ent.text
     assert client.get("/@alice/graph", headers=json_hdr).status_code == 404
+    assert client.get("/@alice/documents", headers=json_hdr).status_code == 404
 
     # Network mode without namespace prefix returns 404 on /read, /read/{doc_id}, /graph/{entity_id}.
     for root_path in ("/read", "/read/doc_1", "/graph/ent_1"):
         assert client.get(root_path, headers={**alice_hdr, **html_hdr}).status_code == 404, root_path
         assert client.get(root_path, headers={**admin_hdr, **html_hdr}).status_code == 404, root_path
 
-    # Shared KB fixed paths work for HTML and /kb/{number}/graph returns JSON for API clients.
-    for path in (f"/kb/{numbers.kb}/read", f"/kb/{numbers.kb}/graph"):
+    # Shared KB fixed paths work for HTML; /kb/{number}/graph always returns JSON; /kb/{number}/read is 404.
+    for path in (f"/kb/{numbers.kb}/documents", f"/kb/{numbers.kb}/entities"):
         resp = client.get(path, headers={**alice_hdr, **html_hdr})
         assert resp.status_code == 200, path
         assert 'id="homewrap"' in resp.text, path
-    kb_graph_json = client.get(f"/kb/{numbers.kb}/graph", headers={**alice_hdr, **json_hdr})
-    assert kb_graph_json.status_code == 200 and "nodes" in kb_graph_json.json()
+    assert client.get(f"/kb/{numbers.kb}/read", headers={**alice_hdr, **html_hdr}).status_code == 404
+    kb_graph_html_req = client.get(f"/kb/{numbers.kb}/graph", headers={**alice_hdr, **html_hdr})
+    assert kb_graph_html_req.status_code == 200 and kb_graph_html_req.headers["content-type"].startswith("application/json")
+    assert "nodes" in kb_graph_html_req.json()
 
-    # Theme workspace fixed paths render theme workspace HTML with meta tag, return 404 on non-HTML, and bare /themes/{number}/ ignores ?view=.
+    # Theme workspace fixed paths (/documents, /entities) render theme workspace HTML with meta tag and return 404 on non-HTML; /read and /graph return 404; bare /themes/{number}/ ignores ?view=.
     for path in (
-        f"/themes/{numbers.theme}/read",
-        f"/themes/{numbers.theme}/graph",
+        f"/themes/{numbers.theme}/documents",
+        f"/themes/{numbers.theme}/entities",
     ):
         ws_resp = client.get(path, headers=html_hdr)
         assert ws_resp.status_code == 200, path
         assert ws_resp.headers["content-type"].startswith("text/html"), path
         assert 'name="claire-theme-workspace"' in ws_resp.text, path
         assert client.get(path, headers=json_hdr).status_code == 404, path
+    for retired_theme in (f"/themes/{numbers.theme}/read", f"/themes/{numbers.theme}/graph"):
+        assert client.get(retired_theme, headers=html_hdr).status_code == 404, retired_theme
+        assert client.get(retired_theme, headers=json_hdr).status_code == 404, retired_theme
     bare_view = client.get(f"/themes/{numbers.theme}/?view=reader", headers=html_hdr)
     assert bare_view.status_code == 200 and 'data-public-view="theme_detail"' in bare_view.text
     assert client.get(f"/themes/{numbers.theme}/?view=graph", headers=json_hdr).status_code == 200

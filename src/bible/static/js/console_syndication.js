@@ -45,7 +45,7 @@
     return fallback !== undefined ? fallback : key;
   }
 
-  /* ── Knowledge base selector (#console-theme-select) ────────────────────────────── */
+  /* ── Knowledge base selector (#console-kb-select) ────────────────────────────── */
 
   function withTheme(href, ref) {
     var url = new URL(href, window.location.origin);
@@ -66,7 +66,7 @@
 
   updateThemeLinks(THEME_REF);
 
-  var themeSelect = byId("console-theme-select");
+  var themeSelect = byId("console-kb-select");
   if (themeSelect) {
     themeSelect.addEventListener("change", function () {
       var ref = String(themeSelect.value);

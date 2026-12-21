@@ -434,7 +434,7 @@ test('ingest queue panel supports Option A ledger, Option C compact persistence,
   await expect(pop.locator('.qa-row.st-queued .qa-order-pill').nth(2)).toHaveText('#3');
 
   // Check zero overflow in Light theme Option A before switching to Option C.
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  await expect(page.locator('html')).toHaveAttribute('data-color-scheme', 'light');
   await expectZeroOverflow(page, pop, 'desktop light ledger');
 
   // Switch to Option C (compact) and verify identical width, unified slot meter, dense rows, inline expand, and persistence across reload.
@@ -474,9 +474,9 @@ test('ingest queue panel supports Option A ledger, Option C compact persistence,
   await page.keyboard.press('Escape');
   await expect.poll(() => pop.evaluate((el) => el.matches(':popover-open'))).toBe(false);
   await page.locator('#hamburger-btn').click();
-  await expect(page.locator('#pop-hamburger-menu #themebtn')).toBeVisible();
-  await page.locator('#pop-hamburger-menu #themebtn').click();
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await expect(page.locator('#pop-hamburger-menu #color-scheme-btn')).toBeVisible();
+  await page.locator('#pop-hamburger-menu #color-scheme-btn').click();
+  await expect(page.locator('html')).toHaveAttribute('data-color-scheme', 'dark');
 
   await queueBtn.click();
   await expect(pop).toBeVisible();
@@ -506,9 +506,9 @@ test('ingest queue panel supports Option A ledger, Option C compact persistence,
   await page.keyboard.press('Escape');
   await expect.poll(() => pop.evaluate((el) => el.matches(':popover-open'))).toBe(false);
   await page.locator('#hamburger-btn').click();
-  await expect(page.locator('#pop-hamburger-menu #themebtn')).toBeVisible();
-  await page.locator('#pop-hamburger-menu #themebtn').click();
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  await expect(page.locator('#pop-hamburger-menu #color-scheme-btn')).toBeVisible();
+  await page.locator('#pop-hamburger-menu #color-scheme-btn').click();
+  await expect(page.locator('html')).toHaveAttribute('data-color-scheme', 'light');
 
   await queueBtn.click();
   await expect(pop).toBeVisible();
@@ -906,9 +906,9 @@ test('ingest queue panel renders rendition jobs, masked private items, rendition
   await expect(pop).toHaveAttribute('data-queue-view', 'compact');
   await expect(pop.locator('.qc-row.is-other').first()).toContainText('@bob');
   await expectZeroOverflow(page, pop, 'compact other/mine light');
-  await page.evaluate(() => window.ClaireAppBar?.applyTheme?.('dark'));
+  await page.evaluate(() => window.ClaireAppBar?.applyColorScheme?.('dark'));
   await expectZeroOverflow(page, pop, 'compact other/mine dark');
-  await page.evaluate(() => window.ClaireAppBar?.applyTheme?.('light'));
+  await page.evaluate(() => window.ClaireAppBar?.applyColorScheme?.('light'));
   await page.locator('#queue-view-toggle').click();
   await expect(pop).toHaveAttribute('data-queue-view', 'ledger');
 

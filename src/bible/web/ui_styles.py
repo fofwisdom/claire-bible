@@ -1,4 +1,4 @@
-"""Discovery, validation, contrast checking, and composition for built-in UI themes."""
+"""Discovery, validation, contrast checking, and composition for built-in UI styles."""
 
 from __future__ import annotations
 
@@ -9,30 +9,30 @@ from pathlib import Path
 import re
 from typing import Literal
 
-DEFAULT_UI_THEME = "default"
+DEFAULT_UI_STYLE = "default"
 _PACKAGE_DIR = Path(__file__).resolve().parent.parent
 _BASE_THEME_CSS = _PACKAGE_DIR / "static" / "css" / "theme.css"
-_DEFAULT_THEMES_DIR = _PACKAGE_DIR / "static" / "css" / "themes"
+_DEFAULT_STYLES_DIR = _PACKAGE_DIR / "static" / "css" / "styles"
 
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
 _CSS_COMMENT_RE = re.compile(r"/\*[\s\S]*?\*/")
-_HEADER_TAG_RE = re.compile(r"@theme-(name|description|author|version)\b\s*:?\s*(.+)", re.IGNORECASE)
+_HEADER_TAG_RE = re.compile(r"@style-(name|description|author|version)\b\s*:?\s*(.+)", re.IGNORECASE)
 _CUSTOM_PROP_RE = re.compile(r"(--[a-zA-Z0-9_-]+)\s*:\s*([^;{}]+)")
 _HEX_SHORT_RE = re.compile(r"^#([0-9a-fA-F]{3})$")
 _HEX_LONG_RE = re.compile(r"^#([0-9a-fA-F]{6})$")
 _VAR_RE = re.compile(r"^var\(\s*(--[a-zA-Z0-9_-]+)(?:\s*,\s*(.+))?\)$", re.IGNORECASE)
 
 _FORBIDDEN_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"</style", re.IGNORECASE), "Theme CSS must not contain '</style'."),
-    (re.compile(r"<script", re.IGNORECASE), "Theme CSS must not contain '<script'."),
-    (re.compile(r"@import\b", re.IGNORECASE), "Theme CSS must not contain '@import'."),
-    (re.compile(r"javascript\s*:", re.IGNORECASE), "Theme CSS must not contain 'javascript:'."),
-    (re.compile(r"expression\s*\(", re.IGNORECASE), "Theme CSS must not contain 'expression('."),
-    (re.compile(r"var\s*\(\s*--error\b", re.IGNORECASE), "Theme CSS must not use 'var(--error)'."),
-    (re.compile(r"color-mix\s*\(\s*in\s+oklch\b", re.IGNORECASE), "Theme CSS must not use 'color-mix(in oklch'."),
+    (re.compile(r"</style", re.IGNORECASE), "Style CSS must not contain '</style'."),
+    (re.compile(r"<script", re.IGNORECASE), "Style CSS must not contain '<script'."),
+    (re.compile(r"@import\b", re.IGNORECASE), "Style CSS must not contain '@import'."),
+    (re.compile(r"javascript\s*:", re.IGNORECASE), "Style CSS must not contain 'javascript:'."),
+    (re.compile(r"expression\s*\(", re.IGNORECASE), "Style CSS must not contain 'expression('."),
+    (re.compile(r"var\s*\(\s*--error\b", re.IGNORECASE), "Style CSS must not use 'var(--error)'."),
+    (re.compile(r"color-mix\s*\(\s*in\s+oklch\b", re.IGNORECASE), "Style CSS must not use 'color-mix(in oklch'."),
 )
 
-_DARK_SELECTOR_RE = re.compile(r"""\[data-theme\s*=\s*["']?dark["']?\]""", re.IGNORECASE)
+_DARK_SELECTOR_RE = re.compile(r"""\[data-color-scheme\s*=\s*["']?dark["']?\]""", re.IGNORECASE)
 _CONTRAST_PAIRS: tuple[tuple[str, str], ...] = (
     ("--fg", "--bg"),
     ("--fg", "--card-bg"),
@@ -41,29 +41,30 @@ _CONTRAST_PAIRS: tuple[tuple[str, str], ...] = (
 )
 _MIN_WCAG_AA_RATIO = 4.5
 
-ThemeSource = Literal["builtin"]
+StyleSource = Literal["builtin"]
 # Cache override CSS ETags by resolved path -> (mtime_ns, size, etag_hex).
 _OVERRIDE_ETAG_CACHE: dict[Path, tuple[int, int, str]] = {}
 
 __all__ = [
-    "DEFAULT_UI_THEME",
-    "ThemeMetadata",
-    "active_theme_etag",
-    "check_theme_contrast",
-    "compose_theme_css",
-    "get_ui_theme",
-    "is_valid_ui_theme_id",
-    "list_ui_themes",
-    "parse_theme_metadata",
-    "read_theme_override_css",
-    "theme_override_etag",
-    "validate_theme_css",
+    "DEFAULT_UI_STYLE",
+    "StyleMetadata",
+    "StyleSource",
+    "active_style_etag",
+    "check_style_contrast",
+    "compose_style_css",
+    "get_ui_style",
+    "is_valid_ui_style_id",
+    "list_ui_styles",
+    "parse_style_metadata",
+    "read_style_override_css",
+    "style_override_etag",
+    "validate_style_css",
 ]
 
 
 @dataclass(frozen=True)
-class ThemeMetadata:
-    """Metadata for one built-in UI theme CSS file."""
+class StyleMetadata:
+    """Metadata for one built-in UI style CSS file."""
 
     id: str
     name: str
@@ -71,14 +72,14 @@ class ThemeMetadata:
     author: str
     version: str
     path: Path
-    source: ThemeSource
+    source: StyleSource
 
 
-def _default_theme_metadata(base_theme_path: Path | None = None) -> ThemeMetadata:
-    return ThemeMetadata(
-        id=DEFAULT_UI_THEME,
+def _default_style_metadata(base_theme_path: Path | None = None) -> StyleMetadata:
+    return StyleMetadata(
+        id=DEFAULT_UI_STYLE,
         name="Default",
-        description="Built-in Claire Bible theme.",
+        description="Built-in Claire Bible style.",
         author="Claire Bible",
         version="1",
         path=(base_theme_path or _BASE_THEME_CSS).resolve(),
@@ -86,8 +87,8 @@ def _default_theme_metadata(base_theme_path: Path | None = None) -> ThemeMetadat
     )
 
 
-def parse_theme_metadata(css_text: str, *, theme_id: str, path: Path, source: ThemeSource) -> ThemeMetadata:
-    """Parse ``@theme-*`` header metadata from CSS comments."""
+def parse_style_metadata(css_text: str, *, style_id: str, path: Path, source: StyleSource) -> StyleMetadata:
+    """Parse ``@style-*`` header metadata from CSS comments."""
     fields: dict[str, str] = {}
     for match in _CSS_COMMENT_RE.finditer(css_text):
         block = match.group(0)[2:-2]
@@ -100,9 +101,9 @@ def parse_theme_metadata(css_text: str, *, theme_id: str, path: Path, source: Th
             value = tag_match.group(2).strip()
             if value and key not in fields:
                 fields[key] = value
-    return ThemeMetadata(
-        id=theme_id,
-        name=fields.get("name", theme_id),
+    return StyleMetadata(
+        id=style_id,
+        name=fields.get("name", style_id),
         description=fields.get("description", ""),
         author=fields.get("author", ""),
         version=fields.get("version", ""),
@@ -111,11 +112,11 @@ def parse_theme_metadata(css_text: str, *, theme_id: str, path: Path, source: Th
     )
 
 
-def validate_theme_css(css_text: str, *, slug: str | None = None) -> list[str]:
-    """Validate theme slug format and reject forbidden CSS or HTML constructs."""
+def validate_style_css(css_text: str, *, slug: str | None = None) -> list[str]:
+    """Validate style slug format and reject forbidden CSS or HTML constructs."""
     errors: list[str] = []
     if slug is not None and _SLUG_RE.match(slug) is None:
-        errors.append(f"Invalid theme slug {slug!r}. Use 1 to 48 lowercase letters, digits, hyphens, or underscores, starting with a letter or digit.")
+        errors.append(f"Invalid style slug {slug!r}. Use 1 to 48 lowercase letters, digits, hyphens, or underscores, starting with a letter or digit.")
     for pattern, message in _FORBIDDEN_PATTERNS:
         if pattern.search(css_text):
             errors.append(message)
@@ -150,7 +151,7 @@ def _iter_top_level_rules(css_text: str) -> list[tuple[str, str]]:
 
 
 def _extract_mode_tokens(css_text: str) -> tuple[dict[str, str], dict[str, str]]:
-    """Extract custom property maps for top-level ``:root`` and ``[data-theme="dark"]`` blocks."""
+    """Extract custom property maps for top-level ``:root`` and ``[data-color-scheme="dark"]`` blocks."""
     light_tokens: dict[str, str] = {}
     dark_tokens: dict[str, str] = {}
     for selector_group, body in _iter_top_level_rules(css_text):
@@ -231,16 +232,16 @@ def _contrast_ratio(fg: tuple[int, int, int], bg: tuple[int, int, int]) -> float
     return (lighter + 0.05) / (darker + 0.05)
 
 
-def check_theme_contrast(css_text: str, *, base_css_text: str | None = None) -> list[str]:
+def check_style_contrast(css_text: str, *, base_css_text: str | None = None) -> list[str]:
     """Check WCAG 2.1 AA contrast for core foreground/background token pairs in light and dark modes."""
     base_css = _BASE_THEME_CSS.read_text(encoding="utf-8") if base_css_text is None else base_css_text
     base_light, base_dark = _extract_mode_tokens(base_css)
-    theme_light, theme_dark = _extract_mode_tokens(css_text)
+    style_light, style_dark = _extract_mode_tokens(css_text)
 
     mode_tokens: dict[Literal["light", "dark"], dict[str, str]] = {
-        "light": {**base_light, **theme_light},
-        # Match actual CSS cascade when theme overrides load after theme.css.
-        "dark": {**base_light, **base_dark, **theme_light, **theme_dark},
+        "light": {**base_light, **style_light},
+        # Match actual CSS cascade when style overrides load after theme.css.
+        "dark": {**base_light, **base_dark, **style_light, **style_dark},
     }
 
     violations: list[str] = []
@@ -265,112 +266,112 @@ def check_theme_contrast(css_text: str, *, base_css_text: str | None = None) -> 
     return violations
 
 
-def _scan_themes_dir(directory: Path) -> list[ThemeMetadata]:
+def _scan_styles_dir(directory: Path) -> list[StyleMetadata]:
     if not directory.is_dir():
         return []
     root_resolved = directory.resolve()
-    discovered: list[ThemeMetadata] = []
+    discovered: list[StyleMetadata] = []
     for entry in sorted(directory.iterdir(), key=lambda p: p.name):
         if entry.suffix.lower() != ".css" or entry.name.startswith("_"):
             continue
         slug = entry.stem
-        if slug == DEFAULT_UI_THEME or _SLUG_RE.match(slug) is None:
+        if slug == DEFAULT_UI_STYLE or _SLUG_RE.match(slug) is None:
             continue
         resolved = entry.resolve()
         if not resolved.is_relative_to(root_resolved) or not resolved.is_file():
             continue
         css_text = resolved.read_text(encoding="utf-8")
-        discovered.append(parse_theme_metadata(css_text, theme_id=slug, path=resolved, source="builtin"))
+        discovered.append(parse_style_metadata(css_text, style_id=slug, path=resolved, source="builtin"))
     return discovered
 
 
-def list_ui_themes(themes_dir: Path | None = None) -> list[ThemeMetadata]:
-    """List the built-in default theme and valid theme CSS files from the built-in themes directory."""
-    builtin_dir = _DEFAULT_THEMES_DIR if themes_dir is None else themes_dir
-    by_id: dict[str, ThemeMetadata] = {DEFAULT_UI_THEME: _default_theme_metadata()}
-    for meta in _scan_themes_dir(builtin_dir):
+def list_ui_styles(styles_dir: Path | None = None) -> list[StyleMetadata]:
+    """List the built-in default style and valid style CSS files from the built-in styles directory."""
+    builtin_dir = _DEFAULT_STYLES_DIR if styles_dir is None else styles_dir
+    by_id: dict[str, StyleMetadata] = {DEFAULT_UI_STYLE: _default_style_metadata()}
+    for meta in _scan_styles_dir(builtin_dir):
         by_id[meta.id] = meta
     return list(by_id.values())
 
 
-def get_ui_theme(theme_id: str, *, themes_dir: Path | None = None) -> ThemeMetadata | None:
-    """Return metadata for a built-in UI theme ID, or None if invalid or not found."""
-    if not isinstance(theme_id, str):
+def get_ui_style(style_id: str, *, styles_dir: Path | None = None) -> StyleMetadata | None:
+    """Return metadata for a built-in UI style ID, or None if invalid or not found."""
+    if not isinstance(style_id, str):
         return None
-    if theme_id == DEFAULT_UI_THEME:
-        return _default_theme_metadata()
-    if _SLUG_RE.match(theme_id) is None:
+    if style_id == DEFAULT_UI_STYLE:
+        return _default_style_metadata()
+    if _SLUG_RE.match(style_id) is None:
         return None
-    builtin_dir = _DEFAULT_THEMES_DIR if themes_dir is None else themes_dir
+    builtin_dir = _DEFAULT_STYLES_DIR if styles_dir is None else styles_dir
     if not builtin_dir.is_dir():
         return None
     root_resolved = builtin_dir.resolve()
-    candidate = builtin_dir / f"{theme_id}.css"
+    candidate = builtin_dir / f"{style_id}.css"
     resolved = candidate.resolve()
     if not resolved.is_relative_to(root_resolved) or not resolved.is_file():
         return None
     css_text = resolved.read_text(encoding="utf-8")
-    return parse_theme_metadata(css_text, theme_id=theme_id, path=resolved, source="builtin")
+    return parse_style_metadata(css_text, style_id=style_id, path=resolved, source="builtin")
 
 
-def is_valid_ui_theme_id(theme_id: str, *, themes_dir: Path | None = None) -> bool:
-    """Return True when ``theme_id`` is ``default`` or an installed built-in theme slug."""
-    return get_ui_theme(theme_id, themes_dir=themes_dir) is not None
+def is_valid_ui_style_id(style_id: str, *, styles_dir: Path | None = None) -> bool:
+    """Return True when ``style_id`` is ``default`` or an installed built-in style slug."""
+    return get_ui_style(style_id, styles_dir=styles_dir) is not None
 
 
-def read_theme_override_css(theme_id: str, *, themes_dir: Path | None = None) -> str:
-    """Return override CSS text for ``theme_id``, or ``""`` for ``default``. Raises ``ValueError`` for invalid or unknown theme IDs."""
-    if not isinstance(theme_id, str):
-        raise ValueError(f"Invalid UI theme slug: {theme_id!r}")
-    if theme_id == DEFAULT_UI_THEME:
+def read_style_override_css(style_id: str, *, styles_dir: Path | None = None) -> str:
+    """Return override CSS text for ``style_id``, or ``""`` for ``default``. Raises ``ValueError`` for invalid or unknown style IDs."""
+    if not isinstance(style_id, str):
+        raise ValueError(f"Invalid UI style slug: {style_id!r}")
+    if style_id == DEFAULT_UI_STYLE:
         return ""
-    if _SLUG_RE.match(theme_id) is None:
-        raise ValueError(f"Invalid UI theme slug: {theme_id!r}")
-    meta = get_ui_theme(theme_id, themes_dir=themes_dir)
+    if _SLUG_RE.match(style_id) is None:
+        raise ValueError(f"Invalid UI style slug: {style_id!r}")
+    meta = get_ui_style(style_id, styles_dir=styles_dir)
     if meta is None:
-        raise ValueError(f"Unknown UI theme: {theme_id!r}")
+        raise ValueError(f"Unknown UI style: {style_id!r}")
     css_text = meta.path.read_text(encoding="utf-8")
-    errors = validate_theme_css(css_text, slug=meta.id)
+    errors = validate_style_css(css_text, slug=meta.id)
     if errors:
-        raise ValueError(f"Invalid UI theme {meta.id!r}: {'; '.join(errors)}")
+        raise ValueError(f"Invalid UI style {meta.id!r}: {'; '.join(errors)}")
     return css_text
 
 
-def theme_override_etag(theme_id: str, *, themes_dir: Path | None = None) -> str:
+def style_override_etag(style_id: str, *, styles_dir: Path | None = None) -> str:
     """Return ``""`` for ``default``, or the 20-char SHA-256 hex prefix of the validated override CSS bytes."""
-    if not isinstance(theme_id, str):
-        raise ValueError(f"Invalid UI theme slug: {theme_id!r}")
-    if theme_id == DEFAULT_UI_THEME:
+    if not isinstance(style_id, str):
+        raise ValueError(f"Invalid UI style slug: {style_id!r}")
+    if style_id == DEFAULT_UI_STYLE:
         return ""
-    meta = get_ui_theme(theme_id, themes_dir=themes_dir)
+    meta = get_ui_style(style_id, styles_dir=styles_dir)
     if meta is None:
-        if _SLUG_RE.match(theme_id) is None:
-            raise ValueError(f"Invalid UI theme slug: {theme_id!r}")
-        raise ValueError(f"Unknown UI theme: {theme_id!r}")
+        if _SLUG_RE.match(style_id) is None:
+            raise ValueError(f"Invalid UI style slug: {style_id!r}")
+        raise ValueError(f"Unknown UI style: {style_id!r}")
     stat = meta.path.stat()
     cached = _OVERRIDE_ETAG_CACHE.get(meta.path)
     if cached is not None and cached[0] == stat.st_mtime_ns and cached[1] == stat.st_size:
         return cached[2]
     css_text = meta.path.read_text(encoding="utf-8")
-    errors = validate_theme_css(css_text, slug=meta.id)
+    errors = validate_style_css(css_text, slug=meta.id)
     if errors:
-        raise ValueError(f"Invalid UI theme {meta.id!r}: {'; '.join(errors)}")
+        raise ValueError(f"Invalid UI style {meta.id!r}: {'; '.join(errors)}")
     digest = hashlib.sha256(css_text.encode("utf-8")).hexdigest()[:20]
     _OVERRIDE_ETAG_CACHE[meta.path] = (stat.st_mtime_ns, stat.st_size, digest)
     return digest
 
 
-def compose_theme_css(theme_id: str = DEFAULT_UI_THEME, *, base_theme_path: Path | None = None, themes_dir: Path | None = None) -> str:
-    """Return base ``theme.css`` verbatim for ``default``, or with the specified theme overrides appended."""
+def compose_style_css(style_id: str = DEFAULT_UI_STYLE, *, base_theme_path: Path | None = None, styles_dir: Path | None = None) -> str:
+    """Return base ``theme.css`` verbatim for ``default``, or with the specified style overrides appended."""
     base_path = _BASE_THEME_CSS if base_theme_path is None else base_theme_path
     base_css = base_path.read_text(encoding="utf-8")
-    override_css = read_theme_override_css(theme_id, themes_dir=themes_dir)
-    if theme_id == DEFAULT_UI_THEME or not override_css:
+    override_css = read_style_override_css(style_id, styles_dir=styles_dir)
+    if style_id == DEFAULT_UI_STYLE or not override_css:
         return base_css
-    return f"{base_css}\n/* Active UI Theme: {theme_id} */\n{override_css}"
+    return f"{base_css}\n/* Active UI Style: {style_id} */\n{override_css}"
 
 
-def active_theme_etag(theme_id: str = DEFAULT_UI_THEME, *, base_theme_path: Path | None = None, themes_dir: Path | None = None) -> str:
-    """Return the quoted SHA-256 hex digest prefix ETag for the composed theme CSS."""
-    css_bytes = compose_theme_css(theme_id, base_theme_path=base_theme_path, themes_dir=themes_dir).encode("utf-8")
+def active_style_etag(style_id: str = DEFAULT_UI_STYLE, *, base_theme_path: Path | None = None, styles_dir: Path | None = None) -> str:
+    """Return the quoted SHA-256 hex digest prefix ETag for the composed style CSS."""
+    css_bytes = compose_style_css(style_id, base_theme_path=base_theme_path, styles_dir=styles_dir).encode("utf-8")
     return f'"{hashlib.sha256(css_bytes).hexdigest()[:20]}"'

@@ -203,13 +203,13 @@ def test_me_read_and_display_name_update(client, settings):
         "time_zone": None,
         "time_zone_seen": None,
         "time_zone_effective": None,
-        "ui_theme": None,
-        "server_ui_theme": "default",
-        "effective_ui_theme": "default",
-        "ui_themes": me["ui_themes"],
+        "ui_style": None,
+        "server_ui_style": "default",
+        "effective_ui_style": "default",
+        "ui_styles": me["ui_styles"],
         "summary": "",
     }
-    assert {"default", "warm-paper", "clean-slate"} <= {item["id"] for item in me["ui_themes"]}
+    assert {"default", "warm-paper", "clean-slate"} <= {item["id"] for item in me["ui_styles"]}
     assert isinstance(me["public_id"], str)
 
     updated = client.request("PATCH", "/api/me", session=token, json={"display_name": "<b>김</b>"})

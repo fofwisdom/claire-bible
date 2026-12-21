@@ -561,7 +561,7 @@ button.tt-link-dot.peer-dot:hover { background: rgba(26, 127, 55, 0.2); }
 
 /* --- Stage bar and federation client view (FEDERATION_REMOTE_READING_DESIGN.md Section 1.3, unit FP4-5) --- */
 body { --stage-collect: #8250df; --stage-ingest: #1a7f37; --stage-publish: #bc4c00; }
-[data-theme="dark"] body { --stage-collect: #d2a8ff; --stage-ingest: #7ee787; --stage-publish: #ffa657; }
+[data-color-scheme="dark"] body { --stage-collect: #d2a8ff; --stage-ingest: #7ee787; --stage-publish: #ffa657; }
 .synd-stagebar { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); flex-shrink: 0; border-bottom: 1px solid var(--border); background: var(--card-bg); }
 .synd-stagebar[hidden] { display: none; }
 .synd-stage { display: block; min-width: 0; padding: 6px 12px; border: 0; border-left: 3px solid var(--stage); border-right: 1px solid var(--border); background: transparent; color: var(--fg); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
@@ -639,7 +639,7 @@ body[data-stage="collect"] .kb-only, body[data-stage="mediate"] .kb-only, body:n
 .synd-pv-actions { display: inline-flex; gap: 8px; flex: none; }
 .synd-btn-danger { color: #cf222e; border-color: color-mix(in srgb, #cf222e 45%, var(--border)); }
 .synd-btn-danger:hover:not(:disabled) { background: color-mix(in srgb, #cf222e 10%, var(--bg)); }
-[data-theme="dark"] .synd-btn-danger { color: #f85149; border-color: color-mix(in srgb, #f85149 45%, var(--border)); }
+[data-color-scheme="dark"] .synd-btn-danger { color: #f85149; border-color: color-mix(in srgb, #f85149 45%, var(--border)); }
 .synd-pv-muted { color: var(--muted); font-size: 11.5px; }
 .synd-pv-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 12px; margin: 0; font-size: 12.5px; }
 .synd-pv-facts dt { color: var(--muted); }

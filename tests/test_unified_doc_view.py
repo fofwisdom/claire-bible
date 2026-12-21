@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from bible.web.pages import GRAPH_HTML, SYNDICATION_HTML, _SHARED_HTML
+from bible.web.pages import WORKSPACE_HTML, SYNDICATION_HTML, _SHARED_HTML
 from claire.store import db as dbm
 from tests.test_usercontent_security import _call_asgi, _create_settings, _init_db
 
@@ -39,13 +39,13 @@ def _run_node(script: str) -> dict:
 
 
 def test_doc_view_assets_are_embedded_in_all_three_bundles() -> None:
-    """Verify pages.py bundles doc_view.css and doc_view.js into GRAPH_HTML, _SHARED_HTML, and SYNDICATION_HTML."""
+    """Verify pages.py bundles doc_view.css and doc_view.js into WORKSPACE_HTML, _SHARED_HTML, and SYNDICATION_HTML."""
     css_marker = ".doc-abstract-card{"
     js_marker = "window.ClaireDocView = ClaireDocView;"
     assert css_marker in _DOC_VIEW_CSS.read_text(encoding="utf-8")
     assert js_marker in _DOC_VIEW_JS.read_text(encoding="utf-8")
 
-    for name, html in (("GRAPH_HTML", GRAPH_HTML), ("_SHARED_HTML", _SHARED_HTML), ("SYNDICATION_HTML", SYNDICATION_HTML)):
+    for name, html in (("WORKSPACE_HTML", WORKSPACE_HTML), ("_SHARED_HTML", _SHARED_HTML), ("SYNDICATION_HTML", SYNDICATION_HTML)):
         assert css_marker in html, f"{name} missing doc_view.css rules"
         assert js_marker in html, f"{name} missing doc_view.js"
         assert "ClaireDocContent" in html, f"{name} missing doc_content.js dependency"
@@ -198,6 +198,7 @@ const t = (k, p) => {
 const metaFull = DocView.renderDocMetaHtml({
   id: 'doc-1',
   url: 'https://example.com/a',
+  address: { raw_path: '/silvercord/testtok/raw' },
   has_raw_file: true,
   can_access_raw: true,
   raw_truncated: true,
@@ -209,9 +210,18 @@ const metaFull = DocView.renderDocMetaHtml({
 }, { t, showOrigin: true, canAccessRaw: true });
 assert.ok(metaFull.includes('원문 열기'));
 assert.ok(metaFull.includes('원본 파일'));
+assert.ok(metaFull.includes('href="/silvercord/testtok/raw"'));
 assert.ok(metaFull.includes('data-source-badge="partial"'));
 assert.ok(metaFull.includes('4,800 / 12,000'));
 assert.ok(metaFull.includes('gemini-test-1'));
+
+const metaNoAddress = DocView.renderDocMetaHtml({
+  id: 'doc-1b',
+  url: 'https://example.com/a',
+  has_raw_file: true,
+  can_access_raw: true,
+}, { t, showOrigin: true, canAccessRaw: true });
+assert.ok(!metaNoAddress.includes('원본 파일'));
 
 const metaAgentNoModel = DocView.renderDocMetaHtml({
   id: 'doc-2',

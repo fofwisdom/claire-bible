@@ -575,13 +575,13 @@ def test_presentation_hud_and_layout():
     # 3. Test the header tabs and the panes layout of the workspace page. The header tabs are in the application bar that bible/web/chrome.py builds, thus the test reads the markup of the built page, not the template file.
     import re
 
-    from claire_bible.web.pages import GRAPH_HTML
+    from claire_bible.web.pages import WORKSPACE_HTML
 
-    index_html = re.sub(r"<script\b.*?</script>", "", GRAPH_HTML, flags=re.S)
+    index_html = re.sub(r"<script\b.*?</script>", "", WORKSPACE_HTML, flags=re.S)
 
-    # Header tabs order: reader -> graph -> presentation, and retired stream tab is absent
-    idx_reader = index_html.index('id="centertab-reader"')
-    idx_graph = index_html.index('id="centertab-graph"')
+    # Header tabs order: documents -> entities -> presentation, and retired stream tab is absent
+    idx_reader = index_html.index('id="centertab-documents"')
+    idx_graph = index_html.index('id="centertab-entities"')
     idx_presentation = index_html.index('id="centertab-presentation"')
     assert idx_reader < idx_graph < idx_presentation
     assert 'id="centertab-stream"' not in index_html
@@ -619,7 +619,7 @@ def test_presentation_hud_and_layout():
     reveal_css = Path("src/bible/static/css/reveal-claire.css").read_text(encoding="utf-8")
     assert "BookStack" in reveal_css
     assert "--cb-slide-bg: #ffffff;" in reveal_css
-    assert '[data-theme="dark"]' in reveal_css
+    assert '[data-color-scheme="dark"]' in reveal_css
     assert "16:9 Widescreen" in reveal_css
     assert ".imageblock" in reveal_css
     assert "mark" in reveal_css

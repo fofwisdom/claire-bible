@@ -20,7 +20,7 @@
 | :--- | :--- |
 | 홈 화면 (개요) | `renderHome()`, `renderHomeMap()`, `drawHomeMiniMap()`, `renderHomeMaintenance()`, `loadHomeStats()`, `resolveHomeView()`, `enterHome()` (`src/bible/static/js/app.js`), `#homewrap` (`src/bible/templates/index.html`) |
 | 홈 단계 띠 (HW-8) | `renderHomeFlow()`, `paintHomeFlow()` (`src/bible/static/js/app.js`), `#home-flow` (`src/bible/templates/index.html`), `.home-flow` (`src/bible/static/css/workspace.css`). owner에게만 보이고 `GET /api/feeds`, `GET /api/federation/following?limit=1`, `GET /api/federation/status`, `GET /api/federation/timeline?limit=1`, `GET /stats`의 건수를 쓴다. 실패한 경로의 건수는 보이지 않는다 |
-| 목록 전환 및 접기/펼치기 | `listMode()`, `setListOverride()`, `syncListPane()`, `toggleListPane()`, 저장소 키 `claireListOpen` (`src/bible/static/js/app.js`), 호출: `setCenterView()` (`src/bible/static/js/reader.js`), `#listswitch` · `#listtoggle` |
+| 목록 전환 및 접기/펼치기 | `listMode()`, `syncListPane()`, `toggleListPane()`, 저장소 키 `claireListOpen` (`src/bible/static/js/app.js`), 호출: `setCenterView()` (`src/bible/static/js/reader.js`), 구 `#listswitch`·`setListOverride()`·`#listtoggle` 퇴역 |
 | 문맥 패널 (온디맨드) | `hasContext()`, `isContextOpen()`, `setContextUserOpen()`, `openContextPanel()`, `closeContextPanel()`, `contextOpenButton()`, `syncWorkspaceLayout()`, 저장소 키 `claireContextOpen` (`src/bible/static/js/app.js`), `#detailpane` · `#detailclose` (유일한 닫기) · 열기 단추 `#rctxbtn` · `#gctxbtn` · `#botnav-context` |
 | 좁은 화면 하단 바·시트 (≤720px) | `openDocDrawer()`, `closeDocDrawer()`, `openDrawer()`, `closeDrawer()`, `closeAllDrawers()` (`src/bible/static/js/app.js`), `#botnav` (`src/bible/templates/index.html`, `src/bible/static/css/workspace.css`) |
 | 31개 창 표시와 무한 스크롤 | `createWindowedList()`, 상수 `LIST_PAGE` |

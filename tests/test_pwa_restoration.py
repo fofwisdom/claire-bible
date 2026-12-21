@@ -18,7 +18,7 @@ from starlette.testclient import TestClient
 from claire.core import ids
 from claire.api.server import create_app
 from claire.core.config import Settings
-from claire_bible.web.pages import render_graph_html
+from claire_bible.web.pages import render_workspace_html
 from claire.ontology.base import Document
 from claire.store import accounts as accounts_store
 from claire.store import db as dbm
@@ -368,7 +368,7 @@ def test_m3_reader_js_reader_api_url_contract():
 
 
 def test_m3_render_graph_html_theme_isolation(tmp_path: Path):
-    """Verify render_graph_html filters themes so Alice's workspace contains only Alice's themes, zero Bob themes."""
+    """Verify render_workspace_html filters themes so Alice's workspace contains only Alice's themes, zero Bob themes."""
     s, ids_dict = _setup_pwa_network_env(tmp_path)
     app = create_app(s)
     client = TestClient(app, base_url=s.public_url)
@@ -408,12 +408,12 @@ def test_m3_cross_account_document_fallback_isolation(tmp_path: Path):
 # ==============================================================================
 
 def test_m4_app_js_mobile_reader_first_and_auto_select_contracts():
-    """Verify app.js provides genuine isPwaOrMobileLaunch, shouldDefaultToReader, and auto-select logic."""
+    """Verify app.js provides genuine isPwaOrMobileLaunch, shouldDefaultToDocuments, and auto-select logic."""
     content = APP_JS_PATH.read_text(encoding="utf-8")
     assert "function isPwaOrMobileLaunch()" in content
-    assert "function shouldDefaultToReader(stats)" in content
-    assert "initialDefaultToReader" in content
-    assert "setCenterView('reader')" in content
+    assert "function shouldDefaultToDocuments(stats)" in content
+    assert "initialDefaultToDocuments" in content
+    assert "setCenterView('documents')" in content
     assert "allDocs[0].id" in content
 
 
@@ -446,9 +446,9 @@ def test_m4_syndication_strictly_excluded_from_pwa_and_mobile():
             assert "syndication" not in sc.get("url", "").lower()
 
     # The application bar is a shared partial (ui_chrome.py), thus the rule applies to the markup of the workspace page that the server builds, not to the template file.
-    from claire_bible.web.pages import GRAPH_HTML
+    from claire_bible.web.pages import WORKSPACE_HTML
 
-    _assert_workspace_syndication_rule(re.sub(r"<script\b.*?</script>", "", GRAPH_HTML, flags=re.S))
+    _assert_workspace_syndication_rule(re.sub(r"<script\b.*?</script>", "", WORKSPACE_HTML, flags=re.S))
 
     # app.js
     app_js = APP_JS_PATH.read_text(encoding="utf-8")

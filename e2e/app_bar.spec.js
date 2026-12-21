@@ -28,9 +28,9 @@ async function barFacts(page) {
     const paletteEl = bar.querySelector('.appbar-center #palettetrigger');
     const centerTabGroupEl = bar.querySelector('.appbar-center #centertab-group');
     const centerTabsEl = bar.querySelector('.appbar-center #centertabs');
-    const pickerEl = bar.querySelector('.appbar-center .theme-picker-wrap');
-    const pickerCtrl = pickerEl ? pickerEl.querySelector('.theme-select-control') : null;
-    const pickerSelect = pickerEl ? pickerEl.querySelector('select.theme-select') : null;
+    const pickerEl = bar.querySelector('.appbar-center .kb-picker-wrap');
+    const pickerCtrl = pickerEl ? pickerEl.querySelector('.kb-select-control') : null;
+    const pickerSelect = pickerEl ? pickerEl.querySelector('select.kb-select') : null;
     const paletteStyle = paletteEl ? getComputedStyle(paletteEl) : null;
     const pickerCtrlStyle = pickerCtrl ? getComputedStyle(pickerCtrl) : null;
     const centerTabsStyle = centerTabsEl ? getComputedStyle(centerTabsEl) : null;
@@ -88,8 +88,8 @@ async function barFacts(page) {
       homeLinks: bar.querySelectorAll('#homelinkbtn').length,
       hamburgerConsoleLinks: bar.querySelectorAll('#pop-hamburger-menu a#consolelinkbtn').length,
       hamburgerLogoutForms: bar.querySelectorAll('#pop-hamburger-menu form[action="/logout"]').length,
-      topThemeSwitchCount: bar.querySelectorAll('.appbar-end > #themebtn').length,
-      menuThemeSwitch: !!bar.querySelector('#pop-hamburger-menu #themebtn'),
+      topThemeSwitchCount: bar.querySelectorAll('.appbar-end > #color-scheme-btn').length,
+      menuThemeSwitch: !!bar.querySelector('#pop-hamburger-menu #color-scheme-btn'),
       currentPath: current ? new URL(current.href).pathname : null,
       inputs: bar.querySelectorAll('input').length,
     };
@@ -132,7 +132,7 @@ test('all pages share one unified app bar, center tabs, right-to-left icons, ham
     }
     expect(fact.paletteVisible, target.name).toBe(true);
     const baseCenterTabs = fact.centerTabs.filter((t) => t.id !== 'centertab-presentation');
-    expect(baseCenterTabs.map((t) => t.id), target.name).toEqual(['centertab-home', 'centertab-reader', 'centertab-graph', 'centertab-syndication']);
+    expect(baseCenterTabs.map((t) => t.id), target.name).toEqual(['centertab-home', 'centertab-documents', 'centertab-entities', 'centertab-syndication']);
     expect(baseCenterTabs.every((t) => t.visible), target.name).toBe(true);
     expect(fact.centerSyndIcon, target.name).toBe(true);
     if (target.expectCenterActive) {
@@ -173,7 +173,7 @@ test('all pages share one unified app bar, center tabs, right-to-left icons, ham
     // Hamburger menu exposes the theme toggle and the common bottom section from top to bottom: syndication -> console -> sign-out.
     await page.locator('#hamburger-btn').click();
     await expect(page.locator('#pop-hamburger-menu')).toBeVisible();
-    await expect(page.locator('#pop-hamburger-menu #themebtn')).toBeVisible();
+    await expect(page.locator('#pop-hamburger-menu #color-scheme-btn')).toBeVisible();
     await expect(page.locator('#menusyndlink')).toBeVisible();
     await expect(page.locator('#consolelinkbtn')).toBeVisible();
     await expect(page.locator('#menu-logout-form')).toBeVisible();
@@ -222,15 +222,15 @@ test('the light and dark switch of one page applies to the other pages', async (
   await login(page, 2);
   await expect.poll(() => page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
   await page.goto('/settings/reader', { waitUntil: 'domcontentloaded' });
-  const before = await page.evaluate(() => document.documentElement.getAttribute('data-theme'));
+  const before = await page.evaluate(() => document.documentElement.getAttribute('data-color-scheme'));
   await page.locator('#hamburger-btn').click();
-  await expect(page.locator('#pop-hamburger-menu #themebtn')).toBeVisible();
-  await page.locator('#pop-hamburger-menu #themebtn').click();
-  const after = await page.evaluate(() => document.documentElement.getAttribute('data-theme'));
+  await expect(page.locator('#pop-hamburger-menu #color-scheme-btn')).toBeVisible();
+  await page.locator('#pop-hamburger-menu #color-scheme-btn').click();
+  const after = await page.evaluate(() => document.documentElement.getAttribute('data-color-scheme'));
   expect(after).not.toBe(before);
   for (const path of ['/syndication', '/']) {
     await page.goto(path, { waitUntil: 'domcontentloaded' });
-    expect(await page.evaluate(() => document.documentElement.getAttribute('data-theme'))).toBe(after);
+    expect(await page.evaluate(() => document.documentElement.getAttribute('data-color-scheme'))).toBe(after);
   }
 });
 

@@ -118,10 +118,10 @@ test.describe.serial('Worldview integrity & curation UX', () => {
     const tr = await textOf(page);
 
     // Workspace graph and document views must NOT render worldview badges, toggles, or statement counts.
-    await page.locator('#centertab-graph').click();
+    await page.locator('#centertab-entities').click();
     await expect(page.locator(`#entlist .entitem[data-ent-id="${state.parisId}"]`)).toBeVisible();
     await page.evaluate((id) => window.showNodeInList(id), state.parisId);
-    await expect(page.locator('#panel h2')).toContainText('Paris');
+    await expect(page.locator('#entws-body h1.entws-hero-title')).toContainText('Paris');
     await expect(page.locator('[data-worldview]')).toHaveCount(0);
     await expect(page.locator('[data-worldview-mark]')).toHaveCount(0);
     await expect(page.locator('[data-wv-curate-id]')).toHaveCount(0);
@@ -235,6 +235,7 @@ test.describe.serial('Worldview integrity & curation UX', () => {
     await page.setViewportSize({ width: 1360, height: 860 });
     await openWorkspace(page, state.realKb, owner);
     const tr = await textOf(page);
+    await page.locator('#centertab-documents').click();
     await page.locator('#shared-kb-bar [data-kb-act="direct"]').click();
     const dlg = page.locator('dialog.claire-dlg[open]');
     const rowMix = dlg.locator(`label.claire-srow[data-doc-row="${state.adminMix}"]`);
@@ -242,7 +243,7 @@ test.describe.serial('Worldview integrity & curation UX', () => {
     await expect(rowMix.locator(`[data-contrib-preview="${state.adminMix}"]`)).toHaveText(tr('kb.dlg.preview_real', { kept: 1, dropped: 1 }));
     const projNotice = rowMix.locator(`[data-projection-notice="${state.adminMix}"]`);
     await expect(projNotice).toContainText(tr('kb.dlg.preview_projection_notice', { dropped: 1 }));
-    await expect(projNotice.locator('a[href*="/read/"]')).toHaveText(tr('kb.dlg.preview_open_doc'));
+    await expect(projNotice.locator('a[href*="/documents"]')).toHaveText(tr('kb.dlg.preview_open_doc'));
     await expectNoRawKeys(page);
     await dlg.locator('button[data-dlg-cancel], .claire-dlg-foot button:not([type="submit"])').first().click();
 

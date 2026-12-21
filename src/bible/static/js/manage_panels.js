@@ -68,7 +68,7 @@
   const _themeState = { container: null, opts: {}, themes: [] };
 
   function findTheme(themeRef) {
-    const themes = _themeState.themes || (window.__CLAIRE_CONFIG && window.__CLAIRE_CONFIG.themes) || [];
+    const themes = _themeState.themes || (window.__CLAIRE_CONFIG && window.__CLAIRE_CONFIG.kbs) || [];
     const ref = String(themeRef ?? '').trim();
     if (!ref || ref === '0') {
       return themes.find(t => t.is_personal || String(t.id) === '0' || t.number === '0') || themes[0] || null;

@@ -105,11 +105,21 @@ def test_e2e_mcp_oauth_client_extraction_full_lifecycle_and_guards(claire_factor
 
     alice_sess = issue_session_cookie(env, env.alice.account_id, scope="owner", set_on_client=False)
     alice_headers = {**same_origin_headers(env.public_url), "Cookie": f"{env.session_cookie_name}={alice_sess}"}
+    from claire.store import permalinks
+
+    pconn = sqlite3.connect(env.db_path)
+    pconn.row_factory = sqlite3.Row
+    try:
+        assert env.alice.personal_kb_id is not None
+        doc_token = permalinks.ensure_document(pconn, doc_id, env.alice.personal_kb_id)
+        pconn.commit()
+    finally:
+        pconn.close()
     env.client.cookies.clear()
-    assert env.client.get(f"/@{env.alice.username}/document/raw?id={doc_id}", headers=alice_headers).status_code == 409
+    assert env.client.get(f"/silvercord/{doc_token}/raw", headers=alice_headers).status_code == 409
     assert env.client.post(f"/@{env.alice.username}/share", json={"doc_id": doc_id}, headers=alice_headers).status_code == 409
     env.client.cookies.clear()
-    assert env.client.get(f"/@{env.alice.username}/document/raw?id={doc_id}").status_code == 404
+    assert env.client.get(f"/silvercord/{doc_token}/raw").status_code == 404
 
     # 5. List, claim (auto-inferring OAuth client_id), verify conflict, and renew lease via extract_claim.
     _, list_res = mcp_call(env.client, write_tok, "extract_queue", {"status": "pending"})

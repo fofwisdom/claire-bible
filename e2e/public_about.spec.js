@@ -32,7 +32,7 @@ test('public /about works anonymously across desktop/mobile and light/dark theme
   await expect(page).toHaveURL(/\/about$/);
 
   // Light theme on desktop 1360x900
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  await expect(page.locator('html')).toHaveAttribute('data-color-scheme', 'light');
   await expect(page.locator('#about-top')).toBeVisible();
   await expect(page.locator('#about-top .about-meta-strip')).toContainText('지식 관리자');
   await expect(page.locator('#pipeline-graph .p4-theatre')).toBeVisible();
@@ -79,18 +79,18 @@ test('public /about works anonymously across desktop/mobile and light/dark theme
 
   // Dark theme on desktop 1360x900
   await page.locator('#hamburger-btn').click();
-  await expect(page.locator('#pop-hamburger-menu #themebtn')).toBeVisible();
-  await page.locator('#pop-hamburger-menu #themebtn').click();
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await expect(page.locator('#pop-hamburger-menu #color-scheme-btn')).toBeVisible();
+  await page.locator('#pop-hamburger-menu #color-scheme-btn').click();
+  await expect(page.locator('html')).toHaveAttribute('data-color-scheme', 'dark');
   await expectZeroOverflow(page, 'desktop dark');
 
   // Mobile 390x844 in dark and light themes
   await page.setViewportSize({ width: 390, height: 844 });
   await expectZeroOverflow(page, 'mobile dark');
   await page.locator('#hamburger-btn').click();
-  await expect(page.locator('#pop-hamburger-menu #themebtn')).toBeVisible();
-  await page.locator('#pop-hamburger-menu #themebtn').click();
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  await expect(page.locator('#pop-hamburger-menu #color-scheme-btn')).toBeVisible();
+  await page.locator('#pop-hamburger-menu #color-scheme-btn').click();
+  await expect(page.locator('html')).toHaveAttribute('data-color-scheme', 'light');
   await expectZeroOverflow(page, 'mobile light');
 
   expect(errors).toEqual([]);

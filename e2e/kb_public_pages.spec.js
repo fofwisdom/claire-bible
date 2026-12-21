@@ -177,7 +177,7 @@ test('/kb/101/ Common Workspace Home and the themes as the admin: the actions, t
   await expect(home).toBeVisible();
   await expect(page.locator('#public-kb-root')).toHaveCount(0);
   await expect(page.locator('#home-flow')).toBeHidden();
-  await expect(page.locator('#home-theme-label')).toHaveText('Modern History');
+  await expect(page.locator('#home-kb-label')).toHaveText('Modern History');
   await expect(page.locator('#home-kb-tags .claire-tag.ok')).toHaveText('중재자');
   await expect(page.locator('#home-kb-desc')).toHaveText('History of the 19th century');
   await expect(page.locator('#home-recent-title')).toHaveText('최근 기여');
@@ -223,16 +223,16 @@ test('/kb/101/ Common Workspace Home and the themes as the admin: the actions, t
   await expect(cards.nth(1).locator('.claire-tags .claire-tag')).toHaveCount(1);
   await expectZeroOverflow(page, '/themes desktop light');
   await page.locator('#hamburger-btn').click();
-  await expect(page.locator('#pop-hamburger-menu #themebtn')).toBeVisible();
-  await page.locator('#pop-hamburger-menu #themebtn').click();
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await expect(page.locator('#pop-hamburger-menu #color-scheme-btn')).toBeVisible();
+  await page.locator('#pop-hamburger-menu #color-scheme-btn').click();
+  await expect(page.locator('html')).toHaveAttribute('data-color-scheme', 'dark');
   await expectZeroOverflow(page, '/themes desktop dark');
   await page.setViewportSize({ width: 390, height: 844 });
   await expectZeroOverflow(page, '/themes mobile dark');
   await page.locator('#hamburger-btn').click();
-  await expect(page.locator('#pop-hamburger-menu #themebtn')).toBeVisible();
-  await page.locator('#pop-hamburger-menu #themebtn').click();
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  await expect(page.locator('#pop-hamburger-menu #color-scheme-btn')).toBeVisible();
+  await page.locator('#pop-hamburger-menu #color-scheme-btn').click();
+  await expect(page.locator('html')).toHaveAttribute('data-color-scheme', 'light');
   await expectZeroOverflow(page, '/themes mobile light');
   await page.setViewportSize({ width: 1360, height: 900 });
   await root.locator('.claire-chip', { hasText: '현실' }).click();
@@ -244,7 +244,7 @@ test('/kb/101/ Common Workspace Home and the themes as the admin: the actions, t
   // The theme 202: the counts, zero legacy open_reader/open_graph header buttons, the shared knowledge base of this server with its View graph link (zero fork buttons), the one of b.example with the link to its origin and its server, and the personal one with the mark "limited".
   await page.goto('/themes/202/', { waitUntil: 'domcontentloaded' });
   await expect(root.locator('h1')).toContainText('Dragons · Elves');
-  await expect(root.locator('a[href="/themes/202/read"], a[href="/themes/202/graph"], a[href="/themes/202/?view=reader"], a[href="/themes/202/?view=graph"]')).toHaveCount(0);
+  await expect(root.locator('a[href="/themes/202/read"], a[href="/themes/202/graph"], a[href="/themes/202/documents"], a[href="/themes/202/entities"], a[href="/themes/202/?view=reader"], a[href="/themes/202/?view=graph"]')).toHaveCount(0);
   await expect(root.locator('.claire-page-sub').last()).toHaveText('이 서버의 공유 지식 베이스 1개, 다른 서버 1개, 기여 3건');
   await expect(root.locator('.claire-tags').first()).toHaveText('DragonElf');
   await expect(root.locator('#th-contrib-btn')).toContainText('이 테마에 기여');
@@ -253,7 +253,7 @@ test('/kb/101/ Common Workspace Home and the themes as the admin: the actions, t
   await expect(shared.locator('tbody tr')).toHaveCount(1);
   await expect(shared.locator('a[href="/kb/102/"]')).toHaveText('Fantasy Lore');
   await expect(shared.locator('[data-fork-kb]')).toHaveCount(0);
-  await expect(shared.locator('a[href="/kb/102/graph?layers=1"]')).toBeVisible();
+  await expect(shared.locator('a[href="/kb/102/entities?layers=1"]')).toBeVisible();
   const remote = root.locator('#th-remote-kbs');
   await expect(remote.locator('h2')).toHaveText('다른 서버의 공유 지식 베이스');
   await expect(remote.locator('tbody tr')).toHaveCount(1);
@@ -285,7 +285,7 @@ test('the public pages without a sign-in: the link to the sign-in in place of th
   await page.goto('/kb/101/', { waitUntil: 'domcontentloaded' });
   await expect(page.locator('#homewrap')).toBeVisible();
   await expect(page.locator('#home-flow')).toBeHidden();
-  await expect(page.locator('#home-theme-label')).toHaveText('Modern History');
+  await expect(page.locator('#home-kb-label')).toHaveText('Modern History');
   await expect(page.locator('#home-shared-manage-title')).toHaveText('공유 지식 베이스 참여');
   await expect(page.locator('#home-shared-manage a.claire-btn[href="/login?next=%2Fkb%2F101%2F"]')).toHaveText('로그인하고 참여');
   await expect(page.locator('#home-shared-manage [data-kb-act]')).toHaveCount(0);
@@ -295,7 +295,7 @@ test('the public pages without a sign-in: the link to the sign-in in place of th
   await page.goto('/themes/202/', { waitUntil: 'domcontentloaded' });
   const root = page.locator('#public-kb-root');
   await expect(root.locator('h1')).toContainText('Dragons · Elves');
-  await expect(root.locator('a[href="/themes/202/read"], a[href="/themes/202/graph"], a[href="/themes/202/?view=reader"], a[href="/themes/202/?view=graph"]')).toHaveCount(0);
+  await expect(root.locator('a[href="/themes/202/read"], a[href="/themes/202/graph"], a[href="/themes/202/documents"], a[href="/themes/202/entities"], a[href="/themes/202/?view=reader"], a[href="/themes/202/?view=graph"]')).toHaveCount(0);
   await expect(root.locator('a.claire-btn[href="/login?next=%2Fthemes%2F202%2F"]')).toHaveText('로그인하고 참여');
   await expect(root.locator('#th-contrib-btn, #th-make-kb-btn, [data-fork-kb]')).toHaveCount(0);
   await expect(root.locator('#th-remote-kbs a[href="https://b.example/kb/77/"]')).toHaveAttribute('rel', 'noopener noreferrer');

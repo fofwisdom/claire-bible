@@ -21,7 +21,7 @@ test.describe('line icons', () => {
 
     // The light and dark switch inside the hamburger menu changes its icon through the `data-icon` attribute on its inner icon span.
     await page.locator('#hamburger-btn').click();
-    const themeBtn = page.locator('#pop-hamburger-menu #themebtn');
+    const themeBtn = page.locator('#pop-hamburger-menu #color-scheme-btn');
     const themeIcon = themeBtn.locator('[data-icon]');
     await expect(themeBtn).toBeVisible();
     const before = await themeIcon.getAttribute('data-icon');

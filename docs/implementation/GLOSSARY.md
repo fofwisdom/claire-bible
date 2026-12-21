@@ -81,7 +81,7 @@
   - 지식 항목 자체를 말할 때는 항상 **엔티티**라고 쓴다: 관리, 대표 레이블 변경, 종합, 조사, 공유, 찾지 못함, 문서에서 추출된 항목.
   - **노드**는 그래프 화면의 점을 조작하는 말에만 쓴다: 노드를 클릭한다, 두 노드 사이 경로, 표시할 노드의 최소 관계 수.
   - **그래프**는 한 지식 베이스의 엔티티와 관계 전체이며, 그것을 그려 보여 주는 화면의 이름이다.
-  - "지식 노드", "개념 노드"는 쓰지 않는다.
+  - "지식 노드", "개념 노드", "개체"는 쓰지 않는다(항상 **엔티티**).
 
 ### 1.6. 관계 (Relation) 및 링크 / 엣지 (Link / Edge)
 - **관계 (Relation / `relations` 테이블)**:
@@ -228,9 +228,12 @@ HTTP API 및 시스템 접근 제어에 적용되는 역할과 자격 증명 용
 | 문서의 기본 정리본 | **대표 정리본** | Primary Rendition | — (설계) | 설계: `documents.detail*`가 그 본문, 문서 객체가 그 ActivityPub 객체 |
 | 정리본 추천 표시 | **+1** | Plus One | — (설계) | 설계: 활동 `claire:PlusOne`, `rendition_plus_ones`, `claire:plusOnes` |
 | 상세 패널 | **상세 뷰** | Detail View | `document_detail_route` | `GET /document?id=...` |
-| 기본 개요 | **홈 화면** | Home View | `renderHome()`, `enterHome()` | `body[data-center-view="home"]`, `#homewrap` |
+| 기본 개요 | **홈 화면** | Home View | `renderHome()`, `enterHome()` | `body[data-center-view="home"]`, `#homewrap` (`documents`, `entities`, `home`, `presentation`, `matrix` 적재 콕핏) |
 | 우측 문맥 | **문맥 패널** | Context Panel | `hasContext()`, `isContextOpen()`, `syncWorkspaceLayout()` | `aside#detailpane`, 선택이 있을 때만 열린다 (`body.ctx-closed`, `claireContextOpen`) |
-| 좌측 목록 | **목록** | List Pane | `aside#docs[data-list]`, `syncListPane()`, `listMode()` | 그래프 뷰 기본 = 엔티티 목록, 그 외 뷰 기본 = 문서 목록. `#listswitch`로 전환 가능 |
+| 좌측 목록 | **목록** | List Pane | `aside#docs[data-list]`, `syncListPane()`, `listMode()` | `entities` 뷰 = 엔티티 목록, 그 외 뷰 = 문서 목록(`#listswitch` 퇴역) |
+| 엔티티 선택 목록 | **선택 목록** | Selection List | `addToSelection()`, `generateReportFromSelection()` | `#dock-pane-selection`, `#reportbtn` (백엔드 `/synthesize`는 `trail_steps`·`synthesis_context` 호환 유지) |
+| 색상 모드 | **색상 모드** | Color Scheme | `applyColorScheme()`, `toggleColorScheme()`, `window.toggleClaireColorScheme`, `window.__CLAIRE_ON_COLOR_SCHEME_CHANGE` | `data-color-scheme="light\|dark"`, `localStorage['claireColorScheme']` (구 `claireTheme`에서 1회 자동 이관), `#color-scheme-btn` |
+| UI 스타일 | **UI 스타일** | UI Style | `console_ui_style.js::applyUiStyle`, `UIStyleMiddleware` | `data-ui-style="<slug>"`, `/admin/server`·`/account/profile`에서 선택 ([`UI_STYLES.md`](UI_STYLES.md)). 도메인 `theme`(지식 베이스 묶음) 및 `colorScheme`(`light`/`dark`)과 구분한다 |
 | 엔티티 관찰 | **관찰/주장** | Observations | `observations` | 그래프 뷰 엔티티 목록의 펼친 행에 보인다 |
 | 지식 실체 | **엔티티** | Entity | `Entity`, `ExtractedEntity` | `entities` 테이블 |
 | 그래프 정점 | **노드** | Node | `node`, `nodes` (dict) | GraphView cytoscape element |

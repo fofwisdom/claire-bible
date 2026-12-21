@@ -6,7 +6,7 @@ from starlette.testclient import TestClient
 from bible.web.pages import inline_bundles
 from claire.api import server
 from claire.core.config import Settings
-from claire_bible.web.pages import render_graph_html
+from claire_bible.web.pages import render_workspace_html
 from tests.single_mode import complete_admin_setup
 
 # 테마 관리 UI는 루트 상세 메뉴에서 빠지고 콘솔이 쓰는 공유 모듈에만 있다.
@@ -19,18 +19,18 @@ def test_theme_web_ui_elements_in_template_and_graph_html(tmp_path: Path):
         CLAIRE_ENVIRONMENT="development",
         CLAIRE_FQDN="127.0.0.1",
     )
-    page = render_graph_html(s)
+    page = render_workspace_html(s)
     # The markup is in the page of the request. The page gets its CSS and JS through the page bundles that it names.
     html = inline_bundles(page)
 
-    # 1. Header theme selector
-    assert 'id="theme-picker-wrap"' in page
-    assert 'id="theme-select"' in page
+    # 1. Header KB selector
+    assert 'id="kb-picker-wrap"' in page
+    assert 'id="kb-select"' in page
     assert 'id="theme-curr-icon"' not in html
-    assert 'id="theme-plain-display"' in page
+    assert 'id="kb-plain-display"' in page
     assert 'id="theme-plain-icon"' not in html
-    assert 'id="theme-plain-label"' in page
-    assert 'onchange="switchKnowledgeTheme(this.value)"' in page
+    assert 'id="kb-plain-label"' in page
+    assert 'onchange="switchKnowledgeBase(this.value)"' in page
 
     # 2. Ingest form theme selector
     assert 'id="ingtheme"' not in html  # ingest writes only to the personal knowledge base (CT23)
@@ -39,18 +39,18 @@ def test_theme_web_ui_elements_in_template_and_graph_html(tmp_path: Path):
     # 3. JavaScript theme management functions
     assert "async function fetchThemes()" in html
     assert "function renderThemeSelector()" in html
-    assert "async function switchKnowledgeTheme(" in html
+    assert "async function switchKnowledgeBase(" in html
     assert "async function reloadThemeData(" in html
     assert "async function loadThemeDocuments()" in html
     assert "X-Claire-Theme" not in html  # the path selects the knowledge base (CT23)
     assert "claireKnowledgeTheme" not in html
 
     # 4. CSS styling
-    assert ".theme-picker-wrap" in html
-    assert ".theme-select-control" in html
-    assert ".theme-plain-display" in html
-    assert ".theme-select" in html
-    assert ".ingest-theme-select" in html
+    assert ".kb-picker-wrap" in html
+    assert ".kb-select-control" in html
+    assert ".kb-plain-display" in html
+    assert ".kb-select" in html
+    assert ".ingest-kb-select" in html
 
 
 def test_theme_web_root_endpoint_serves_selector(tmp_path: Path):
@@ -68,10 +68,10 @@ def test_theme_web_root_endpoint_serves_selector(tmp_path: Path):
         assert response.url.path == f"/@{username}/"
         assert response.status_code == 200
         assert "text/html" in response.headers["content-type"]
-        assert 'id="theme-select"' in response.text
-        assert 'onchange="switchKnowledgeTheme(this.value)"' in response.text
+        assert 'id="kb-select"' in response.text
+        assert 'onchange="switchKnowledgeBase(this.value)"' in response.text
         # The page gets the function through the page bundles that it names.
-        assert "async function switchKnowledgeTheme(" in inline_bundles(response.text)
+        assert "async function switchKnowledgeBase(" in inline_bundles(response.text)
 
 
 def test_theme_web_single_kb_inlining_and_cls_prevention(tmp_path: Path):
@@ -79,9 +79,9 @@ def test_theme_web_single_kb_inlining_and_cls_prevention(tmp_path: Path):
     s = Settings(
         db_path=str(tmp_path / "claire.db"),
     )
-    html = render_graph_html(s)
-    assert "themeMode: 'multi'" in html
-    assert 'id="theme-picker-wrap" title="Select knowledge base" style="display:none"' in html
+    html = render_workspace_html(s)
+    assert "kbMode: 'multi'" in html
+    assert 'id="kb-picker-wrap" title="Select knowledge base" style="display:none"' in html
     assert 'Default knowledge base' in html
 
 
@@ -95,9 +95,9 @@ def test_theme_web_multi_mode_inlining(tmp_path: Path):
     tm = KnowledgeBaseManager(s)
     tm.define_kb("AI 및 로보틱스", description="인공지능 연구", knowledge_type="real")
 
-    html = render_graph_html(s)
-    assert "themeMode: 'multi'" in html
-    assert 'id="theme-picker-wrap" title="Select knowledge base" style="display:inline-flex"' in html
+    html = render_workspace_html(s)
+    assert "kbMode: 'multi'" in html
+    assert 'id="kb-picker-wrap" title="Select knowledge base" style="display:inline-flex"' in html
     assert 'AI 및 로보틱스' in html
 
 
@@ -106,7 +106,7 @@ def test_theme_selector_ux_and_modification_features(tmp_path: Path):
     s = Settings(
         db_path=str(tmp_path / "claire.db"),
     )
-    html = inline_bundles(render_graph_html(s))
+    html = inline_bundles(render_workspace_html(s))
 
     # 1. 헤더 선택기 옵션에 중복 아이콘(${icon}) 및 일련번호(${idStr})가 포함되지 않음 확인
     assert "function renderThemeSelector()" in html
@@ -138,7 +138,7 @@ def test_theme_web_has_no_focus_controls(tmp_path: Path):
     s = Settings(
         db_path=str(tmp_path / "claire.db"),
     )
-    page = render_graph_html(s)
+    page = render_workspace_html(s)
     graph_html = inline_bundles(page)
 
     # 1. The knowledge base manager of the console has no field and no label for the default focus.
@@ -164,7 +164,7 @@ def test_theme_web_retired_icon_and_knowledge_manager_absent(tmp_path: Path):
     tm = KnowledgeBaseManager(s)
     tm.define_kb("일반 테마", knowledge_type="real")
 
-    graph_html = inline_bundles(render_graph_html(s, include_private=True))
+    graph_html = inline_bundles(render_workspace_html(s, include_private=True))
     html = MANAGE_PANELS_JS
 
     for marker in (

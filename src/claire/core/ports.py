@@ -117,8 +117,8 @@ class WebUIRendererPort(Protocol):
         """Render the ingest, re-ingest, and regeneration modal dialogs HTML."""
         ...
 
-    def render_graph_html(self, settings: Any = None, *, include_private: bool = True, theme: Any | None = None, host: str | None = None, request: Any | None = None, bootstrap: dict[str, str] | None = None, account_id: int | None = None) -> Any:
-        """Render the main workspace graph HTML."""
+    def render_workspace_html(self, settings: Any = None, *, include_private: bool = True, kb: Any | None = None, host: str | None = None, request: Any | None = None, bootstrap: dict[str, str] | None = None, account_id: int | None = None) -> Any:
+        """Render the main workspace HTML."""
         ...
 
     def render_syndication_html(self, settings: Any = None, *, include_private: bool = True, theme: Any | None = None, host: str | None = None, auth_scope: str = "owner", request: Any | None = None) -> Any:
@@ -133,20 +133,20 @@ class WebUIRendererPort(Protocol):
         """Return ``title``, ``description``, ``image``, and ``card`` of the Open Graph tags of the shared document page of ``doc``."""
         ...
 
-    def list_ui_themes(self) -> list[dict[str, str]]:
-        """Return installed UI theme metadata dicts (``id``, ``name``, ``description``, ``author``, ``version``)."""
+    def list_ui_styles(self) -> list[dict[str, str]]:
+        """Return installed UI style metadata dicts (``id``, ``name``, ``description``, ``author``, ``version``)."""
         ...
 
-    def is_valid_ui_theme_id(self, theme_id: str) -> bool:
-        """Return True when ``theme_id`` is ``default`` or an installed built-in theme slug."""
+    def is_valid_ui_style_id(self, style_id: str) -> bool:
+        """Return True when ``style_id`` is ``default`` or an installed built-in style slug."""
         ...
 
-    def theme_override_href(self, theme_id: str) -> str | None:
-        """Return the versioned stylesheet URL for ``theme_id``, or None for ``default`` or invalid IDs."""
+    def style_override_href(self, style_id: str) -> str | None:
+        """Return the versioned stylesheet URL for ``style_id``, or None for ``default`` or invalid IDs."""
         ...
 
-    def compose_theme_css(self, theme_id: str = "default") -> str:
-        """Return base ``theme.css`` text for ``default``, or with the specified UI theme overrides appended."""
+    def compose_style_css(self, style_id: str = "default") -> str:
+        """Return base ``theme.css`` text for ``default``, or with the specified UI style overrides appended."""
         ...
 
 

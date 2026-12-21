@@ -56,7 +56,8 @@ def _make_primary_db(db_file: Path, *, username: str = "alice_admin", status: st
             aliases_json TEXT NOT NULL DEFAULT '[]',
             moved_to_iri TEXT,
             hide_collections INTEGER NOT NULL DEFAULT 0,
-            moved_locked INTEGER NOT NULL DEFAULT 0
+            moved_locked INTEGER NOT NULL DEFAULT 0,
+            ui_style TEXT
         );
         CREATE TABLE auth_sessions (
             nonce TEXT PRIMARY KEY,

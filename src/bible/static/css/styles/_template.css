@@ -1,7 +1,7 @@
-/* @theme-name: Template Theme */
-/* @theme-description: Copy this file to <slug>.css and uncomment the tokens that you want to override. */
-/* @theme-author: Your Name */
-/* @theme-version: 1.0.0 */
+/* @style-name: Template Style */
+/* @style-description: Copy this file to <slug>.css and uncomment the tokens that you want to override. */
+/* @style-author: Your Name */
+/* @style-version: 1.0.0 */
 
 /* Keep all text and background pairs at WCAG 2.1 AA contrast (4.5:1 or higher). Do not use legacy error variables or OKLCH color-mix expressions. */
 
@@ -56,7 +56,7 @@
   --detail-width: 360px;
 }
 
-[data-theme="dark"] {
+[data-color-scheme="dark"] {
   --bg: #0e1116;
   --fg: #d7dbe0;
   --muted: #8b949e;
@@ -103,7 +103,7 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
+  :root:not([data-color-scheme="light"]) {
     --bg: #0e1116;
     --fg: #d7dbe0;
     --muted: #8b949e;

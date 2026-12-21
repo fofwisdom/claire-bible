@@ -16,7 +16,7 @@ from starlette.routing import Route
 from bible.web.metadata import render_ga_tag
 from claire.api import security
 from claire.core.config import Settings
-from claire_bible.web.pages import GRAPH_HTML, render_graph_html, shared_html
+from claire_bible.web.pages import WORKSPACE_HTML, render_workspace_html, shared_html
 from claire.store import db as dbm
 
 
@@ -74,7 +74,7 @@ def test_render_graph_html_with_and_without_ga(tmp_path: Path):
         ga_measurement_id="",
         db_file=tmp_path / "claire.db",
     )
-    html_no_ga = render_graph_html(s_no_ga)
+    html_no_ga = render_workspace_html(s_no_ga)
     assert "<!-- __GA_TAG__ -->" not in html_no_ga
     assert "googletagmanager.com" not in html_no_ga
 
@@ -85,7 +85,7 @@ def test_render_graph_html_with_and_without_ga(tmp_path: Path):
         ga_measurement_id="G-TRACK99",
         db_file=tmp_path / "claire.db",
     )
-    html_ga = render_graph_html(s_ga)
+    html_ga = render_workspace_html(s_ga)
     assert "<!-- __GA_TAG__ -->" not in html_ga
     assert "https://www.googletagmanager.com/gtag/js?id=G-TRACK99" in html_ga
     assert "G-TRACK99" in html_ga
@@ -111,19 +111,19 @@ def test_render_graph_html_theme_ga_no_fallback_to_global_settings(tmp_path: Pat
     )
 
     # 1. 테마에 자체 GA ID가 지정된 경우 -> 테마 GA ID 적용
-    html_theme = render_graph_html(s_global_ga, theme=theme_with_own_ga)
+    html_theme = render_workspace_html(s_global_ga, kb=theme_with_own_ga)
     assert "https://www.googletagmanager.com/gtag/js?id=G-THEME123" in html_theme
     assert "G-THEME123" in html_theme
     assert "G-GLOBAL99" not in html_theme
 
     # 2. 테마에 GA ID가 미지정된 경우 -> 전역 설정(G-GLOBAL99)으로 2순위 폴백하지 않고 GA 비활성화
-    html_no_fallback = render_graph_html(s_global_ga, theme=theme_without_ga)
+    html_no_fallback = render_workspace_html(s_global_ga, kb=theme_without_ga)
     assert "googletagmanager.com" not in html_no_fallback
     assert "G-GLOBAL99" not in html_no_fallback
     assert "G-THEME123" not in html_no_fallback
 
     # 3. 테마 컨텍스트가 없는 경우 (theme=None) -> 전역 설정 적용
-    html_direct = render_graph_html(s_global_ga, theme=None)
+    html_direct = render_workspace_html(s_global_ga, kb=None)
     assert "https://www.googletagmanager.com/gtag/js?id=G-GLOBAL99" in html_direct
 
 
@@ -154,11 +154,11 @@ def test_shared_html_with_and_without_ga():
 
 def test_graph_html_contains_search_and_share_event_handlers():
     """메인 UI JS 코드에 search, share, page_view 이벤트 핸들러가 포함되어 있는지 검증."""
-    assert "window.gtag('event', 'search'" in GRAPH_HTML
-    assert "window.gtag('event', 'share'" in GRAPH_HTML
-    assert "window.gtag('event', 'page_view'" in GRAPH_HTML
-    assert "window.gtag('event', 'select_content'" in GRAPH_HTML
-    assert "document.title = dc.title + ' — Claire Bible'" in GRAPH_HTML
+    assert "window.gtag('event', 'search'" in WORKSPACE_HTML
+    assert "window.gtag('event', 'share'" in WORKSPACE_HTML
+    assert "window.gtag('event', 'page_view'" in WORKSPACE_HTML
+    assert "window.gtag('event', 'select_content'" in WORKSPACE_HTML
+    assert "document.title = dc.title + ' — Claire Bible'" in WORKSPACE_HTML
 
 
 def test_dynamic_csp_policy_headers():

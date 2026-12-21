@@ -49,7 +49,7 @@ def test_the_handler_refuses_an_unknown_bundle_and_sends_a_file_without_a_cache_
 
 @pytest.mark.parametrize(
     ("linked", "standalone"),
-    [(pages.GRAPH_PAGE_HTML, pages.GRAPH_HTML), (pages.SYNDICATION_PAGE_HTML, pages.SYNDICATION_HTML), (pages._SHARED_PAGE_HTML, pages._SHARED_HTML)],
+    [(pages.WORKSPACE_PAGE_HTML, pages.WORKSPACE_HTML), (pages.SYNDICATION_PAGE_HTML, pages.SYNDICATION_HTML), (pages._SHARED_PAGE_HTML, pages._SHARED_HTML)],
     ids=["workspace", "syndication", "share"],
 )
 def test_a_linked_page_names_bundles_that_exist_and_that_have_the_code_of_the_standalone_page(linked: str, standalone: str) -> None:
@@ -67,7 +67,7 @@ def test_a_linked_page_names_bundles_that_exist_and_that_have_the_code_of_the_st
     assert len(inlined) >= len(standalone) - 64
 
 
-@pytest.mark.parametrize("text", ["var themes = __THEMES_JSON__;", "var base = '__SOURCE_BASE_URL__';", "var label = '${t:nav.brand_home}';", "var lang = '${html_lang}';"])
+@pytest.mark.parametrize("text", ["var kbs = __KBS_JSON__;", "var base = '__SOURCE_BASE_URL__';", "var label = '${t:nav.brand_home}';", "var lang = '${html_lang}';"])
 def test_a_bundle_with_a_slot_is_refused(text: str) -> None:
     before = dict(pages.BUNDLE_ASSETS)
     with pytest.raises(ValueError, match="slot"):

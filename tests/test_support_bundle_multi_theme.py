@@ -51,11 +51,9 @@ def _seed_doc(
     dbm.upsert_entity(conn, e, kb_id=kb_id)
 
     if share_token:
-        import time
-
         conn.execute(
-            "INSERT INTO permalinks(kb_id, token, kind, target, link_access, created_at) VALUES (?, ?, 'document', ?, 1, ?)",
-            (kb_id, share_token, doc_id, time.time()),
+            "UPDATE permalinks SET token = ?, link_access = 1 WHERE kb_id = ? AND kind = 'document' AND target = ?",
+            (share_token, kb_id, doc_id),
         )
         conn.commit()
 

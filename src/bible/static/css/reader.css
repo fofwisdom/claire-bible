@@ -1,15 +1,15 @@
 /* --- Claire Bible: Document Reader, Content & STT Modal CSS --- */
 
 /* 2단 보기 및 데스크톱: 크게 읽기가 기본 노출, 그래프는 호출 시에만 노출 */
-  body[data-center-view="graph"] #netwrap{display:flex!important}
-  body[data-center-view="graph"] #reader:not(.open){display:none!important}
-  body[data-center-view="graph"] #matrixwrap{display:none!important}
-  body[data-center-view="graph"] #presentationwrap{display:none!important}
+  body[data-center-view="entities"] #netwrap{display:flex!important}
+  body[data-center-view="entities"] #reader:not(.open){display:none!important}
+  body[data-center-view="entities"] #matrixwrap{display:none!important}
+  body[data-center-view="entities"] #presentationwrap{display:none!important}
 
-  body[data-center-view="reader"] #netwrap{display:none!important}
-  body[data-center-view="reader"] #reader{display:flex!important}
-  body[data-center-view="reader"] #matrixwrap{display:none!important}
-  body[data-center-view="reader"] #presentationwrap{display:none!important}
+  body[data-center-view="documents"] #netwrap{display:none!important}
+  body[data-center-view="documents"] #reader{display:flex!important}
+  body[data-center-view="documents"] #matrixwrap{display:none!important}
+  body[data-center-view="documents"] #presentationwrap{display:none!important}
 
   body[data-center-view="presentation"] #netwrap{display:none!important}
   body[data-center-view="presentation"] #reader:not(.open){display:none!important}
@@ -21,10 +21,10 @@
   body[data-center-view="matrix"] #matrixwrap{display:flex!important}
   body[data-center-view="matrix"] #presentationwrap{display:none!important}
 
-  body:not([data-center-view="graph"]):not([data-center-view="matrix"]):not([data-center-view="presentation"]):not([data-center-view="home"]) #netwrap{display:none!important}
-  body:not([data-center-view="graph"]):not([data-center-view="matrix"]):not([data-center-view="presentation"]):not([data-center-view="home"]) #matrixwrap{display:none!important}
-  body:not([data-center-view="graph"]):not([data-center-view="matrix"]):not([data-center-view="presentation"]):not([data-center-view="home"]) #presentationwrap{display:none!important}
-  body:not([data-center-view="graph"]):not([data-center-view="matrix"]):not([data-center-view="presentation"]):not([data-center-view="home"]) #reader{display:flex!important}
+  body:not([data-center-view="entities"]):not([data-center-view="matrix"]):not([data-center-view="presentation"]):not([data-center-view="home"]) #netwrap{display:none!important}
+  body:not([data-center-view="entities"]):not([data-center-view="matrix"]):not([data-center-view="presentation"]):not([data-center-view="home"]) #matrixwrap{display:none!important}
+  body:not([data-center-view="entities"]):not([data-center-view="matrix"]):not([data-center-view="presentation"]):not([data-center-view="home"]) #presentationwrap{display:none!important}
+  body:not([data-center-view="entities"]):not([data-center-view="matrix"]):not([data-center-view="presentation"]):not([data-center-view="home"]) #reader{display:flex!important}
 
   /* 중앙 화면 모드에 따른 고유 표시 */
   body[data-center-view="home"] #homewrap{display:block!important}
@@ -34,8 +34,8 @@
   body[data-center-view="home"] #matrixwrap{display:none!important}
   body[data-center-view="home"] #presentationwrap{display:none!important}
 
-  body[data-center-view="graph"] #pathbtn{display:flex!important}
-  body:not([data-center-view="graph"]) #pathbtn{display:none!important}
+  body[data-center-view="entities"] #pathbtn{display:flex!important}
+  body:not([data-center-view="entities"]) #pathbtn{display:none!important}
 
   /* 데스크톱/노트북 (중간 폭): 1100px 이하에서는 우측 패널을 drawer 로 (2단 보기 지원, 하단 바 비사용) */
 
@@ -256,7 +256,7 @@ h1 .rmeta{color:var(--muted);font-size:13px;margin-left:8px;font-weight:normal}
       z-index:auto!important;
       padding:0!important;
     }
-    body[data-center-view="reader"] #reader{
+    body[data-center-view="documents"] #reader{
       display:flex!important;
       visibility:visible!important;
       pointer-events:auto!important;

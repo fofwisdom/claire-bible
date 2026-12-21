@@ -76,8 +76,8 @@ test('Document mode keeps 360px #detailpane while Entity mode separates #entity-
   await expect(page.locator('#trailbar')).toHaveCount(0);
 
   // Document mode: #detailpane is 360px wide, #entity-dock is inert/hidden.
-  await page.locator('#centertab-reader').click();
-  await expect(page.locator('body')).toHaveAttribute('data-center-view', 'reader');
+  await page.locator('#centertab-documents').click();
+  await expect(page.locator('body')).toHaveAttribute('data-center-view', 'documents');
   await expect(page.locator('#docs')).toHaveAttribute('data-list', 'docs');
   const firstDoc = page.locator('#doclist .docitem').first();
   await expect(firstDoc).toBeVisible();
@@ -87,8 +87,8 @@ test('Document mode keeps 360px #detailpane while Entity mode separates #entity-
   await expect(page.locator('#entity-dock')).toHaveAttribute('aria-hidden', 'true');
 
   // Entity mode: #entity-workspace is visible, #entbody accordion is retired, #entity-dock is 440-680px wide.
-  await page.locator('#centertab-graph').click();
-  await expect(page.locator('body')).toHaveAttribute('data-center-view', 'graph');
+  await page.locator('#centertab-entities').click();
+  await expect(page.locator('body')).toHaveAttribute('data-center-view', 'entities');
   await expect(page.locator('#docs')).toHaveAttribute('data-list', 'entities');
   await expect(page.locator('#entity-workspace')).toBeVisible();
   await expect(page.locator('#entbody')).toHaveCount(0);
@@ -103,11 +103,11 @@ test('Document mode keeps 360px #detailpane while Entity mode separates #entity-
   expect(dockWidthDefault).toBeLessThanOrEqual(680);
 
   // Width toggle maximizes the dock (Maximize Pane) and a second click restores the normal width.
-  await page.locator('#dock-width-toggle').click();
-  await expect(page.locator('#dock-width-toggle')).toHaveAttribute('aria-pressed', 'true');
+  await page.locator('#dock-maximize-toggle').click();
+  await expect(page.locator('#dock-maximize-toggle')).toHaveAttribute('aria-pressed', 'true');
   await expect.poll(async () => page.locator('#entity-dock').evaluate(el => Math.round(el.getBoundingClientRect().width))).toBeGreaterThanOrEqual(1380);
-  await page.locator('#dock-width-toggle').click();
-  await expect(page.locator('#dock-width-toggle')).toHaveAttribute('aria-pressed', 'false');
+  await page.locator('#dock-maximize-toggle').click();
+  await expect(page.locator('#dock-maximize-toggle')).toHaveAttribute('aria-pressed', 'false');
   await expect.poll(async () => page.locator('#entity-dock').evaluate(el => Math.round(el.getBoundingClientRect().width))).toBeLessThanOrEqual(680);
 
   // Close button hides #entity-dock.
@@ -115,47 +115,47 @@ test('Document mode keeps 360px #detailpane while Entity mode separates #entity-
   await expect(page.locator('#entity-dock')).toHaveAttribute('aria-hidden', 'true');
 
   // Document mode has #detailpane closed when returning, keeping strict separation.
-  await page.locator('#centertab-reader').click();
+  await page.locator('#centertab-documents').click();
   await expect(page.locator('#entity-dock')).toHaveAttribute('aria-hidden', 'true');
 
   expect(pageErrors).toEqual([]);
 });
 
-test('KB switch preserves active view suffix (/read, /graph, ?dock=)', async ({ page }) => {
+test('KB switch preserves active view suffix (/documents, /entities, ?dock=)', async ({ page }) => {
   const pageErrors = [];
   page.on('pageerror', err => pageErrors.push(err.message));
 
   await openOwnerHome(page, '/');
-  const kbSelect = page.locator('#theme-select, select[data-appbar-kb-nav]').first();
+  const kbSelect = page.locator('#kb-select, select[data-appbar-kb-nav]').first();
   const options = await kbSelect.evaluate(sel => Array.from(sel.options).map(o => ({ value: o.value, text: o.textContent.trim() })));
   expect(options.length).toBeGreaterThanOrEqual(1);
 
-  // Verify /read and /graph (?dock=) route preservation via kbViewPath and /entities alias.
+  // Verify /documents and /entities (?dock=) route preservation via kbViewPath.
   const preservedRead = await page.evaluate(() => {
-    setCenterView('reader');
-    return typeof kbViewPath === 'function' ? kbViewPath(window.__CLAIRE_CONFIG.themes[0]?.id || '', 'reader') : '';
+    setCenterView('documents');
+    return typeof kbViewPath === 'function' ? kbViewPath(window.__CLAIRE_CONFIG.kbs[0]?.id || '', 'documents') : '';
   });
-  expect(preservedRead).toMatch(/\/read$/);
+  expect(preservedRead).toMatch(/\/documents$/);
 
   const preservedGraphOpen = await page.evaluate(() => {
-    return typeof kbViewPath === 'function' ? kbViewPath(window.__CLAIRE_CONFIG.themes[0]?.id || '', 'graph', { dockOpen: true, dockView: 'witness' }) : '';
+    return typeof kbViewPath === 'function' ? kbViewPath(window.__CLAIRE_CONFIG.kbs[0]?.id || '', 'entities', { dockOpen: true, dockView: 'witness' }) : '';
   });
-  expect(preservedGraphOpen).toMatch(/\/graph\?dock=open&dockView=witness$/);
+  expect(preservedGraphOpen).toMatch(/\/entities\?dock=open&dockView=witness$/);
 
-  // Client route alias /entities parses to graph view with dock preserved.
+  // Client route /entities parses to entities view with dock preserved.
   const aliasRoute = await page.evaluate(() => parseWorkspaceRoute((typeof API_BASE !== 'undefined' ? API_BASE : '/') + 'entities', '?dock=open'));
-  expect(aliasRoute.view).toBe('graph');
+  expect(aliasRoute.view).toBe('entities');
   expect(aliasRoute.dock).toBe('open');
 
-  // If multiple KBs exist in the selector, switch KB from /graph?dock=open and verify suffix persists.
+  // If multiple KBs exist in the selector, switch KB from /entities?dock=open and verify suffix persists.
   if (options.length >= 2) {
-    await page.goto('/graph?dock=open', { waitUntil: 'domcontentloaded' });
+    await page.goto('/entities?dock=open', { waitUntil: 'domcontentloaded' });
     await expect(page.locator('#entity-workspace')).toBeVisible();
     const curVal = await kbSelect.inputValue();
     const otherVal = options.find(o => o.value !== curVal)?.value;
     if (otherVal) {
       await kbSelect.selectOption(otherVal);
-      await expect(page).toHaveURL(/\/graph(\?|$)/);
+      await expect(page).toHaveURL(/\/entities(\?|$)/);
       await expect(page.locator('#entity-workspace')).toBeVisible();
     }
   }
@@ -175,7 +175,7 @@ test('Fused Option C graph switches between star-constellation atlas, meta-graph
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ nodes: fixture.nodes, edges: fixture.edges, stats: { max_degree: 11 } }) });
   });
 
-  await openOwnerHome(page, '/graph?dock=open');
+  await openOwnerHome(page, '/entities?dock=open');
   await expect(page.locator('#entity-dock')).toHaveAttribute('aria-hidden', 'false');
   await expect.poll(() => page.evaluate(() => window.claireDebug?.stabilized)).toBe(true);
 
@@ -282,7 +282,7 @@ test('Contradiction audit splits conflicts vs schema mismatches and opens minima
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(mockContradictions) });
   });
 
-  await openOwnerHome(page, '/graph?dock=open');
+  await openOwnerHome(page, '/entities?dock=open');
   await page.locator('#entws-tab-audit').click();
   await expect(page.locator('#entws-body')).toContainText('part_of 순환 충돌');
   await expect(page.locator('#entws-body .entws-witness-chain')).toBeVisible();
@@ -341,7 +341,7 @@ test('Consolidated observations display mention count pill and expand variants i
     });
   });
 
-  await openOwnerHome(page, '/graph?dock=open');
+  await openOwnerHome(page, '/entities?dock=open');
   await page.evaluate(() => {
     const first = document.querySelector('#entlist .entitem');
     if (first) first.querySelector('.entrow').click();
@@ -373,7 +373,7 @@ test('API-key-disabled state disables AI actions with aria-disabled and data-api
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(data) });
   });
 
-  await openOwnerHome(page, '/graph?dock=open');
+  await openOwnerHome(page, '/entities?dock=open');
   await page.evaluate(() => {
     const first = document.querySelector('#entlist .entitem .entrow');
     if (first) first.click();
@@ -387,8 +387,8 @@ test('API-key-disabled state disables AI actions with aria-disabled and data-api
     if (firstId && window.ClaireWorkspaceGraph?.toggleTrail) window.ClaireWorkspaceGraph.toggleTrail(firstId);
   });
   await page.locator('#dock-tab-queue').click();
-  await expect(page.locator('#dock-pane-queue')).toBeVisible();
-  const reportBtn = page.locator('#dock-pane-queue button[data-api-disabled="1"]');
+  await expect(page.locator('#dock-pane-selection')).toBeVisible();
+  const reportBtn = page.locator('#dock-pane-selection button[data-api-disabled="1"]');
   if ((await reportBtn.count()) > 0) {
     await expect(reportBtn.first()).toBeDisabled();
     await expect(reportBtn.first()).toHaveAttribute('aria-disabled', 'true');
@@ -454,7 +454,7 @@ test('Home hides #docs, #detailpane, and #entity-dock, spans full width, shows O
 
   // 전체 문서 보기 navigates to 문서, where #docs becomes visible.
   await page.locator('#home-recent-all-btn').click();
-  await expect(page.locator('body')).toHaveAttribute('data-center-view', 'reader');
+  await expect(page.locator('body')).toHaveAttribute('data-center-view', 'documents');
   await expect(page.locator('#docs')).toBeVisible();
 
   expect(pageErrors).toEqual([]);
@@ -476,7 +476,7 @@ test('Ontology Health strip conflict cell jumps to 엔티티 audit conflicts', a
   await openOwnerHome(page, '/');
   await expect(page.locator('#home-health-conflicts-val')).toHaveText('1');
   await page.locator('#home-health-conflicts-btn').click();
-  await expect(page.locator('body')).toHaveAttribute('data-center-view', 'graph');
+  await expect(page.locator('body')).toHaveAttribute('data-center-view', 'entities');
   await expect(page.locator('#entws-tab-audit')).toHaveAttribute('aria-selected', 'true');
   expect(pageErrors).toEqual([]);
 });
@@ -487,13 +487,13 @@ test('Entity dock maximizes to the full #wrap width, restores by button or Escap
   const fixture = buildMultiUnitFixture();
   await mockMultiUnitGraph(page, fixture);
 
-  await openOwnerHome(page, '/graph?dock=open');
-  await expect(page.locator('body')).toHaveAttribute('data-center-view', 'graph');
+  await openOwnerHome(page, '/entities?dock=open');
+  await expect(page.locator('body')).toHaveAttribute('data-center-view', 'entities');
   await expect(page.locator('#entity-dock')).toHaveAttribute('aria-hidden', 'false');
   await expect.poll(() => page.evaluate(() => window.claireDebug?.stabilized)).toBe(true);
 
   const dockWidth = () => page.locator('#entity-dock').evaluate(el => Math.round(el.getBoundingClientRect().width));
-  const wideBtn = page.locator('#dock-width-toggle');
+  const wideBtn = page.locator('#dock-maximize-toggle');
 
   // Normal 3-column layout: 440-680px dock with #docs and #entity-workspace visible.
   const normalWidth = await dockWidth();
@@ -688,7 +688,7 @@ test('Star-constellation atlas clusters hydrated-server graphs and fits 100% of 
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ nodes: fixture.nodes, edges: fixture.edges, stats: { max_degree: 18 } }) });
   });
 
-  await openOwnerHome(page, '/graph?dock=open');
+  await openOwnerHome(page, '/entities?dock=open');
   await expect(page.locator('#entity-dock')).toHaveAttribute('aria-hidden', 'false');
   await expect.poll(() => page.evaluate(() => window.claireDebug?.stabilized)).toBe(true);
   await page.waitForTimeout(300);
@@ -761,7 +761,7 @@ test('Meta-graph expands units cumulatively without zooming and reveals all enti
   const fixture = buildClusteredWithRemainderFixture({ unitCount: 3, nodesPerUnit: 12, includeRemainder: true });
   await mockMultiUnitGraph(page, fixture);
 
-  await openOwnerHome(page, '/graph?dock=open');
+  await openOwnerHome(page, '/entities?dock=open');
   await expect(page.locator('#entity-dock')).toHaveAttribute('aria-hidden', 'false');
   await expect.poll(() => page.evaluate(() => window.claireDebug?.stabilized)).toBe(true);
 
@@ -852,7 +852,7 @@ test('Hovering an expanded unit with contours toggle OFF reveals its organic con
   const fixture = buildClusteredWithRemainderFixture({ unitCount: 3, nodesPerUnit: 12, includeRemainder: true });
   await mockMultiUnitGraph(page, fixture);
 
-  await openOwnerHome(page, '/graph?dock=open');
+  await openOwnerHome(page, '/entities?dock=open');
   await expect(page.locator('#entity-dock')).toHaveAttribute('aria-hidden', 'false');
   await expect.poll(() => page.evaluate(() => window.claireDebug?.stabilized)).toBe(true);
 

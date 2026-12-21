@@ -69,11 +69,11 @@ def populated_service(temp_db: Path) -> tuple[IngestService, str, str]:
         raw_response=corrupted_raw,
     )
 
-    # 3. Create share token
+    # 3. Set share token on the auto-created permalink row
     share_token = "dzr73zpxh2bah4vp"
     conn.execute(
-        "INSERT INTO permalinks(token, kind, kb_id, target, link_access, created_at) VALUES (?, 'document', 0, ?, 1, ?)",
-        (share_token, doc_id, 1700000000.0),
+        "UPDATE permalinks SET token = ?, link_access = 1, created_at = ? WHERE kind = 'document' AND kb_id = 0 AND target = ?",
+        (share_token, 1700000000.0, doc_id),
     )
     conn.commit()
 

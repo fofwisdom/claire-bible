@@ -1071,7 +1071,7 @@ The states of a target of `contribute submit`: `visible` (merged), `pending` (wa
 
 ### 4.3 `claire doctor` (끊긴 참조 정리) vs `claire doc-merge` / `reextract`
 * **결정론적 끊긴 참조 정리 (`doctor --heal`)**: 고아 관계 제거, 출처 배열 정제, 고아 엔티티 삭제, FTS 재구축 등 SQL/규칙 기반 정리는 100% 완전 자동 지원된다.
-* **문서 병합과 개체 통합**: 문서 간 중복·합본 통합은 `claire doc-merge` 및 웹 콘솔의 비파괴 문서 병합·분리 파이프라인(`document_merges`)에서 사람 판정으로 수행한다(구 `dedup-scan`·`dedup-merge`는 제거됨). 표기가 약간 다른 동일 인물/개체(예: `Antigravity`와 `Google Antigravity`)의 의미론적 병합은 `doctor --heal`의 범위가 아니며 재추출(`reextract`) 파이프라인에서 수행된다. 별칭 교정(§3.20)은 두 엔티티를 중복으로 판정해 엔티티 쌍 검토 항목을 만들 뿐 병합하지 않는다.
+* **문서 병합과 엔티티 통합**: 문서 간 중복·합본 통합은 `claire doc-merge` 및 웹 콘솔의 비파괴 문서 병합·분리 파이프라인(`document_merges`)에서 사람 판정으로 수행한다(구 `dedup-scan`·`dedup-merge`는 제거됨). 표기가 약간 다른 동일 인물/엔티티(예: `Antigravity`와 `Google Antigravity`)의 의미론적 병합은 `doctor --heal`의 범위가 아니며 재추출(`reextract`) 파이프라인에서 수행된다. 별칭 교정(§3.20)은 두 엔티티를 중복으로 판정해 엔티티 쌍 검토 항목을 만들 뿐 병합하지 않는다.
 
 ### 4.4 `sqlite-vec` 벡터 확장 모듈
 * `sqlite-vec` 바이너리 확장이 호스트 환경에서 로드 가능한 경우(`probe_sqlite_vec` OK) 네이티브 벡터 인덱스를 사용한다.

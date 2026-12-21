@@ -1,12 +1,12 @@
-/* UI theme selection cards: #server-ui-theme (/admin/server) and #settings-ui-theme (/account/profile).
- * Each card declares data-ui-theme-mode ("server" or "account") and data-ui-theme-endpoint.
- * On save, updates <link id="claire-ui-theme-link">, document.documentElement.dataset.uiTheme,
- * the card status pill, and notifies window.__CLAIRE_ON_THEME_CHANGE when defined.
+/* UI style selection cards: #server-ui-style (/admin/server) and #settings-ui-style (/account/profile).
+ * Each card declares data-ui-style-mode ("server" or "account") and data-ui-style-endpoint.
+ * On save, updates <link id="claire-ui-style-link">, document.documentElement.dataset.uiStyle,
+ * the card status pill, and notifies window.__CLAIRE_ON_COLOR_SCHEME_CHANGE when defined.
  */
 (function () {
   "use strict";
 
-  var LINK_ID = "claire-ui-theme-link";
+  var LINK_ID = "claire-ui-style-link";
 
   function tr(key, params) {
     if (window.ClaireI18n && typeof window.ClaireI18n.t === "function") {
@@ -16,32 +16,32 @@
   }
 
   function showResult(card, state, text) {
-    var out = card.querySelector("[data-ui-theme-result]");
+    var out = card.querySelector("[data-ui-style-result]");
     if (!out) return;
     out.setAttribute("data-state", state);
     out.textContent = text;
   }
 
-  function findOption(select, themeId) {
+  function findOption(select, styleId) {
     if (!select) return null;
     for (var i = 0; i < select.options.length; i++) {
-      if (select.options[i].value === themeId) return select.options[i];
+      if (select.options[i].value === styleId) return select.options[i];
     }
     return null;
   }
 
-  function optionMeta(select, themeId) {
-    var opt = findOption(select, themeId);
-    if (!opt) return { name: themeId, desc: "", href: "" };
+  function optionMeta(select, styleId) {
+    var opt = findOption(select, styleId);
+    if (!opt) return { name: styleId, desc: "", href: "" };
     return {
-      name: opt.getAttribute("data-name") || opt.textContent || themeId,
+      name: opt.getAttribute("data-name") || opt.textContent || styleId,
       desc: opt.getAttribute("data-desc") || "",
       href: opt.getAttribute("data-href") || ""
     };
   }
 
   function updateDesc(card, select) {
-    var descEl = card.querySelector("[data-ui-theme-desc]");
+    var descEl = card.querySelector("[data-ui-style-desc]");
     if (!descEl || !select) return;
     descEl.textContent = optionMeta(select, select.value).desc;
   }
@@ -52,7 +52,7 @@
     pill.setAttribute("data-tone", tone);
   }
 
-  function applyTheme(effectiveId, href) {
+  function applyUiStyle(effectiveId, href) {
     var link = document.getElementById(LINK_ID);
     if (href) {
       if (!link) {
@@ -67,10 +67,10 @@
     } else if (link && link.parentNode) {
       link.parentNode.removeChild(link);
     }
-    document.documentElement.dataset.uiTheme = effectiveId;
-    if (typeof window.__CLAIRE_ON_THEME_CHANGE === "function") {
+    document.documentElement.dataset.uiStyle = effectiveId;
+    if (typeof window.__CLAIRE_ON_COLOR_SCHEME_CHANGE === "function") {
       try {
-        window.__CLAIRE_ON_THEME_CHANGE(effectiveId);
+        window.__CLAIRE_ON_COLOR_SCHEME_CHANGE(effectiveId);
       } catch (_) {
         // Ignore listener errors so the save confirmation stays visible.
       }
@@ -78,19 +78,19 @@
   }
 
   function bindCard(card) {
-    if (card.dataset.uiThemeBound === "1") return;
-    card.dataset.uiThemeBound = "1";
+    if (card.dataset.uiStyleBound === "1") return;
+    card.dataset.uiStyleBound = "1";
 
-    var mode = card.getAttribute("data-ui-theme-mode") || "account";
-    var endpoint = card.getAttribute("data-ui-theme-endpoint") || "";
+    var mode = card.getAttribute("data-ui-style-mode") || "account";
+    var endpoint = card.getAttribute("data-ui-style-endpoint") || "";
     if (!endpoint) return;
 
-    var form = card.querySelector("[data-ui-theme-form]");
-    var follow = card.querySelector("[data-ui-theme-follow]");
-    var picker = card.querySelector("[data-ui-theme-picker]");
-    var select = card.querySelector("[data-ui-theme-select]");
-    var saveBtn = card.querySelector("[data-ui-theme-save]");
-    var pill = card.querySelector("[data-ui-theme-pill]");
+    var form = card.querySelector("[data-ui-style-form]");
+    var follow = card.querySelector("[data-ui-style-follow]");
+    var picker = card.querySelector("[data-ui-style-picker]");
+    var select = card.querySelector("[data-ui-style-select]");
+    var saveBtn = card.querySelector("[data-ui-style-save]");
+    var pill = card.querySelector("[data-ui-style-pill]");
 
     function syncPicker() {
       if (picker && follow) picker.hidden = Boolean(follow.checked);
@@ -117,7 +117,7 @@
         method: method,
         credentials: "same-origin",
         headers: { "Accept": "application/json", "Content-Type": "application/json" },
-        body: JSON.stringify({ ui_theme: value })
+        body: JSON.stringify({ ui_style: value })
       }).then(function (res) {
         return res.json().catch(function () { return null; }).then(function (data) {
           return { ok: res.ok, status: res.status, data: data };
@@ -126,41 +126,41 @@
         if (saveBtn) saveBtn.disabled = false;
         if (!r.ok || !r.data) {
           var errCode = (r.data && r.data.error) || ("HTTP " + r.status);
-          if (errCode === "invalid_ui_theme") {
-            showResult(card, "error", tr("console.js.ui_theme.invalid"));
+          if (errCode === "invalid_ui_style") {
+            showResult(card, "error", tr("console.js.ui_style.invalid"));
           } else {
-            showResult(card, "error", tr("console.js.ui_theme.save_failed", { error: errCode }));
+            showResult(card, "error", tr("console.js.ui_style.save_failed", { error: errCode }));
           }
           return;
         }
 
         if (mode === "server") {
-          var savedId = r.data.ui_theme || value || "default";
+          var savedId = r.data.ui_style || value || "default";
           var serverMeta = optionMeta(select, savedId);
           var serverHref = Object.prototype.hasOwnProperty.call(r.data, "href") ? r.data.href : serverMeta.href;
-          applyTheme(savedId, serverHref);
-          updatePill(pill, tr("console.js.ui_theme.state_active", { theme: serverMeta.name }), "ok");
-          showResult(card, "ok", tr("console.js.ui_theme.saved_server", { theme: serverMeta.name }));
+          applyUiStyle(savedId, serverHref);
+          updatePill(pill, tr("console.js.ui_style.state_active", { style: serverMeta.name }), "ok");
+          showResult(card, "ok", tr("console.js.ui_style.saved_server", { style: serverMeta.name }));
           return;
         }
 
-        var effectiveId = r.data.effective_ui_theme || r.data.server_ui_theme || value || "default";
+        var effectiveId = r.data.effective_ui_style || r.data.server_ui_style || value || "default";
         var effectiveMeta = optionMeta(select, effectiveId);
         var accountHref = Object.prototype.hasOwnProperty.call(r.data, "href") ? r.data.href : effectiveMeta.href;
-        var isFollowing = r.data.ui_theme === null || r.data.ui_theme === undefined;
-        applyTheme(effectiveId, accountHref);
+        var isFollowing = r.data.ui_style === null || r.data.ui_style === undefined;
+        applyUiStyle(effectiveId, accountHref);
         if (follow) follow.checked = isFollowing;
         syncPicker();
         if (isFollowing) {
-          updatePill(pill, tr("console.js.ui_theme.state_follow", { theme: effectiveMeta.name }), "neutral");
-          showResult(card, "ok", tr("console.js.ui_theme.saved_follow", { theme: effectiveMeta.name }));
+          updatePill(pill, tr("console.js.ui_style.state_follow", { style: effectiveMeta.name }), "neutral");
+          showResult(card, "ok", tr("console.js.ui_style.saved_follow", { style: effectiveMeta.name }));
         } else {
-          updatePill(pill, tr("console.js.ui_theme.state_own", { theme: effectiveMeta.name }), "ok");
-          showResult(card, "ok", tr("console.js.ui_theme.saved_own", { theme: effectiveMeta.name }));
+          updatePill(pill, tr("console.js.ui_style.state_own", { style: effectiveMeta.name }), "ok");
+          showResult(card, "ok", tr("console.js.ui_style.saved_own", { style: effectiveMeta.name }));
         }
       }).catch(function () {
         if (saveBtn) saveBtn.disabled = false;
-        showResult(card, "error", tr("console.js.ui_theme.save_failed", { error: "network" }));
+        showResult(card, "error", tr("console.js.ui_style.save_failed", { error: "network" }));
       });
     }
 
@@ -177,7 +177,7 @@
   }
 
   function init() {
-    document.querySelectorAll("#server-ui-theme, #settings-ui-theme").forEach(bindCard);
+    document.querySelectorAll("#server-ui-style, #settings-ui-style").forEach(bindCard);
   }
 
   if (document.readyState === "loading") {

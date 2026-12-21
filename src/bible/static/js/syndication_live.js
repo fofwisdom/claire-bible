@@ -49,8 +49,8 @@
   function webUrl(v) { const u = String(v == null ? "" : v).trim(); return /^https?:\/\//i.test(u) ? u : ""; }
 
   const cfg = window.__CLAIRE_CONFIG || {};
-  const RAW_THEMES = Array.isArray(cfg.themes) && cfg.themes.length
-    ? cfg.themes
+  const RAW_THEMES = Array.isArray(cfg.kbs) && cfg.kbs.length
+    ? cfg.kbs
     : [{ id: 0, seq: 0, number: "0", label: tr("synd.kb.default_theme"), is_personal: true, is_public: true }];
 
   const THEMES = {};
@@ -198,7 +198,7 @@
       const byNum = Object.keys(THEMES).find((k) => String(THEMES[k].number) === String(reqTheme));
       if (byNum) return byNum;
     }
-    const activeKey = String(cfg.activeThemeId != null ? cfg.activeThemeId : "0");
+    const activeKey = String(cfg.activeKbId != null ? cfg.activeKbId : "0");
     if (THEMES[activeKey]) return activeKey;
     return Object.keys(THEMES)[0] || "0";
   }
@@ -641,7 +641,7 @@
       const realTotal = docs.reduce((acc, d) => acc + (Number((d.statementCounts || {}).real) || 0), 0);
       if (droppedTotal > 0 && realTotal > 0) {
         const firstMixed = docs.find((d) => (Number((d.statementCounts || {}).fictional) || 0) > 0 && (Number((d.statementCounts || {}).real) || 0) > 0);
-        const inspectLink = firstMixed ? `<a class="tt-btn synd-mini" href="${esc(personalWorkspaceBase() + "read/" + encodeURIComponent(firstMixed.id))}">${esc(tr("synd.route.inspect_doc"))}</a>` : "";
+        const inspectLink = firstMixed ? `<a class="tt-btn synd-mini" href="${esc(personalWorkspaceBase() + "documents")}">${esc(tr("synd.route.inspect_doc"))}</a>` : "";
         batchPreviewHtml = `<span class="synd-note" data-synd-projection-preview="1">${esc(tr("kb.dlg.preview_projection_notice", { dropped: droppedTotal }))} ${inspectLink}</span>`;
       }
     }
@@ -826,11 +826,11 @@
   }
 
   function renderTopBar() {
-    const sel = document.getElementById("theme-selector");
+    const sel = document.getElementById("kb-select-control");
     if (sel) {
       sel.innerHTML = Object.values(THEMES).map((t) => `<option value="${esc(t.id)}" ${String(t.id) === String(state.themeId) ? "selected" : ""}>${esc(t.label)}</option>`).join("");
-      // The same rule as in the workspace: the picker shows only when there is more than one theme.
-      const wrap = sel.closest(".theme-picker-wrap");
+      // The same rule as in the workspace: the picker shows only when there is more than one knowledge base.
+      const wrap = sel.closest(".kb-picker-wrap");
       if (wrap) wrap.hidden = Object.keys(THEMES).length <= 1;
     }
     const streamTitle = document.getElementById("active-stream-title");
@@ -2199,7 +2199,7 @@
       });
     });
 
-    const themeSel = document.getElementById("theme-selector");
+    const themeSel = document.getElementById("kb-select-control");
     if (themeSel) {
       themeSel.addEventListener("change", (e) => {
         selectTheme(e.target.value);
@@ -2324,7 +2324,7 @@
             if ((droppedCount > 0 || data.projected_from_mixed || data.requires_text_review) && data.document_id) {
               inspectLink = document.createElement("a");
               inspectLink.className = "tt-btn synd-mini";
-              inspectLink.href = personalWorkspaceBase() + "read/" + encodeURIComponent(data.document_id);
+              inspectLink.href = personalWorkspaceBase() + "documents";
               inspectLink.textContent = tr("synd.route.inspect_doc");
             }
             showOneStopStatus(tr("synd.onestop.done_contributed", { state: stLbl }) + countsTxt + projTxt, droppedCount > 0 ? "warn" : "ok", inspectLink);

@@ -249,7 +249,7 @@ test('Stage 3 kb_manage (101) review queue: a copy whose origin was removed has 
   await expect(detail.locator('[data-q-origin-keep="9010"]')).toHaveText('다시 표시');
   await expect(detail.locator('[data-q-origin-remove="9010"]')).toBeVisible();
   await expect(detail.locator('[data-q-approve], [data-q-reject]')).toHaveCount(0);
-  await expect(detail.locator('a.claire-btn')).toHaveAttribute('href', '/kb/101/read/copy-9010');
+  await expect(detail.locator('a.claire-btn')).toHaveAttribute('href', '/kb/101/documents');
   await expectNoRawKeys(page);
 
   // Decision 1, show the copy again: PATCH with the action "unhide". The row leaves the queue.

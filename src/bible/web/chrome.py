@@ -10,8 +10,8 @@ _PARTIALS_DIR = Path(__file__).resolve().parent.parent / "templates" / "partials
 
 _CENTER_TAB_ICONS = {
     "home": '<svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 8 8 3l5.5 5M4 7v6h3v-3.5h2V13h3V7"/></svg>',
-    "reader": '<svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5h5l3 3v8H4zM9 2.5v3h3M6 8.5h4M6 11h4"/></svg>',
-    "graph": '<svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4" cy="4" r="1.8"/><circle cx="12" cy="6" r="1.8"/><circle cx="7" cy="12" r="1.8"/><path d="M5.7 4.5 10.3 5.6M11 7.6 8.2 10.7M4.6 5.7 6.4 10.3"/></svg>',
+    "documents": '<svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5h5l3 3v8H4zM9 2.5v3h3M6 8.5h4M6 11h4"/></svg>',
+    "entities": '<svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4" cy="4" r="1.8"/><circle cx="12" cy="6" r="1.8"/><circle cx="7" cy="12" r="1.8"/><path d="M5.7 4.5 10.3 5.6M11 7.6 8.2 10.7M4.6 5.7 6.4 10.3"/></svg>',
     "presentation": '<svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h11v7h-11zM8 10.5v3M5.5 13.5h5"/></svg>',
     "syndication": '<svg class="lineicon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4" cy="12" r="1.2"/><path d="M3 7.5A5.5 5.5 0 0 1 8.5 13M3 3.5A9.5 9.5 0 0 1 12.5 13"/></svg>',
 }
@@ -57,25 +57,25 @@ def render_center_tabs_html(
             '<button id="mobile-doclist-btn" type="button" class="mobile-doclist-btn" onclick="openDocDrawer()" title="${t:ws.list.open}" aria-label="${t:nav.list}"><span class="btn-icon" data-icon="list"></span> <span class="btn-label">${t:nav.list}</span></button>'
             '<nav id="centertabs" class="center-tabs" data-i18n-aria-label="nav.views">'
             f'<button id="centertab-home" type="button" class="center-tab-btn" aria-current="page" onclick="enterHome({{reason:\'nav\'}})" data-i18n-title="nav.home"><span class="btn-icon">{_CENTER_TAB_ICONS["home"]}</span> <span class="btn-label" data-i18n="nav.home">${{t:nav.home}}</span></button>'
-            f'<button id="centertab-reader" type="button" class="center-tab-btn" onclick="setCenterView(\'reader\')" data-i18n-title="ws.view.reader_title" data-i18n-aria-label="ws.view.reader" title="${{t:ws.view.reader_title}}" aria-label="${{t:ws.view.reader}}"><span class="btn-icon">{_CENTER_TAB_ICONS["reader"]}</span> <span class="btn-label" data-i18n="ws.view.reader">${{t:ws.view.reader}}</span></button>'
-            f'<button id="centertab-graph" type="button" class="center-tab-btn" onclick="setCenterView(\'graph\')" data-i18n-title="ws.view.graph_title" data-i18n-aria-label="nav.graph" title="${{t:ws.view.graph_title}}" aria-label="${{t:nav.graph}}"><span class="btn-icon">{_CENTER_TAB_ICONS["graph"]}</span> <span class="btn-label" data-i18n="nav.graph">${{t:nav.graph}}</span></button>'
+            f'<button id="centertab-documents" type="button" class="center-tab-btn" onclick="setCenterView(\'documents\')" data-i18n-title="ws.view.documents_title" data-i18n-aria-label="ws.view.documents" title="${{t:ws.view.documents_title}}" aria-label="${{t:ws.view.documents}}"><span class="btn-icon">{_CENTER_TAB_ICONS["documents"]}</span> <span class="btn-label" data-i18n="ws.view.documents">${{t:ws.view.documents}}</span></button>'
+            f'<button id="centertab-entities" type="button" class="center-tab-btn" onclick="setCenterView(\'entities\')" data-i18n-title="ws.view.entities_title" data-i18n-aria-label="nav.entities" title="${{t:ws.view.entities_title}}" aria-label="${{t:nav.entities}}"><span class="btn-icon">{_CENTER_TAB_ICONS["entities"]}</span> <span class="btn-label" data-i18n="nav.entities">${{t:nav.entities}}</span></button>'
             f'<button id="centertab-presentation" type="button" class="center-tab-btn" onclick="setCenterView(\'presentation\')" data-i18n-title="ws.view.presentation_title" data-i18n-aria-label="ws.view.presentation" title="${{t:ws.view.presentation_title}}" aria-label="${{t:ws.view.presentation}}"><span class="btn-icon">{_CENTER_TAB_ICONS["presentation"]}</span> <span class="btn-label" data-i18n="ws.view.presentation">${{t:ws.view.presentation}}</span></button>'
             f"{synd_link}"
             "</nav></div>"
         )
     if mode == "links":
         home_href = escape(workspace_href or "/", quote=True)
-        reader_href = escape(_with_view_path(workspace_href or "/", "read"), quote=True)
-        graph_href = escape(_with_view_path(workspace_href or "/", "graph"), quote=True)
+        documents_href = escape(_with_view_path(workspace_href or "/", "documents"), quote=True)
+        entities_href = escape(_with_view_path(workspace_href or "/", "entities"), quote=True)
         home_cur = ' aria-current="page"' if active == "home" else ""
-        reader_cur = ' aria-current="page"' if active == "reader" else ""
-        graph_cur = ' aria-current="page"' if active == "graph" else ""
+        documents_cur = ' aria-current="page"' if active == "documents" else ""
+        entities_cur = ' aria-current="page"' if active == "entities" else ""
         return (
             '<div class="center-tab-group" id="centertab-group">'
             '<nav id="centertabs" class="center-tabs" data-i18n-aria-label="nav.views">'
             f'<a id="centertab-home" class="center-tab-btn" href="{home_href}"{home_cur} data-i18n-title="nav.home" title="${{t:nav.home}}" aria-label="${{t:nav.home}}"><span class="btn-icon">{_CENTER_TAB_ICONS["home"]}</span> <span class="btn-label" data-i18n="nav.home">${{t:nav.home}}</span></a>'
-            f'<a id="centertab-reader" class="center-tab-btn" href="{reader_href}"{reader_cur} data-i18n-title="ws.view.reader_title" data-i18n-aria-label="ws.view.reader" title="${{t:ws.view.reader_title}}" aria-label="${{t:ws.view.reader}}"><span class="btn-icon">{_CENTER_TAB_ICONS["reader"]}</span> <span class="btn-label" data-i18n="ws.view.reader">${{t:ws.view.reader}}</span></a>'
-            f'<a id="centertab-graph" class="center-tab-btn" href="{graph_href}"{graph_cur} data-i18n-title="ws.view.graph_title" data-i18n-aria-label="nav.graph" title="${{t:ws.view.graph_title}}" aria-label="${{t:nav.graph}}"><span class="btn-icon">{_CENTER_TAB_ICONS["graph"]}</span> <span class="btn-label" data-i18n="nav.graph">${{t:nav.graph}}</span></a>'
+            f'<a id="centertab-documents" class="center-tab-btn" href="{documents_href}"{documents_cur} data-i18n-title="ws.view.documents_title" data-i18n-aria-label="ws.view.documents" title="${{t:ws.view.documents_title}}" aria-label="${{t:ws.view.documents}}"><span class="btn-icon">{_CENTER_TAB_ICONS["documents"]}</span> <span class="btn-label" data-i18n="ws.view.documents">${{t:ws.view.documents}}</span></a>'
+            f'<a id="centertab-entities" class="center-tab-btn" href="{entities_href}"{entities_cur} data-i18n-title="ws.view.entities_title" data-i18n-aria-label="nav.entities" title="${{t:ws.view.entities_title}}" aria-label="${{t:nav.entities}}"><span class="btn-icon">{_CENTER_TAB_ICONS["entities"]}</span> <span class="btn-label" data-i18n="nav.entities">${{t:nav.entities}}</span></a>'
             f"{synd_link}"
             "</nav></div>"
         )
@@ -87,7 +87,7 @@ def render_kb_picker_nav_html(
     *,
     selected_href: str = "",
 ) -> str:
-    """Build the unified navigation-based KB selector (`.theme-picker-wrap`) when >1 KB is selectable."""
+    """Build the unified navigation-based KB selector (`.kb-picker-wrap`) when >1 KB is selectable."""
     if len(items) <= 1:
         return ""
     selected = next((item for item in items if item[0] == selected_href), items[0])
@@ -98,11 +98,11 @@ def render_kb_picker_nav_html(
         for href, label in items
     )
     return (
-        '<div class="theme-picker-wrap" id="theme-picker-wrap" data-i18n-title="ws.bar.theme_title" title="${t:ws.bar.theme_title}">'
-        '<label for="theme-select" class="sr-only" data-i18n="nav.theme_select">${t:nav.theme_select}</label>'
-        '<div class="theme-select-control">'
-        f'<select id="theme-select" class="theme-select" data-appbar-kb-nav data-i18n-title="ws.bar.theme_title" data-i18n-aria-label="nav.theme_select" title="${{t:ws.bar.theme_title}}" aria-label="${{t:nav.theme_select}}">{options_html}</select>'
-        '<span class="theme-caret" aria-hidden="true">▾</span>'
+        '<div class="kb-picker-wrap" id="kb-picker-wrap" data-i18n-title="ws.bar.kb_title" title="${t:ws.bar.kb_title}">'
+        '<label for="kb-select" class="sr-only" data-i18n="nav.kb_select">${t:nav.kb_select}</label>'
+        '<div class="kb-select-control">'
+        f'<select id="kb-select" class="kb-select" data-appbar-kb-nav data-i18n-title="ws.bar.kb_title" data-i18n-aria-label="nav.kb_select" title="${{t:ws.bar.kb_title}}" aria-label="${{t:nav.kb_select}}">{options_html}</select>'
+        '<span class="kb-caret" aria-hidden="true">▾</span>'
         "</div></div>"
     )
 

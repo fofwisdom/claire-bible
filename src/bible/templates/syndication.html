@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="${html_lang}"><head><meta charset="utf-8"/>
+<html lang="${html_lang}" data-ui-style="default"><head><meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <meta name="color-scheme" content="light dark"/>
 <title>Claire Bible — Syndication (/syndication)</title>
@@ -15,7 +15,7 @@
 <meta name="theme-color" content="#0e1116"/>
 <!-- __GA_TAG__ -->
 <script>
-  (function(){ try{ var t=localStorage.getItem('claireTheme')||'light'; document.documentElement.setAttribute('data-theme', t); }catch(e){ document.documentElement.setAttribute('data-theme','light'); } })();
+  (function(){var s='light';try{var k=localStorage.getItem('claireColorScheme');if(k!=='dark'&&k!=='light'){var old=localStorage.getItem('claireTheme');if(old==='dark'||old==='light'){k=old;localStorage.setItem('claireColorScheme',old);localStorage.removeItem('claireTheme');}}if(k==='dark'||k==='light')s=k;}catch(_){}document.documentElement.setAttribute('data-color-scheme',s);var m=document.querySelector('meta[name="color-scheme"]');if(m)m.setAttribute('content',s);})();
 </script>
 <link rel="preconnect" href="https://fonts.googleapis.com"/>
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
@@ -422,12 +422,12 @@
     window.__CLAIRE_CONFIG = {
       sourceBaseUrl: '__SOURCE_BASE_URL__',
       githubRepository: '__GITHUB_REPOSITORY__',
-      themeMode: '__THEME_MODE__',
-      activeThemeId: __ACTIVE_THEME_ID__,
+      kbMode: '__KB_MODE__',
+      activeKbId: __ACTIVE_KB_ID__,
       authScope: '__AUTH_SCOPE__',
       isAdmin: __IS_ADMIN_VIEWER__,
       apiProviderAvailable: __API_PROVIDER_AVAILABLE__,
-      themes: __THEMES_JSON__
+      kbs: __KBS_JSON__
     };
   </script>
   <script src="/static/vendor/dompurify/purify.min.js" integrity="sha384-0wW2WsM7JTc/TTsxe+kNSzU+dvZH64ADzDeTAofsegjyZ0zHFqR13c2PNlRYidAV"></script>

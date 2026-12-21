@@ -876,7 +876,8 @@ def test_tier5_import_graph_bundle_merges_relation_triple_collisions_and_origin_
         assert json.loads(rel_ab["sources"]) == ["doc-f9-dst", "doc-f9-src"]
         assert json.loads(rel_ab["props"]) == {"dst_note": "existing", "src_note": "inferred"}
         assert rel_ab["valid_from"] == "2020-01-01T00:00:00Z"
-        assert rel_ab["valid_to"] == "2023-01-01T00:00:00Z"
+        # Unsupported RULE_TRANSITIVE_2HOP without a 2-hop chain is superseded during import reconciliation (commit 76a57eb9), so valid_to reflects only the asserted proposition.
+        assert rel_ab["valid_to"] == "2021-01-01T00:00:00Z"
 
         rel_cd = verify.execute("SELECT * FROM relations WHERE kb_id = 2 AND source_id = 'ec' AND type = 'uses' AND target_id = 'ed'").fetchone()
         assert rel_cd is not None
@@ -898,7 +899,10 @@ def test_tier5_import_graph_bundle_merges_relation_triple_collisions_and_origin_
         assert json.loads(rel_bd["sources"]) == ["doc-f9-dst", "doc-f9-src"]
 
         ab_props = [p for p in dbm.list_kb_propositions(verify, 2) if p["subject_entity_id"] == "ea" and p["predicate"] == "part_of" and p["object_entity_id"] == "eb"]
-        assert {p["origin"] for p in ab_props} == {"asserted", "rule_inferred"}
+        assert {p["origin"] for p in ab_props} == {"asserted"}
+        ab_props_all = [p for p in dbm.list_kb_propositions(verify, 2, include_superseded=True) if p["subject_entity_id"] == "ea" and p["predicate"] == "part_of" and p["object_entity_id"] == "eb"]
+        assert {p["origin"] for p in ab_props_all} == {"asserted", "rule_inferred"}
+        assert all(p["superseded_at"] is not None for p in ab_props_all if p["origin"] == "rule_inferred")
         rep = tbox_inference.reconcile_kb(verify, kb_id=2, dry_run=False)
         assert rep.backfilled_propositions == 0
 

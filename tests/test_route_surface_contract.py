@@ -76,13 +76,13 @@ SYSTEM = {
     "/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp",
     "/.well-known/oauth-authorization-server", "/oauth/register", "/oauth/authorize", "/oauth/token", "/oauth/revoke",
     "/oauth/device_authorization", "/device", "/api/v1/me/oauth/grants",
-    "/mcp", "/support/bundle/{token}", "/support/graph-bundle/{token}", "/setup", "/setup/link", "/login", "/logout", "/api/auth/reauth", "/api/locale", "/api/interaction-timing",
+    "/mcp", "/support/bundle/{token}", "/support/graph-bundle/{token}", "/setup", "/setup/link", "/login", "/logout", "/api/auth/reauth", "/api/locale", "/api/interaction-timing", "/api/ui-style",
     "/admin/accounts", "/api/admin/accounts", "/api/admin/accounts/email", "/api/admin/accounts/signup-trace",
     "/api/admin/usernames/retired", "/api/admin/usernames/release",
     "/invite/{code}",
     # The public account directory, in both modes (KNOWLEDGE_FEDERATION_DESIGN.md Section 8.3 rule 2)
     "/directory", "/tags/{tag}", "/about",
-    "/admin/server", "/api/admin/server", "/api/admin/server/mode", "/api/admin/server/invites", "/api/admin/server/languages", "/api/admin/server/log-retention", "/api/admin/server/crawling",
+    "/admin/server", "/api/admin/server", "/api/admin/server/mode", "/api/admin/server/invites", "/api/admin/server/languages", "/api/admin/server/log-retention", "/api/admin/server/crawling", "/api/admin/server/ui-style",
     "/api/admin/server-tier", "/api/admin/federation", "/api/admin/federation/reading", "/admin/federation",
     # The known servers and their moderation rules (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 10, unit FS7)
     "/api/admin/federation/servers", "/api/admin/federation/servers/{domain}", "/api/admin/federation/servers/{domain}/moderation", "/api/admin/federation/servers/{domain}/delivery-restart", "/api/admin/federation/servers/{domain}/read", "/api/admin/federation/servers/{domain}/purge",
@@ -142,6 +142,7 @@ ADMIN_KEYS = {
     ("POST", "/api/admin/server/invites"),
     ("PUT", "/api/admin/server/languages"),
     ("PUT", "/api/admin/server/log-retention"),
+    ("PUT", "/api/admin/server/ui-style"),
     *((m, "/api/admin/server/crawling") for m in ("GET", "HEAD", "PUT")),
     # LABORATORY_DESIGN.md: the laboratory area and its API.
     *((m, p) for p in ("/laboratory", "/laboratory/measurements", "/laboratory/shadows", "/api/admin/laboratory/runs", "/api/admin/laboratory/runs/{run_id}") for m in ("GET", "HEAD")),
@@ -337,6 +338,8 @@ def test_surfaces_modes_and_admin_access_match_design_table():
         ("GET", "/static/css/app.css", ("GET", "/static/{path:path}")),
         ("head", "/static/app.js", ("HEAD", "/static/{path:path}")),
         ("GET", "/graph", ("GET", "/graph")),
+        ("GET", "/entities", ("GET", "/entities")),
+        ("GET", "/documents", ("GET", "/documents")),
     ],
 )
 def test_path_parameter_keys_are_compiled(method, path, key):
@@ -348,6 +351,7 @@ def test_path_parameter_lookup_is_fail_closed():
     assert security.lookup_route_rule("GET", "/static") is None
     assert security.lookup_route_rule("GET", "/imagesx/a.png") is None
     assert security.lookup_route_rule("GET", "/nope") is None
+    assert security.lookup_route_rule("GET", "/read") is None
     # 매개변수 키 문자열 자체는 정확 키 표에 없다(매개변수 표에서만 찾는다).
     assert ("GET", "/images/{filename:path}") not in security._EXACT_ROUTE_POLICY
     param_keys = {(m, p) for (m, p) in security.ROUTE_POLICY if "{" in p}

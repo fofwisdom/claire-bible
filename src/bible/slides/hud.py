@@ -36,7 +36,7 @@ HUD_SNIPPET = """
   font-size: 13px;
   color: #1f2328;
 }
-[data-theme="dark"] .cb-hud, body.theme-dark .cb-hud {
+[data-color-scheme="dark"] .cb-hud, body.theme-dark .cb-hud {
   background: rgba(14, 17, 22, 0.88);
   border-bottom: 1px solid rgba(255, 255, 255, 0.12);
   color: #c9d1d9;
@@ -57,7 +57,7 @@ HUD_SNIPPET = """
   color: var(--cb-accent-blue, #0969da);
   letter-spacing: 0.05em;
 }
-[data-theme="dark"] .cb-hud-center, body.theme-dark .cb-hud-center {
+[data-color-scheme="dark"] .cb-hud-center, body.theme-dark .cb-hud-center {
   color: #58a6ff;
 }
 .cb-hud-btn {
@@ -74,7 +74,7 @@ HUD_SNIPPET = """
   gap: 4px;
   transition: all 0.15s ease;
 }
-[data-theme="dark"] .cb-hud-btn, body.theme-dark .cb-hud-btn {
+[data-color-scheme="dark"] .cb-hud-btn, body.theme-dark .cb-hud-btn {
   background: rgba(255, 255, 255, 0.08);
   border: 1px solid rgba(255, 255, 255, 0.15);
   color: #f0f6fc;
@@ -84,7 +84,7 @@ HUD_SNIPPET = """
   border-color: #0969da;
   color: #0969da;
 }
-[data-theme="dark"] .cb-hud-btn:hover, body.theme-dark .cb-hud-btn:hover {
+[data-color-scheme="dark"] .cb-hud-btn:hover, body.theme-dark .cb-hud-btn:hover {
   background: rgba(88, 166, 255, 0.2);
   border-color: #58a6ff;
   color: #ffffff;
@@ -113,7 +113,7 @@ HUD_SNIPPET = """
   z-index: 100000;
   font-size: 12px;
 }
-[data-theme="dark"] .cb-hud-sharebox, body.theme-dark .cb-hud-sharebox {
+[data-color-scheme="dark"] .cb-hud-sharebox, body.theme-dark .cb-hud-sharebox {
   background: rgba(22, 27, 34, 0.96);
   border-color: #58a6ff;
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
@@ -129,7 +129,7 @@ HUD_SNIPPET = """
   font-family: var(--cb-font-mono, 'D2Coding', monospace);
   outline: none;
 }
-[data-theme="dark"] .cb-hud-sharebox input, body.theme-dark .cb-hud-sharebox input {
+[data-color-scheme="dark"] .cb-hud-sharebox input, body.theme-dark .cb-hud-sharebox input {
   background: rgba(13, 17, 23, 0.9);
   border-color: rgba(255, 255, 255, 0.2);
   color: #f0f6fc;
@@ -174,7 +174,7 @@ HUD_SNIPPET = """
   pointer-events: none;
   transition: opacity 0.3s ease, background 0.2s ease;
 }
-[data-theme="dark"] .cb-v-dots, body.theme-dark .cb-v-dots {
+[data-color-scheme="dark"] .cb-v-dots, body.theme-dark .cb-v-dots {
   background: rgba(22, 27, 34, 0.65);
   border-color: rgba(255, 255, 255, 0.1);
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
@@ -187,7 +187,7 @@ HUD_SNIPPET = """
   opacity: 1;
   background: rgba(255, 255, 255, 0.9);
 }
-[data-theme="dark"] .cb-v-dots.visible:hover {
+[data-color-scheme="dark"] .cb-v-dots.visible:hover {
   background: rgba(22, 27, 34, 0.95);
 }
 .cb-v-dot {
@@ -202,7 +202,7 @@ HUD_SNIPPET = """
   border: 1px solid transparent;
   outline: none;
 }
-[data-theme="dark"] .cb-v-dot {
+[data-color-scheme="dark"] .cb-v-dot {
   background: rgba(201, 209, 217, 0.35);
 }
 .cb-v-dot:hover {
@@ -216,7 +216,7 @@ HUD_SNIPPET = """
   background: var(--cb-accent-blue, #0969da);
   box-shadow: 0 0 6px rgba(9, 105, 218, 0.45);
 }
-[data-theme="dark"] .cb-v-dot.active {
+[data-color-scheme="dark"] .cb-v-dot.active {
   background: var(--cb-accent-blue, #58a6ff);
   box-shadow: 0 0 8px rgba(88, 166, 255, 0.45);
 }
@@ -233,7 +233,7 @@ HUD_SNIPPET = """
     background: #ffffff !important;
     color: #1f2328 !important;
   }
-  [data-theme="dark"] html, [data-theme="dark"] body, [data-theme="dark"] .reveal {
+  [data-color-scheme="dark"] html, [data-color-scheme="dark"] body, [data-color-scheme="dark"] .reveal {
     background: #0e1116 !important;
     color: #d7dbe0 !important;
   }
@@ -288,7 +288,7 @@ html.is-embedded #cb-hud, body.is-embedded #cb-hud {
   // The deck is on another origin than the workspace (usercontent host or sandbox), so the parent page sends its theme with postMessage ('cb-theme-change'). Before that message the system setting decides.
   let themeFromParent = false;
   function applyTheme(theme) {
-    document.documentElement.setAttribute('data-theme', theme);
+    document.documentElement.setAttribute('data-color-scheme', theme);
     if (theme === 'dark') {
       document.documentElement.classList.add('theme-dark');
       document.body.classList.add('theme-dark');

@@ -73,7 +73,7 @@ vm.createContext(context);
 vm.runInContext("Object.defineProperty(globalThis, 'OPEN_ITEM', {{get(){{ const n = new URLSearchParams(window.location.search).get('node'); return n ? {{kind: 'entity', id: n}} : {{kind: '', id: ''}}; }}}});", context);
 
 // Extract helper functions
-const funcMatch = code.match(/function isPwaOrMobileLaunch\\(\\)[\\s\\S]*?var initialDefaultToReader = shouldDefaultToReader\\(null\\);/);
+const funcMatch = code.match(/function isPwaOrMobileLaunch\\(\\)[\\s\\S]*?var initialDefaultToDocuments = shouldDefaultToDocuments\\(null\\);/);
 if (!funcMatch) throw new Error('Helpers not found in app.js');
 vm.runInContext(funcMatch[0], context);
 vm.runInContext({json.dumps(setup_js)}, context);
@@ -181,7 +181,7 @@ def test_query_param_parsing_and_precedence(search_string: str, is_compact: bool
     window.matchMedia = (q) => ({{ matches: q.includes('max-width: 900px') && {str(is_compact).lower()} }});
     window.navigator.standalone = false;
     """
-    actual = _eval_app_js(setup, "shouldDefaultToReader(null)")
+    actual = _eval_app_js(setup, "shouldDefaultToDocuments(null)")
     assert actual is expected_result
 
 
@@ -224,7 +224,7 @@ def test_stats_ingest_data_matrix_edge_cases(stats_obj: Any, expected_default_re
     window.navigator.standalone = false;
     """
     stats_json = json.dumps(stats_obj)
-    actual = _eval_app_js(setup, f"shouldDefaultToReader({stats_json})")
+    actual = _eval_app_js(setup, f"shouldDefaultToDocuments({stats_json})")
     assert actual is expected_default_reader
 
 

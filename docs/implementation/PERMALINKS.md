@@ -172,7 +172,7 @@ The public REST route `GET /api/v1/kbs/{kb}/documents/{doc_id}/export` is not ch
 | `GET {workspace}?doc={document ID}` and `?node={entity ID}` | 404 (the query is not an old link any more) |
 | `GET /document/raw?id=` | 404. Use `/silvercord/{token}/raw` (Section 3.1d) |
 | `GET /document/export?id=&format=` | 404. Use `/silvercord/{token}/export/{format}` (Section 3.1e) |
-| `GET {workspace}/read/{doc_id}` and `GET {workspace}/graph/{entity_id}` | 404. The Workspace shows the permalink of the open item (Section 6.1); the section paths `{workspace}/read` and `{workspace}/graph` stay |
+| `GET {workspace}/read`, `GET {workspace}/read/{doc_id}`, HTML `GET {workspace}/graph`, and `GET {workspace}/graph/{entity_id}` | 404. Retired routes. Canonical workspace section paths are `{workspace}/documents` and `{workspace}/entities`; `GET /{ns}/graph` stays the JSON graph-data API on User Home and Shared KBs (404 on `/themes/{number}/graph`). The Workspace shows the permalink of the open item (Section 6.1) |
 | `GET /p/presentation?s=` and `?id=` | Sealed: 410 from `presentation_page` in `src/claire/api/server.py`, 404 from `src/claire/api/usercontent.py`. A later presentation is mounted at `/silvercord/{token}/presentation` (`PR-D2`) |
 
 The public REST routes `/api/v1/kbs/{kb}/documents/{doc_id}/{raw,export}` are not changed.
@@ -194,5 +194,5 @@ The public REST routes `/api/v1/kbs/{kb}/documents/{doc_id}/{raw,export}` are no
 ## 6. Workspace single-URL behavior (`U7`, `PR-D1`)
 
 - **[code]** In the Workspace (`src/bible/static/js/app.js`: `syncItemAddressBar`, `workspaceRouteForState`, `rememberItemAddress`, `bootItemUrlHold`; `src/bible/static/js/graph/workspace_controller.js`: `isShareRoutePath`), opening a document updates the address bar to `/silvercord/{token}` (`address.path` from `GET /document`), and selecting an entity updates it to `/entity/{token}` (`address.path` from `GET /node`) while keeping graph view parameters (`?lens=&trail=&layers=&anchor=&pair=`). `isShareRoutePath` allows graph query params on `/entity/{token}` only in the Workspace view (`meta[name="claire-open-item"]` starting with `"entity:"`).
-- **[code]** Closing a document or clearing entity selection returns the address bar to the section path (`/{ns}/`, `/{ns}/read`, or `/{ns}/graph`). Item-level `/{ns}/read/{doc_id}` and `/{ns}/graph/{entity_id}` routes are retired (404).
+- **[code]** Closing a document or clearing entity selection returns the address bar to the section path (`/{ns}/`, `/{ns}/documents`, or `/{ns}/entities`). Legacy `/read`, HTML `/graph`, item-level `/{ns}/read/{doc_id}`, and `/{ns}/graph/{entity_id}` routes are retired (404).
 - **[code]** Browser Back/Forward (`popstate`) restores Workspace state from `history.state` during the session. A full reload (F5) on `/silvercord/{token}` opens the unified Silvercord document view (with the `/silvercord/{token}/workspace` action for readable callers); a full reload on `/entity/{token}` opens the KB graph focused on that entity.

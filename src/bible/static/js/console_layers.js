@@ -153,14 +153,14 @@
     if (this.scope === "personal") {
       var username = this.bs && this.bs.account && this.bs.account.username;
       var base = username ? "/@" + encodeURIComponent(username) + "/" : "/";
-      return base + "graph/" + encodeURIComponent(entityId) + "?layers=1";
+      return base + "entities?anchor=" + encodeURIComponent(entityId) + "&layers=1";
     }
-    return this.kb ? kbHref(this.kb).replace(/\/?$/, "/") + "graph/" + encodeURIComponent(entityId) + "?layers=1" : "";
+    return this.kb ? kbHref(this.kb).replace(/\/?$/, "/") + "entities?anchor=" + encodeURIComponent(entityId) + "&layers=1" : "";
   };
 
   Panel.prototype.targetEntityHref = function (targetKbNumber, entityId) {
     if (!targetKbNumber || !entityId) return "";
-    return kbHref(targetKbNumber).replace(/\/?$/, "/") + "graph/" + encodeURIComponent(entityId) + "?layers=1";
+    return kbHref(targetKbNumber).replace(/\/?$/, "/") + "entities?anchor=" + encodeURIComponent(entityId) + "&layers=1";
   };
 
   Panel.prototype.entityLinkHtml = function (href, name, type) {

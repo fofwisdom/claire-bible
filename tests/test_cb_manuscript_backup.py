@@ -935,9 +935,11 @@ def test_backup_skips_symlinks_under_data_cache_and_rejects_outside_cache(tmp_pa
     artifacts = _visible_artifacts(root)
     assert len(artifacts) == 1
     manifest = _read_manifest(artifacts[0])
+    entries = manifest["entries"]
+    assert isinstance(entries, list)
     assert all(
         not str(entry["path"]).startswith("data/cache")
-        for entry in manifest["entries"]  # type: ignore[index]
+        for entry in entries
     )
 
     # Symlinks outside data/cache must still fail closed.
@@ -987,9 +989,11 @@ def test_backup_and_restore_include_client_db_and_auth_db(tmp_path: Path) -> Non
     artifacts = _visible_artifacts(root)
     assert len(artifacts) == 1
     manifest = _read_manifest(artifacts[0])
+    entries = manifest["entries"]
+    assert isinstance(entries, list)
     entry_paths = {
         str(entry["path"])
-        for entry in manifest["entries"]  # type: ignore[index]
+        for entry in entries
         if isinstance(entry, dict) and entry.get("type") == "file"
     }
     assert "data/client.db" in entry_paths

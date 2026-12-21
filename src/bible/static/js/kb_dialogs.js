@@ -36,7 +36,7 @@
     var html = '<span class="claire-hint" data-contrib-preview="' + esc(docId) + '" data-preview-state="' + (preview.refusal ? "refused" : "go") + '"' + (preview.refusal ? ' data-preview-refusal="' + esc(preview.refusal) + '"' : "") + ">" + esc(text) + "</span>";
     if (!preview.refusal && preview.dropped > 0) {
       var baseHome = String(homeHref || "/").replace(/\/+$/, "") + "/";
-      var openHref = baseHome + "read/" + encodeURIComponent(docId);
+      var openHref = baseHome + "documents";
       html += '<div class="claire-note warn" data-projection-notice="' + esc(docId) + '" style="margin-top:4px">' +
         '<span>' + esc(t("kb.dlg.preview_projection_notice", { dropped: preview.dropped })) + '</span>' +
         '<a class="claire-btn sec claire-btn-sm" href="' + esc(openHref) + '">' + esc(t("kb.dlg.preview_open_doc")) + "</a></div>";

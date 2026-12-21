@@ -114,14 +114,14 @@ function removeAccountStorage(key) {
 const TYPE_COLORS = (window.ClaireLocalGraph && window.ClaireLocalGraph.TYPE_COLORS) || {Tool:'#1f6feb',Framework:'#8957e5',Model:'#bf3989',Paper:'#bf8700',Article:'#1a7f37',Repo:'#1b7c83',Concept:'#cf222e',Person:'#bc4c00',Org:'#9a6700',Event:'#0969da',Place:'#6e8b00',CreativeWork:'#a626a4',PhysicalObject:'#7d5a3c',Note:'#6e7781'};
 const DIM = 0.16;
 // Graph canvases read live CSS custom properties from theme.css and fall back to these defaults.
-const THEMES = {
+const COLOR_SCHEMES = {
   light:{nodeFont:'#1f2328', edge:'#c4ccd6', edgeHi:'#1a7f37', nodeBorder:'#d0d7de', lit:'#0969da'},
   dark: {nodeFont:'#d7dbe0', edge:'#3a4250', edgeHi:'#7ee787', nodeBorder:'#2a2f37', lit:'#ffffff'},
 };
-function curTheme(){ return document.documentElement.getAttribute('data-theme')==='dark'?'dark':'light'; }
-function resolveGraphTheme(theme){
-  const key = theme === 'dark' ? 'dark' : 'light';
-  const base = THEMES[key] || THEMES.light;
+function curColorScheme(){ return document.documentElement.getAttribute('data-color-scheme')==='dark'?'dark':'light'; }
+function resolveGraphTheme(scheme){
+  const key = (scheme === 'dark' || scheme === 'light') ? scheme : curColorScheme();
+  const base = COLOR_SCHEMES[key] || COLOR_SCHEMES.light;
   const docEl = typeof document !== 'undefined' ? document.documentElement : null;
   if(typeof getComputedStyle !== 'function' || !docEl) return Object.assign({}, base);
   const cs = getComputedStyle(docEl);
@@ -137,15 +137,15 @@ function resolveGraphTheme(theme){
     lit: tok('--graph-lit', base.lit),
   };
 }
-let activeGraphTheme = resolveGraphTheme(curTheme());
-function T(){ return activeGraphTheme || resolveGraphTheme(curTheme()); }
+let activeGraphTheme = resolveGraphTheme(curColorScheme());
+function T(){ return activeGraphTheme || resolveGraphTheme(curColorScheme()); }
 
 // --- 반응형 환경 감지 & 작업영역 상태 (최상단 안전 선언) ---
 const mobileMQ = window.matchMedia('(max-width:720px)');
 const compactMQ = window.matchMedia('(max-width:1100px)');
 const toolbarMQ = window.matchMedia('(max-width:1500px)');
 const reducedMotionMQ = window.matchMedia('(prefers-reduced-motion:reduce)');
-const paneNames=['docs','graph'];
+const paneNames=['docs','entities'];
 function isPwaOrMobileLaunch() {
   try {
     var isCompact = !!(window.matchMedia && window.matchMedia('(max-width: 900px)').matches);
@@ -164,8 +164,7 @@ function isPwaOrMobileLaunch() {
 function requestedUrlView(search = window.location.search) {
   try {
     var v = (new URLSearchParams(search || '').get('view') || '').trim().toLowerCase();
-    if (v === 'entities') return 'graph';
-    return (v === 'home' || v === 'reader' || v === 'graph' || v === 'presentation') ? v : '';
+    return (v === 'home' || v === 'documents' || v === 'entities' || v === 'presentation') ? v : '';
   } catch (_) {
     return '';
   }
@@ -189,15 +188,15 @@ function parseWorkspaceRoute(pathname = window.location.pathname, search = windo
   if (p.startsWith(base)) {
     const rel = p.slice(base.length).replace(/\/+$/, '');
     // Only the section routes exist (`PR-D1`). The item is in the permalink (`/silvercord/{token}`, `/entity/{token}`) or in `history.state`, never in `/{ns}/read/{doc_id}` or `/{ns}/graph/{entity_id}`.
-    if (rel === 'read') return { view: 'reader', docId: null, nodeId: null, dock: dockParam, dockView: dockViewParam };
-    if (rel === 'graph' || rel === 'entities') return { view: 'graph', docId: null, nodeId: null, dock: dockParam, dockView: dockViewParam };
+    if (rel === 'documents') return { view: 'documents', docId: null, nodeId: null, dock: dockParam, dockView: dockViewParam };
+    if (rel === 'entities') return { view: 'entities', docId: null, nodeId: null, dock: dockParam, dockView: dockViewParam };
   }
   const reqView = requestedUrlView(search);
   if (!reqView && !isShare && search) {
     try {
       const sp = new URLSearchParams(search);
       if (sp.has('trail') || sp.has('lens') || sp.has('anchor') || sp.has('pair')) {
-        return { view: 'graph', docId: null, nodeId: null, dock: dockParam || 'open', dockView: dockViewParam || 'graph' };
+        return { view: 'entities', docId: null, nodeId: null, dock: dockParam || 'open', dockView: dockViewParam || 'graph' };
       }
     } catch (_) {}
   }
@@ -206,10 +205,10 @@ function parseWorkspaceRoute(pathname = window.location.pathname, search = windo
 
 const INITIAL_ROUTE = parseWorkspaceRoute(window.location.pathname, window.location.search);
 
-function shouldDefaultToReader(stats) {
+function shouldDefaultToDocuments(stats) {
   var urlView = parseWorkspaceRoute(window.location.pathname, window.location.search).view;
-  if (urlView === 'reader') return true;
-  if (urlView === 'graph' || urlView === 'home' || urlView === 'presentation') return false;
+  if (urlView === 'documents') return true;
+  if (urlView === 'entities' || urlView === 'home' || urlView === 'presentation') return false;
   if (/^\/@[^/]+\/(followers|following)\/?$/.test(window.location.pathname || '')) return false;
   if (OPEN_ITEM.kind === 'entity') return false;
   var hasActiveIngest = false;
@@ -232,16 +231,16 @@ function switchView(mode) {
   }
 }
 
-var initialDefaultToReader = shouldDefaultToReader(null);
-// The first view is the home overview (design HD1). An explicit route or ?view= query takes precedence, followed by a narrow/installed reader default or a link to a node.
+var initialDefaultToDocuments = shouldDefaultToDocuments(null);
+// The first view is the home overview (design HD1). An explicit route or ?view= query takes precedence, followed by a narrow/installed documents default or a link to a node.
 function initialCenterView(){
   var urlView = INITIAL_ROUTE.view;
   if(urlView) return urlView;
-  if(initialDefaultToReader) return 'reader';
-  if(OPEN_ITEM.kind === 'entity') return 'graph';
+  if(initialDefaultToDocuments) return 'documents';
+  if(OPEN_ITEM.kind === 'entity') return 'entities';
   return 'home';
 }
-let activePane='graph', detailOpen=false, centerView=initialCenterView(), drawerOpen=false;
+let activePane='entities', detailOpen=false, centerView=initialCenterView(), drawerOpen=false;
 let detailReturnFocus=null, docSearchActive=false, serverSearchResults=null;
 let graphCamera = null, preservingGraphCamera = false, netBusy = false;
 let isDraggingNode = false;
@@ -276,7 +275,7 @@ function isWebUrl(u){ return !!u && /^https?:\/\//i.test(String(u).trim()); }
 
 // --- Knowledge base selector state and fetch helpers ---
 function isMultiThemeEnabled(){
-  return Boolean(window.__CLAIRE_CONFIG && window.__CLAIRE_CONFIG.themeMode === 'multi');
+  return Boolean(window.__CLAIRE_CONFIG && window.__CLAIRE_CONFIG.kbMode === 'multi');
 }
 
 function getThemeKey(t){
@@ -289,10 +288,10 @@ function getThemeKey(t){
 }
 
 let availableThemes = (function(){
-  if(window.__CLAIRE_CONFIG && Array.isArray(window.__CLAIRE_CONFIG.themes) && window.__CLAIRE_CONFIG.themes.length){
-    return window.__CLAIRE_CONFIG.themes;
+  if(window.__CLAIRE_CONFIG && Array.isArray(window.__CLAIRE_CONFIG.kbs) && window.__CLAIRE_CONFIG.kbs.length){
+    return window.__CLAIRE_CONFIG.kbs;
   }
-  return [{id: 0, seq: 0, number: '0', label: tr("ws.bar.theme_default"), description: tr("ws.bar.theme_default_desc"), is_personal: true}];
+  return [{id: 0, seq: 0, number: '0', label: tr("ws.bar.kb_default"), description: tr("ws.bar.kb_default_desc"), is_personal: true}];
 })();
 
 function findTheme(themeRef){
@@ -349,10 +348,10 @@ function kbHomePath(themeKey){
 function kbViewPath(themeKey, view, opts = {}){
   const base = kbHomePath(themeKey);
   const v = String(view || 'home').toLowerCase();
-  if(v === 'reader'){
-    return base + 'read';
+  if(v === 'documents'){
+    return base + 'documents';
   }
-  if(v === 'graph' || v === 'entities'){
+  if(v === 'entities'){
     const sp = new URLSearchParams();
     const dockOpen = (opts.dockOpen !== undefined) ? Boolean(opts.dockOpen) : Boolean(typeof entityDockOpen !== 'undefined' && entityDockOpen);
     const dockView = opts.dockView || (typeof WG === 'function' && WG() && typeof WG().getDockView === 'function' ? WG().getDockView() : 'graph');
@@ -360,7 +359,7 @@ function kbViewPath(themeKey, view, opts = {}){
     else sp.set('dock', 'closed');
     if(dockView && dockView !== 'graph') sp.set('dockView', dockView);
     const qs = sp.toString();
-    return base + 'graph' + (qs ? ('?' + qs) : '');
+    return base + 'entities' + (qs ? ('?' + qs) : '');
   }
   return base;
 }
@@ -398,11 +397,11 @@ async function fetchThemes(){
 }
 
 function renderThemeSelector(){
-  const sel = document.getElementById('theme-select');
-  const wrap = document.getElementById('theme-picker-wrap');
-  const ctrl = document.getElementById('theme-select-control');
-  const plainDisplay = document.getElementById('theme-plain-display');
-  const plainLabel = document.getElementById('theme-plain-label');
+  const sel = document.getElementById('kb-select');
+  const wrap = document.getElementById('kb-picker-wrap');
+  const ctrl = document.getElementById('kb-select-wrap');
+  const plainDisplay = document.getElementById('kb-plain-display');
+  const plainLabel = document.getElementById('kb-plain-label');
   if(!sel) return;
   if(THEME_WORKSPACE){
     if(wrap){ wrap.style.display = 'inline-flex'; wrap.title = THEME_WORKSPACE.label || ''; }
@@ -414,7 +413,7 @@ function renderThemeSelector(){
   }
 
   if(!availableThemes || !availableThemes.length){
-    availableThemes = [{id: 0, seq: 0, number: '0', label: tr("ws.bar.theme_default"), description: tr("ws.bar.theme_default_desc"), is_personal: true}];
+    availableThemes = [{id: 0, seq: 0, number: '0', label: tr("ws.bar.kb_default"), description: tr("ws.bar.kb_default_desc"), is_personal: true}];
   }
 
   const current = findTheme(activeThemeId) || availableThemes[0];
@@ -425,10 +424,10 @@ function renderThemeSelector(){
   // 일반 접속 시: 싱글 테마 모드이거나 테마가 1개뿐인 경우 숨김, 멀티 테마일 때 드롭다운 박스 표시
   if(wrap){
     wrap.style.display = (isMultiThemeEnabled() && availableThemes.length > 1) ? 'inline-flex' : 'none';
-    wrap.title = tr("ws.bar.theme_title");
+    wrap.title = tr("ws.bar.kb_title");
   }
-  sel.title = tr("ws.bar.theme_title");
-  sel.setAttribute('aria-label', tr("nav.theme_select"));
+  sel.title = tr("ws.bar.kb_title");
+  sel.setAttribute('aria-label', tr("nav.kb_select"));
   if(ctrl) ctrl.style.display = 'inline-flex';
   if(plainDisplay) plainDisplay.style.display = 'none';
 
@@ -458,14 +457,14 @@ function syncPresentationFeatureUI(){
 }
 
 function syncThemeSelectorUI(){
-  const sel = document.getElementById('theme-select');
-  const plainLabel = document.getElementById('theme-plain-label');
+  const sel = document.getElementById('kb-select');
+  const plainLabel = document.getElementById('kb-plain-label');
   if(sel){
     sel.value = String(activeThemeId);
   }
   const current = findTheme(activeThemeId);
   if(current){
-    if(plainLabel) plainLabel.textContent = current.label || tr("ws.bar.theme_default");
+    if(plainLabel) plainLabel.textContent = current.label || tr("ws.bar.kb_default");
   }
   syncPresentationFeatureUI();
 }
@@ -473,7 +472,7 @@ function syncThemeSelectorUI(){
 function renderThemeOptions(selectedId){
   const themes = (availableThemes && availableThemes.length)
     ? availableThemes
-    : [{id: 0, seq: 0, number: '0', label: tr("ws.bar.theme_default"), description: tr("ws.bar.theme_default_desc")}];
+    : [{id: 0, seq: 0, number: '0', label: tr("ws.bar.kb_default"), description: tr("ws.bar.kb_default_desc")}];
   const activeId = selectedId !== undefined ? String(selectedId) : String(activeThemeId);
   return themes.map(t => {
     const key = getThemeKey(t);
@@ -515,7 +514,7 @@ async function loadThemeDocuments(){
         if(!currentDoc || currentDoc !== docFromUrl){
           if(routeDocId && docFromUrl === routeDocId){
             initialRouteDocDone = true;
-            if(centerView === 'reader' && !hasDocOpen && typeof openReader === 'function'){
+            if(centerView === 'documents' && !hasDocOpen && typeof openReader === 'function'){
               openReader(routeDocId, false);
             }
           } else if(typeof selectDoc === 'function'){
@@ -526,10 +525,10 @@ async function loadThemeDocuments(){
         }
       } else if(routeDocId){
         initialRouteDocDone = true;
-        if(centerView === 'reader' && !hasDocOpen && typeof openReader === 'function'){
+        if(centerView === 'documents' && !hasDocOpen && typeof openReader === 'function'){
           openReader(routeDocId, false);
         }
-      } else if(typeof centerView !== 'undefined' && centerView === 'reader' && !hasDocOpen){
+      } else if(typeof centerView !== 'undefined' && centerView === 'documents' && !hasDocOpen){
         const firstDocId = allDocs[0].id;
         if(typeof openReader === 'function'){
           openReader(firstDocId, false);
@@ -538,7 +537,7 @@ async function loadThemeDocuments(){
     } else if(!initialRouteDocDone && INITIAL_ROUTE.docId){
       initialRouteDocDone = true;
       const currentDoc = (typeof curReaderDoc !== 'undefined' && curReaderDoc) || activeDoc;
-      if(centerView === 'reader' && !currentDoc && typeof openReader === 'function'){
+      if(centerView === 'documents' && !currentDoc && typeof openReader === 'function'){
         openReader(INITIAL_ROUTE.docId, false);
       }
     }
@@ -562,7 +561,7 @@ async function reloadThemeData(resetCamera = true){
   }
 }
 
-async function switchKnowledgeTheme(themeId){
+async function switchKnowledgeBase(themeId){
   if(!isMultiThemeEnabled()) return;
   const ref = String(themeId ?? '').trim();
   if(!ref) return;
@@ -617,8 +616,8 @@ function syncItemAddressBar(kind, id){
   if(!id) return;
   const sid = String(id);
   if(kind === 'doc'){
-    if(centerView !== 'reader' || String((typeof curReaderDoc !== 'undefined' && curReaderDoc) || activeDoc || '') !== sid) return;
-  } else if(centerView !== 'graph' || String(selectedNodeId || '') !== sid){
+    if(centerView !== 'documents' || String((typeof curReaderDoc !== 'undefined' && curReaderDoc) || activeDoc || '') !== sid) return;
+  } else if(centerView !== 'entities' || String(selectedNodeId || '') !== sid){
     return;
   }
   if(String(OPEN_ITEM.id) === sid) bootItemUrlHold = false;
@@ -629,14 +628,14 @@ function workspaceRouteForState(st){
   const p = window.location.pathname || '/';
   if(p.startsWith('/p/')) return { url: null, permalink: null };
   const onPermalinkPage = p.startsWith('/silvercord/') || p.startsWith('/entity/');
-  const stItem = st.centerView === 'reader' ? st.docId : (st.centerView === 'graph' ? st.nodeId : null);
+  const stItem = st.centerView === 'documents' ? st.docId : (st.centerView === 'entities' ? st.nodeId : null);
   if(bootItemUrlHold && onPermalinkPage){
     if(!stItem || String(stItem) === String(OPEN_ITEM.id)) return { url: null, permalink: null };
     bootItemUrlHold = false;
   }
   const sp = new URLSearchParams(window.location.search || '');
   sp.delete('view');
-  if(st.centerView !== 'graph'){
+  if(st.centerView !== 'entities'){
     sp.delete('layers');
     sp.delete('trail');
     sp.delete('lens');
@@ -649,23 +648,23 @@ function workspaceRouteForState(st){
   let permalink = null;
   let pending = false;
   let keepQuery = true;
-  if(st.centerView === 'reader'){
+  if(st.centerView === 'documents'){
     const known = st.docId ? itemPermalinkPath('doc', st.docId) : '';
     if(known){
       permalink = known;
       targetPath = known;
       keepQuery = false;
     } else {
-      targetPath = base + 'read';
+      targetPath = base + 'documents';
       pending = known === undefined;
     }
-  } else if(st.centerView === 'graph'){
+  } else if(st.centerView === 'entities'){
     const known = st.nodeId ? itemPermalinkPath('node', st.nodeId) : '';
     if(known){
       permalink = known;
       targetPath = known;
     } else {
-      targetPath = base + 'graph';
+      targetPath = base + 'entities';
       pending = known === undefined;
     }
   } else if(st.centerView === 'presentation'){
@@ -726,7 +725,7 @@ function pushAppHistory(patch = {}){
         virtPath = '/doc/' + next.docId;
       } else if(next.nodeId){
         virtPath = '/node/' + next.nodeId;
-      } else if(next.pane && next.pane !== 'graph'){
+      } else if(next.pane && next.pane !== 'entities'){
         virtPath = '/' + next.pane;
       }
       window.gtag('event', 'page_view', {
@@ -814,13 +813,13 @@ function hasContext(){
   // A form or a result in the panel (ingest, regenerate, research, synthesis) is a context in each view, also in the home view.
   if(contextPinned || selectedNodeId) return true;
   if(centerView === 'home') return false;
-  return Boolean(activeDoc || curReaderDoc || centerView === 'graph');
+  return Boolean(activeDoc || curReaderDoc || centerView === 'entities');
 }
 function isContextOpen(){ return hasContext() && contextUserOpen; }
 function setContextUserOpen(open){
   contextUserOpen = Boolean(open);
   try{ setAccountStorage('claireContextOpen', contextUserOpen ? 'true' : 'false'); }catch(_){}
-  if(contextUserOpen && centerView === 'graph' && !selectedNodeId && typeof renderGraphInsights === 'function'){
+  if(contextUserOpen && centerView === 'entities' && !selectedNodeId && typeof renderGraphInsights === 'function'){
     renderGraphInsights();
   }
   syncWorkspaceLayout();
@@ -846,7 +845,7 @@ const DOCK_ICON_MAXIMIZE_D = 'M9.5 2.5h4v4M13.5 2.5 9 7M6.5 13.5h-4v-4M2.5 13.5 
 const DOCK_ICON_RESTORE_D = 'M9 7h4V3M9 7l4.5-4.5M7 9H3v4M7 9l-4.5 4.5';
 
 function setDockWidthToggleIcon(maximized){
-  const svg = document.getElementById('dock-width-toggle-icon');
+  const svg = document.getElementById('dock-maximize-toggle-icon');
   if(!svg) return;
   let path = svg.querySelector('path');
   if(!path){
@@ -863,12 +862,12 @@ function syncEntityDockUI(){
   const entwsEl = document.getElementById('entity-workspace');
   const toggleBtn = document.getElementById('toggle-entity-dock-btn');
   const toggleLbl = document.getElementById('toggle-entity-dock-label');
-  const widthBtn = document.getElementById('dock-width-toggle');
-  const onGraph = (centerView === 'graph');
+  const widthBtn = document.getElementById('dock-maximize-toggle');
+  const onGraph = (centerView === 'entities');
   const maximized = onGraph && entityDockOpen && entityDockWide;
   document.body.classList.toggle('entity-dock-open', onGraph && entityDockOpen);
   document.body.classList.toggle('entity-dock-closed', !onGraph || !entityDockOpen);
-  document.body.classList.toggle('entity-dock-wide', maximized);
+  document.body.classList.toggle('entity-dock-maximized', maximized);
   if(dockEl){
     const visible = onGraph && entityDockOpen;
     dockEl.setAttribute('aria-hidden', visible ? 'false' : 'true');
@@ -892,7 +891,7 @@ function syncEntityDockUI(){
     if(toggleLbl) toggleLbl.textContent = tr((onGraph && entityDockOpen) ? 'ws.dock.close' : 'ws.dock.open');
   }
   if(widthBtn){
-    const titleText = tr(entityDockWide ? 'ws.dock.width_default_title' : 'ws.dock.width_wide_title');
+    const titleText = tr(entityDockWide ? 'ws.dock.restore_title' : 'ws.dock.maximize_title');
     widthBtn.setAttribute('aria-pressed', entityDockWide ? 'true' : 'false');
     widthBtn.setAttribute('title', titleText);
     widthBtn.setAttribute('aria-label', titleText);
@@ -962,7 +961,7 @@ function toggleEntityDock(){
   if(entityDockOpen) closeEntityDock();
   else openEntityDock();
 }
-function toggleEntityDockWidth(){
+function toggleEntityDockMaximize(){
   entityDockWide = !entityDockWide;
   try { localStorage.setItem('claireEntityDockWide', entityDockWide ? '1' : '0'); } catch (_) {}
   syncEntityDockUI();
@@ -979,7 +978,7 @@ function toggleEntwsFilters(){
 }
 function openEntitiesWithGraphDock(){
   entityDockOpen = true;
-  setCenterView('graph');
+  setCenterView('entities');
   const wg = WG();
   if(wg && typeof wg.setDockView === 'function') wg.setDockView('graph');
   syncEntityDockUI();
@@ -989,13 +988,13 @@ function openEntitiesWithGraphDock(){
 window.openEntityDock = openEntityDock;
 window.closeEntityDock = closeEntityDock;
 window.toggleEntityDock = toggleEntityDock;
-window.toggleEntityDockWidth = toggleEntityDockWidth;
+window.toggleEntityDockMaximize = toggleEntityDockMaximize;
 window.restoreEntityDockIfMaximized = restoreEntityDockIfMaximized;
 window.toggleEntwsFilters = toggleEntwsFilters;
 window.openEntitiesWithGraphDock = openEntitiesWithGraphDock;
 
 function openContextPanel(){
-  if(centerView === 'graph'){
+  if(centerView === 'entities'){
     openEntityDock();
     return;
   }
@@ -1014,7 +1013,7 @@ function openContextPanel(){
   }
 }
 function closeContextPanel(){
-  if(centerView === 'graph'){
+  if(centerView === 'entities'){
     closeEntityDock();
     return;
   }
@@ -1035,11 +1034,11 @@ function toggleListPane(){
 
 const paneEls = {
   get docs(){ return document.getElementById('docs'); },
-  get graph(){ return document.getElementById('netwrap'); }
+  get entities(){ return document.getElementById('netwrap'); }
 };
 const paneTabs = {
   get docs(){ return document.getElementById('tab-docs'); },
-  get graph(){ return document.getElementById('tab-graph') || document.getElementById('tab-docs'); }
+  get entities(){ return document.getElementById('tab-graph') || document.getElementById('tab-docs'); }
 };
 
 const panel = document.getElementById('panel');
@@ -1262,36 +1261,37 @@ function edgeHoverTitle(e){
   return parts.join(' · ');
 }
 
-function syncThemeBtn(){ const b=document.getElementById('themebtn');
+function syncColorSchemeBtn(){ const b=document.getElementById('color-scheme-btn');
   if(!b) return;
   const ic=b.querySelector('[data-icon]')||b;
-  ic.setAttribute('data-icon', curTheme()==='dark'?'sun':'moon'); }
-function syncColorSchemeMeta(theme){
+  ic.setAttribute('data-icon', curColorScheme()==='dark'?'sun':'moon'); }
+function syncColorSchemeMeta(scheme){
   const meta = document.querySelector('meta[name="color-scheme"]');
   if(!meta) return;
-  meta.setAttribute('content', theme === 'dark' ? 'dark' : theme === 'light' ? 'light' : 'light dark');
+  meta.setAttribute('content', scheme === 'dark' ? 'dark' : scheme === 'light' ? 'light' : 'light dark');
 }
-function onAppThemeChanged(next){
-  activeGraphTheme = resolveGraphTheme(next);
+function onColorSchemeChanged(next){
+  const scheme = (next === 'dark' || next === 'light') ? next : curColorScheme();
+  activeGraphTheme = resolveGraphTheme(scheme);
   const presFrame = document.getElementById('presentation-frame');
   if(presFrame && presFrame.contentWindow){
-    try{ presFrame.contentWindow.postMessage({type: 'cb-theme-change', theme: next}, '*'); }catch(_){}
+    try{ presFrame.contentWindow.postMessage({type: 'cb-theme-change', theme: scheme}, '*'); }catch(_){}
   }
   const wg = WG();
   if(wg) wg.onThemeChanged();
   if(typeof drawHomeMiniMap === 'function' && centerView === 'home') drawHomeMiniMap();
 }
-window.__CLAIRE_ON_THEME_CHANGE = onAppThemeChanged;
-function toggleTheme(){
-  if(window.ClaireAppBar && typeof window.ClaireAppBar.toggleTheme === 'function'){
-    return window.ClaireAppBar.toggleTheme();
+window.__CLAIRE_ON_COLOR_SCHEME_CHANGE = onColorSchemeChanged;
+function toggleColorScheme(){
+  if(window.ClaireAppBar && typeof window.ClaireAppBar.toggleColorScheme === 'function'){
+    return window.ClaireAppBar.toggleColorScheme();
   }
-  const next = curTheme()==='dark'?'light':'dark';
-  document.documentElement.setAttribute('data-theme', next);
+  const next = curColorScheme()==='dark'?'light':'dark';
+  document.documentElement.setAttribute('data-color-scheme', next);
   syncColorSchemeMeta(next);
-  try{ localStorage.setItem('claireTheme', next); }catch(e){}
-  syncThemeBtn();
-  onAppThemeChanged(next);
+  try{ localStorage.setItem('claireColorScheme', next); }catch(e){}
+  syncColorSchemeBtn();
+  onColorSchemeChanged(next);
   return next;
 }
 
@@ -1411,7 +1411,7 @@ function syncWorkspaceLayout(){
   }
   const cw = document.getElementById('centerwrap');
   if(cw) cw.inert = Boolean(docOpenNarrow || ctxOpenNarrow);
-  ['home','reader','graph'].forEach(name => {
+  ['home','documents','entities'].forEach(name => {
     const b = document.getElementById('botnav-' + name);
     if(!b) return;
     if(centerView === name) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
@@ -1426,8 +1426,8 @@ function syncWorkspaceLayout(){
   if(bCtx){
     bCtx.hidden = onHome;
     bCtx.disabled = onHome;
-    bCtx.setAttribute('aria-controls', centerView === 'graph' ? 'entity-dock' : 'detailpane');
-    bCtx.setAttribute('aria-expanded', centerView === 'graph' ? (entityDockOpen ? 'true' : 'false') : (ctxOpenNarrow ? 'true' : 'false'));
+    bCtx.setAttribute('aria-controls', centerView === 'entities' ? 'entity-dock' : 'detailpane');
+    bCtx.setAttribute('aria-expanded', centerView === 'entities' ? (entityDockOpen ? 'true' : 'false') : (ctxOpenNarrow ? 'true' : 'false'));
   }
   syncEntityDockUI();
   if(onHome){
@@ -1437,26 +1437,26 @@ function syncWorkspaceLayout(){
     const wg = WG();
     if(wg && typeof wg.stopHomeMiniMapLoop === 'function') wg.stopHomeMiniMapLoop();
   }
-  if(centerView === 'graph'){
+  if(centerView === 'entities'){
     const wg = WG();
     if(wg && typeof wg.renderEntityWorkspace === 'function') wg.renderEntityWorkspace(currentNodeData && currentNodeData.id === selectedNodeId ? currentNodeData : null);
     if(entityDockOpen){
       requestAnimationFrame(()=>{ relayoutPreservingCamera(); applyTouchMode(); });
     }
-  } else if(activePane==='graph'){
+  } else if(activePane==='entities'){
     requestAnimationFrame(()=>{ relayoutPreservingCamera(); applyTouchMode(); });
   }
 }
 function revealWorkspace(name, focusTab=false, pushHist=true){
   hideNodePop();
   if(!paneNames.includes(name)) return;
-  if(activePane==='graph' && !netBusy) rememberGraphCamera();
-  if(pushHist && activePane !== name) pushAppHistory({ centerView: name === 'graph' ? 'graph' : centerView, pane: name, modal: null });
+  if(activePane==='entities' && !netBusy) rememberGraphCamera();
+  if(pushHist && activePane !== name) pushAppHistory({ centerView: name === 'entities' ? 'entities' : centerView, pane: name, modal: null });
   activePane=name;
   const r=document.getElementById('reader');
   if(r && r.classList.contains('open') && typeof closeReader==='function') closeReader();
-  if(name==='graph'){
-    setCenterView('graph', { pushHistory: pushHist });
+  if(name==='entities'){
+    setCenterView('entities', { pushHistory: pushHist });
     if(!graphCamera && !activeDoc){
       fitGraphContext();
     }
@@ -1470,7 +1470,7 @@ function revealWorkspace(name, focusTab=false, pushHist=true){
   detailOpen=false;
   drawerOpen=false;
   detailReturnFocus=null;
-  if(name!=='graph') closeGraphDocPicker();
+  if(name!=='entities') closeGraphDocPicker();
   closeToolsMenu();
   syncWorkspaceLayout();
   if(focusTab && mobileMQ.matches && paneTabs[name]) paneTabs[name].focus();
@@ -1791,10 +1791,10 @@ function deselectEntity(){
   const wg = WG();
   if(wg) wg.setSelectedNode(null);
   if(typeof closeEntityRow === 'function') closeEntityRow();
-  if(centerView === 'graph'){
+  if(centerView === 'entities'){
     if(typeof renderGraphInsights === 'function') renderGraphInsights();
     syncWorkspaceLayout();
-  } else if(centerView === 'reader'){
+  } else if(centerView === 'documents'){
     const returnDocId = (typeof curReaderDoc !== 'undefined' && curReaderDoc) || activeDoc;
     if(returnDocId && typeof loadDocPanel === 'function'){
       loadDocPanel(returnDocId);
@@ -1820,7 +1820,7 @@ function deselectEntity(){
   if(shouldBackFromMobileDrawer){
     window.history.back();
   } else if(centerView !== 'home' && !isPoppingHistory){
-    pushAppHistory({ centerView, pane: activePane || 'graph', modal: getActiveModalName(), nodeId: null });
+    pushAppHistory({ centerView, pane: activePane || 'entities', modal: getActiveModalName(), nodeId: null });
   }
 }
 window.deselectEntity = deselectEntity;
@@ -1849,7 +1849,7 @@ document.addEventListener('keydown',e=>{
       closeDocDrawer(true);
       return;
     }
-    if(centerView === 'graph' && entityDockOpen && entityDockWide){
+    if(centerView === 'entities' && entityDockOpen && entityDockWide){
       e.preventDefault();
       e.stopImmediatePropagation();
       restoreEntityDockIfMaximized();
@@ -2010,10 +2010,10 @@ function configureWorkspaceGraph(){
       contextPinned = false;
       nodeLoadSeq++;
       if(typeof closeEntityRow === 'function') closeEntityRow();
-      if(hadNode) pushAppHistory({ centerView, pane: activePane || 'graph', modal: getActiveModalName(), nodeId: null });
+      if(hadNode) pushAppHistory({ centerView, pane: activePane || 'entities', modal: getActiveModalName(), nodeId: null });
       const w = WG();
       if(w) w.setSelectedNode(null);
-      if(centerView === 'graph' && typeof renderGraphInsights === 'function') renderGraphInsights();
+      if(centerView === 'entities' && typeof renderGraphInsights === 'function') renderGraphInsights();
       syncWorkspaceLayout();
     },
     onEdgeSelect: edgeObj => {
@@ -2063,14 +2063,14 @@ function initGraph(onComplete){
     applyTouchMode();
     requestAnimationFrame(()=>{ relayout(); setTimeout(relayout, 300); });
 
-    if(centerView === 'graph' && !selectedNodeId && typeof renderGraphInsights === 'function'){
+    if(centerView === 'entities' && !selectedNodeId && typeof renderGraphInsights === 'function'){
       renderGraphInsights();
-    } else if(centerView === 'reader' && activeDoc && !selectedNodeId){
+    } else if(centerView === 'documents' && activeDoc && !selectedNodeId){
       if(curReaderDocData && curReaderDocData.id===activeDoc){
         skipDocPanelMissingGraphRefresh = true;
         try{ renderDocPanel(curReaderDocData); }finally{ skipDocPanelMissingGraphRefresh = false; }
       } else loadDocPanel(activeDoc);
-    } else if(centerView === 'reader' && curDocPanelData && activeDocCtxTab === 'links'){
+    } else if(centerView === 'documents' && curDocPanelData && activeDocCtxTab === 'links'){
       skipDocPanelMissingGraphRefresh = true;
       try{ renderDocPanel(curDocPanelData); }finally{ skipDocPanelMissingGraphRefresh = false; }
     }
@@ -2080,7 +2080,7 @@ function initGraph(onComplete){
       if(wg.getNodeById(OPEN_ITEM.id)) focusNode(OPEN_ITEM.id, false);
     } else if(INITIAL_ROUTE.nodeId && !openItemDone){
       openItemDone = true;
-      if(centerView === 'graph' && !selectedNodeId && wg.getNodeById(INITIAL_ROUTE.nodeId)){
+      if(centerView === 'entities' && !selectedNodeId && wg.getNodeById(INITIAL_ROUTE.nodeId)){
         loadNode(INITIAL_ROUTE.nodeId, true, true, false);
         focusOnNode(INITIAL_ROUTE.nodeId);
       }
@@ -2128,8 +2128,8 @@ let bootStatsRequest = null;
 // Initial boot stats check: never hijack Home, Graph, or completed docs into the cockpit.
 if(isThemeWorkspace()){
   initGraph();
-  if(shouldDefaultToReader(null)){
-    setCenterView('reader', { pushHistory: false });
+  if(shouldDefaultToDocuments(null)){
+    setCenterView('documents', { pushHistory: false });
   }
 } else {
   bootStatsRequest = fetch(apiUrl('stats')).then(r => r.ok ? r.json() : null);
@@ -2139,8 +2139,8 @@ if(isThemeWorkspace()){
     const view = resolveHomeView(d, activeThemeId);
     homeStats = d || homeStats;
     initGraph();
-    if(shouldDefaultToReader(d)){
-      setCenterView('reader', { pushHistory: false });
+    if(shouldDefaultToDocuments(d)){
+      setCenterView('documents', { pushHistory: false });
     }
     renderHome();
     if(view === 'home+banner'){
@@ -2148,8 +2148,8 @@ if(isThemeWorkspace()){
     }
   }).catch(() => {
     initGraph();
-    if(shouldDefaultToReader(null)){
-      setCenterView('reader', { pushHistory: false });
+    if(shouldDefaultToDocuments(null)){
+      setCenterView('documents', { pushHistory: false });
     }
   });
 }
@@ -2166,9 +2166,9 @@ function clearSelections(){
     wg.setSelectedNode(null);
     wg.setSelectedEdges([]);
   }
-  if(centerView === 'graph'){
+  if(centerView === 'entities'){
     if(typeof renderGraphInsights === 'function') renderGraphInsights();
-  } else if(centerView === 'reader' && (activeDoc || (typeof curReaderDoc !== 'undefined' && curReaderDoc))){
+  } else if(centerView === 'documents' && (activeDoc || (typeof curReaderDoc !== 'undefined' && curReaderDoc))){
     loadDocPanel(activeDoc || curReaderDoc);
   } else if(panel){
     panel.innerHTML = defaultHint();
@@ -2177,7 +2177,7 @@ function clearSelections(){
 }
 document.addEventListener('keydown', e=>{
   if(handleReaderKey(e)) return;
-  if(centerView === 'graph' && !e.ctrlKey && !e.metaKey && !e.altKey){
+  if(centerView === 'entities' && !e.ctrlKey && !e.metaKey && !e.altKey){
     const ae = document.activeElement;
     const tag = ae && ae.tagName ? ae.tagName.toLowerCase() : '';
     const typing = tag === 'input' || tag === 'textarea' || tag === 'select' || (ae && ae.isContentEditable);
@@ -2354,7 +2354,7 @@ function loadNode(id, hidePop=true, focusCamera=true, pushHist=true){
   if(pushHist){
     pushAppHistory({
       centerView,
-      pane: 'graph',
+      pane: 'entities',
       modal: (compactMQ.matches || mobileMQ.matches) ? 'drawer' : null,
       nodeId: id,
       docId: activeDoc || (typeof curReaderDoc !== 'undefined' ? curReaderDoc : null) || null,
@@ -2403,7 +2403,7 @@ function loadNode(id, hidePop=true, focusCamera=true, pushHist=true){
     }
     currentNodeData = d;
     if(d && !d.error) rememberItemAddress('node', id, d.address);
-    if(centerView === 'graph' && wg && typeof wg.renderEntityWorkspace === 'function'){
+    if(centerView === 'entities' && wg && typeof wg.renderEntityWorkspace === 'function'){
       wg.renderEntityWorkspace(d);
     } else {
       renderPanel(d);
@@ -2414,7 +2414,7 @@ function loadNode(id, hidePop=true, focusCamera=true, pushHist=true){
   }).catch(()=>{
     if(seq !== nodeLoadSeq) return;
     currentNodeData = null;
-    if(centerView === 'graph'){
+    if(centerView === 'entities'){
       const wsBody = document.getElementById('entws-body');
       if(wsBody){
         const p = document.createElement('p');
@@ -2469,7 +2469,7 @@ panel.addEventListener('click', e => {
     return;
   }
   const read = e.target.closest('.srcread');
-  if(read){ openReader(read.dataset.readDoc); setCenterView('reader'); return; }
+  if(read){ openReader(read.dataset.readDoc); setCenterView('documents'); return; }
   const qsBtn = e.target.closest('[data-wikidata-export]');
   if(qsBtn){
     openWikidataExportModal(qsBtn.dataset.wikidataExport);
@@ -2484,8 +2484,8 @@ panel.addEventListener('click', e => {
 });
 // The button of the detail panel: shows the entity list row of this node (관찰/주장 and 연결). It changes to the graph view, opens the list drawer on a small screen, opens the row, and scrolls to it.
 function showNodeInList(id){
-  if(activePane !== 'graph') revealWorkspace('graph');
-  else if(centerView !== 'graph') setCenterView('graph');
+  if(activePane !== 'entities') revealWorkspace('entities');
+  else if(centerView !== 'entities') setCenterView('entities');
   if((compactMQ.matches || mobileMQ.matches) && (drawerOpen || detailOpen)){
     // The detail drawer covers the list. It closes without a history step back, and its history entry stays as the entry below the list drawer.
     const st = window.history && window.history.state;
@@ -2512,7 +2512,7 @@ function renderPanel(d){
   const wg = WG();
   const inTrail = wg ? wg.getTrailIds().includes(d.id) : false;
   // Provide a back link to document context when a document is open in reader view.
-  const returnDocId = (centerView === 'reader') ? ((typeof curReaderDoc !== 'undefined' && curReaderDoc) || activeDoc) : null;
+  const returnDocId = (centerView === 'documents') ? ((typeof curReaderDoc !== 'undefined' && curReaderDoc) || activeDoc) : null;
   const showBackLink = Boolean(returnDocId);
   let h = showBackLink ? ('<button type="button" class="backlink" onclick="loadDocPanel(' + jsArg(returnDocId) + ', true, true)" aria-label="' + tr("ws.node.back_to_doc_label") + '">' + tr("ws.node.back_to_doc") + '</button>') : '';
   if(isThemeWorkspace() && d.kb_number){
@@ -2533,7 +2533,7 @@ function renderPanel(d){
     }
   }
   if(canWrite() && !isThemeWorkspace()){
-    h+='<button type="button" class="sec" onclick="addToSynth('+jsArg(d.id)+')">'+(inTrail?tr("ws.trail.in_trail"):'<span data-icon="plus"></span> ' + tr("ws.trail.add"))+'</button>';
+    h+='<button type="button" class="sec" onclick="addToSelection('+jsArg(d.id)+')">'+(inTrail?tr("ws.trail.in_trail"):'<span data-icon="plus"></span> ' + tr("ws.trail.add"))+'</button>';
   }
   if(canMaintain() && d.aliases && d.aliases.length){
     h+='<div class="node-manage-dropdown">';
@@ -3018,7 +3018,7 @@ function renderIngestResult(d){
     // An ingest writes to the personal knowledge base of the account (design Section 5.2 rule 3). This page shows a shared knowledge base, thus the link goes to the personal one.
     h+='<p style="margin-top:12px"><a class="sec" href="'+esc(kbHomePath('0'))+'">'+esc(tr('ws.ingest.open_personal'))+'</a></p>';
   } else {
-    if(d.document_id) h+='<p><a href="#" onclick="selectDoc('+jsArg(d.document_id)+');setCenterView(\'reader\');return false">' + tr("ws.ingest.open_doc") + '</a></p>';
+    if(d.document_id) h+='<p><a href="#" onclick="selectDoc('+jsArg(d.document_id)+');setCenterView(\'documents\');return false">' + tr("ws.ingest.open_doc") + '</a></p>';
     lastDocPanelGraphRefreshId = null;
     refreshGraph({ force: true });
   }
@@ -3519,7 +3519,7 @@ async function openSharedDocRemove(docOrId){
         if(typeof curDocPanelData !== 'undefined') curDocPanelData = null;
         const rEl = document.getElementById('reader');
         if(rEl && rEl.classList.contains('open') && typeof closeReader === 'function') closeReader(false, false);
-        else if(centerView === 'reader' || centerView === 'presentation') setCenterView('graph');
+        else if(centerView === 'documents' || centerView === 'presentation') setCenterView('entities');
         if(panel) panel.innerHTML = defaultHint();
       }
       loadSharedKbBar();
@@ -3689,7 +3689,7 @@ async function runPurgeCheck(isDryRun){
         if(typeof curReaderDoc !== 'undefined') curReaderDoc = null;
         curReaderDocData = null;
         if(typeof curDocPanelData !== 'undefined') curDocPanelData = null;
-        if(centerView === 'reader' || centerView === 'presentation'){
+        if(centerView === 'documents' || centerView === 'presentation'){
           enterHome({reason:'nav'});
         } else if(panel){
           panel.innerHTML = defaultHint();
@@ -3732,11 +3732,11 @@ function refreshGraph(opts){
     lastGraphRefreshAt = Date.now();
     if(selectedNodeId && !wg.getNodeById(selectedNodeId)) selectedNodeId = null;
     syncGraphChromeFromController();
-    if(centerView === 'graph' && !selectedNodeId && typeof renderGraphInsights === 'function'){
+    if(centerView === 'entities' && !selectedNodeId && typeof renderGraphInsights === 'function'){
       renderGraphInsights();
     } else if(centerView === 'home' && typeof renderHomeMap === 'function'){
       renderHomeMap();
-    } else if(centerView === 'reader' && activeDoc && curReaderDocData && curReaderDocData.id === activeDoc){
+    } else if(centerView === 'documents' && activeDoc && curReaderDocData && curReaderDocData.id === activeDoc){
       skipDocPanelMissingGraphRefresh = true;
       try{ renderDocPanel(curReaderDocData); }finally{ skipDocPanelMissingGraphRefresh = false; }
     }
@@ -4207,8 +4207,8 @@ function highlightSearchInGraph(){
   if(!serverSearchResults || !serverSearchResults.hits) return;
   const ids = serverSearchResults.hits.map(h => h.id).filter(Boolean);
   if(!ids.length) return;
-  setCenterView('graph');
-  revealWorkspace('graph');
+  setCenterView('entities');
+  revealWorkspace('entities');
   highlightSet = new Set(ids);
   const wg = WG();
   if(wg) wg.setSearchMatches(serverSearchResults.query || '', ids);
@@ -4683,7 +4683,7 @@ function docWindow(){
 }
 function listMode(){
   if(!ENTITY_LIST_READY) return 'docs';
-  return centerView === 'graph' ? 'entities' : 'docs';
+  return centerView === 'entities' ? 'entities' : 'docs';
 }
 function updateListTitle(){
   const el = document.getElementById('listtitle'); if(!el) return;
@@ -4724,7 +4724,7 @@ function resetListFilter(prevMode){
 // A search in the document bodies from the command palette. The result shows in the document list.
 function runFullTextSearch(query){
   const v = String(query || '').trim(); if(!v) return;
-  if(centerView !== 'reader' && typeof setCenterView === 'function') setCenterView('reader');
+  if(centerView !== 'documents' && typeof setCenterView === 'function') setCenterView('documents');
   if(mobileMQ.matches){ if(typeof openDocDrawer === 'function') openDocDrawer(); }
   const q = document.getElementById('q'); if(q) q.value = v;
   const dq = document.getElementById('docq'); if(dq) dq.value = v;
@@ -5353,7 +5353,7 @@ function showOtherThemeJobBanner(stats){
       title: tr("ws.jobs.background"),
       actionLabel: tr("ws.jobs.go_theme"),
       action: function(){
-        switchKnowledgeTheme(String(job.kb_id || '0'));
+        switchKnowledgeBase(String(job.kb_id || '0'));
       }
     });
   }
@@ -5388,7 +5388,7 @@ async function enterHome({reason = 'brand'} = {}){
   if (window.ClaireUserHome && typeof window.ClaireUserHome.closeThread === 'function') {
     window.ClaireUserHome.closeThread({ history: 'none', restoreFocus: false });
   }
-  replaceAppHistory({ centerView: 'home', pane: 'graph', modal: null, docId: null, nodeId: null, keepUrl: true });
+  replaceAppHistory({ centerView: 'home', pane: 'entities', modal: null, docId: null, nodeId: null, keepUrl: true });
   if(!isThemeWorkspace() && typeof window !== 'undefined' && window.history && typeof window.history.replaceState === 'function'){
     const homePath = kbHomePath(activeThemeId);
     if(window.location.pathname !== homePath || window.location.search || window.location.hash){
@@ -5466,16 +5466,16 @@ function setActiveDoc(id){
     const docId=activeDoc;
     requestAnimationFrame(()=>{
       if(wg && activeDoc===docId){
-        if(centerView==='graph') relayout(true);
+        if(centerView==='entities') relayout(true);
         const ids = wg.getVisibleNodes().filter(n => !n.isRemote && (n.sources||[]).includes(docId)).map(n => n.id);
         if(!ids.length) resetGraphCamera(); else cameraToNodes(ids);
       }
     });
-    if(centerView === 'reader') loadDocPanel(activeDoc);
-    else if(centerView === 'graph' && !selectedNodeId && typeof renderGraphInsights === 'function') renderGraphInsights();
+    if(centerView === 'documents') loadDocPanel(activeDoc);
+    else if(centerView === 'entities' && !selectedNodeId && typeof renderGraphInsights === 'function') renderGraphInsights();
   } else {
     resetGraphCamera();
-    if(centerView === 'graph' && !selectedNodeId && typeof renderGraphInsights === 'function') renderGraphInsights();
+    if(centerView === 'entities' && !selectedNodeId && typeof renderGraphInsights === 'function') renderGraphInsights();
     else if(panel) panel.innerHTML = defaultHint();
   }
 }
@@ -5488,7 +5488,7 @@ async function loadDocPanel(id, focusTab = false, pushHist = false){
   if(wg) wg.setSelectedNode(null);
   if(typeof closeEntityRow === 'function') closeEntityRow();
   if(pushHist){
-    pushAppHistory({ centerView: 'reader', pane: activePane || 'graph', modal: getActiveModalName(), docId: id, nodeId: null });
+    pushAppHistory({ centerView: 'documents', pane: activePane || 'entities', modal: getActiveModalName(), docId: id, nodeId: null });
   }
   function restoreTabFocus(){
     if(!focusTab) return;
@@ -5498,7 +5498,7 @@ async function loadDocPanel(id, focusTab = false, pushHist = false){
     });
   }
   if(curReaderDocData && curReaderDocData.id===id){
-    if(centerView === 'reader' && !selectedNodeId){
+    if(centerView === 'documents' && !selectedNodeId){
       document.title = curReaderDocData.title ? (curReaderDocData.title + ' — Claire Bible') : tr('reader.doc_title');
     }
     renderDocPanel(curReaderDocData);
@@ -5863,7 +5863,7 @@ function switchDocCtxTab(tab, focusTab = false){
 }
 
 function selectDocEntity(id){
-  if(centerView === 'graph'){
+  if(centerView === 'entities'){
     focusNode(id);
   } else {
     loadNode(id, true, false);
@@ -5964,9 +5964,9 @@ function renderDocPanel(dc){
 function focusNode(id, pushHist=true){
   selectedNodeId=id;
   loadNode(id, true, true, false);
-  setCenterView('graph', { pushHistory: false });
-  revealWorkspace('graph', false, false);
-  if(pushHist) pushAppHistory({ centerView: 'graph', pane: 'graph', docId: activeDoc || (typeof curReaderDoc !== 'undefined' ? curReaderDoc : null) || null, nodeId: id, modal: (compactMQ.matches || mobileMQ.matches) ? 'drawer' : null });
+  setCenterView('entities', { pushHistory: false });
+  revealWorkspace('entities', false, false);
+  if(pushHist) pushAppHistory({ centerView: 'entities', pane: 'entities', docId: activeDoc || (typeof curReaderDoc !== 'undefined' ? curReaderDoc : null) || null, nodeId: id, modal: (compactMQ.matches || mobileMQ.matches) ? 'drawer' : null });
   requestAnimationFrame(()=>{
     const wg = WG();
     if(wg){
@@ -5978,7 +5978,7 @@ function focusNode(id, pushHist=true){
 
 // --- Thought Trail delegates ---
 function toggleSynth(id){ const wg = WG(); if(wg) wg.toggleTrail(id); }
-function addToSynth(id){ const wg = WG(); if(wg) wg.addToTrail(id); if(id===selectedNodeId && currentNodeData) renderPanel(currentNodeData); }
+function addToSelection(id){ const wg = WG(); if(wg) wg.addToSelection(id); if(id===selectedNodeId && currentNodeData) renderPanel(currentNodeData); }
 
 function peekNode(ev, id){
   clearTimeout(hoverTimer);
@@ -6130,7 +6130,7 @@ function setAccessScope(scope, reason){
   }
   loadSharedKbBar();
   const canPurge = canRemove();
-  const synthBtn = document.getElementById('synthbtn');
+  const synthBtn = document.getElementById('reportbtn');
   if(synthBtn) synthBtn.hidden = isThemeWorkspace() || !canWrite();
   const purgeBtn = document.getElementById('purgebtn');
   if(purgeBtn){
@@ -6171,8 +6171,8 @@ function setAccessScope(scope, reason){
   renderDocs();
   if(typeof renderHome === 'function' && centerView === 'home') renderHome();
   if(selectedNodeId) loadNode(selectedNodeId);
-  else if(centerView === 'graph' && typeof renderGraphInsights === 'function') renderGraphInsights();
-  else if(centerView === 'reader' && (activeDoc || (typeof curReaderDoc !== 'undefined' && curReaderDoc))) loadDocPanel(activeDoc || curReaderDoc);
+  else if(centerView === 'entities' && typeof renderGraphInsights === 'function') renderGraphInsights();
+  else if(centerView === 'documents' && (activeDoc || (typeof curReaderDoc !== 'undefined' && curReaderDoc))) loadDocPanel(activeDoc || curReaderDoc);
   else if(panel) panel.innerHTML=defaultHint();
   if(typeof renderReader === 'function' && curReaderDocData && (activeDoc === curReaderDocData.id || (typeof curReaderDoc !== 'undefined' && curReaderDoc === curReaderDocData.id))){
     renderReader(curReaderDocData);
@@ -6197,8 +6197,8 @@ function expireWriteAccess(){
 
 async function synth(){
   const wg = WG();
-  if(wg && typeof wg.synthesizeTrail === 'function'){
-    return wg.synthesizeTrail();
+  if(wg && typeof wg.generateReportFromSelection === 'function'){
+    return wg.generateReportFromSelection();
   }
 }
 async function semanticSearch(q){
@@ -6265,7 +6265,7 @@ const ClaireStatusBanner = (function(){
     link.addEventListener('click', function(ev){
       ev.preventDefault();
       selectDoc(doc.id);
-      setCenterView('reader');
+      setCenterView('documents');
     });
     return link;
   }
@@ -6300,7 +6300,7 @@ const ClaireStatusBanner = (function(){
         const samples = (data && data.mismatched_docs_sample) || [];
         if (count === 1 && samples.length > 0) {
           selectDoc(samples[0].id);
-          setCenterView('reader');
+          setCenterView('documents');
         } else {
           filterDocsByFormatMismatch();
         }
@@ -6331,7 +6331,7 @@ const ClaireStatusBanner = (function(){
         const samples = (data && data.missing_docs_sample) || [];
         if (count === 1 && samples.length > 0) {
           selectDoc(samples[0].id);
-          setCenterView('reader');
+          setCenterView('documents');
         } else {
           filterDocsByMissingDetail();
         }
@@ -6454,7 +6454,7 @@ const ClaireStatusBanner = (function(){
 })();
 
 // documents와 /whoami를 병렬로 읽되, scope가 확정되기 전 렌더는 항상 read-only다.
-syncThemeBtn();   // 저장된 테마에 맞춰 달/해 아이콘 동기화(테마 자체는 head 인라인에서 선적용)
+syncColorSchemeBtn();   // Sync sun/moon icon to the stored color scheme (applied early in head inline script).
 fetchThemes();    // 지식 관리자가 정의한 테마 목록을 조회하여 셀렉터 구성
 const bootView = initialCenterView();
 if(bootView !== 'home' && typeof setCenterView === 'function'){
@@ -6529,7 +6529,7 @@ window.addEventListener('popstate', e => {
     const targetNodeId = route.nodeId || rawState.nodeId || null;
     const state = {
       centerView: targetView,
-      pane: rawState.pane || 'graph',
+      pane: rawState.pane || 'entities',
       modal: rawState.modal || null,
       docId: targetDocId,
       nodeId: targetNodeId,
@@ -6578,7 +6578,7 @@ window.addEventListener('popstate', e => {
     }
 
     // 4. centerView별 상태 복원
-    if(targetView === 'reader'){
+    if(targetView === 'documents'){
       if(state.nodeId){
         loadNode(state.nodeId, true, false, false);
       } else if(state.docId){
@@ -6592,7 +6592,7 @@ window.addEventListener('popstate', e => {
         selectedNodeId = null;
         currentNodeData = null;
       }
-    } else if(targetView === 'graph'){
+    } else if(targetView === 'entities'){
       if(state.nodeId){
         loadNode(state.nodeId, true, true, false);
         if(typeof focusOnNode === 'function') focusOnNode(state.nodeId);
@@ -6617,7 +6617,7 @@ syncManageButton();
 // 초기 베이스 히스토리 엔트리 등록
 replaceAppHistory({
   centerView: centerView || 'home',
-  pane: activePane || 'graph',
+  pane: activePane || 'entities',
   modal: getActiveModalName(),
   docId: INITIAL_ROUTE.docId || (typeof curReaderDoc !== 'undefined' ? curReaderDoc : null) || activeDoc || null,
   nodeId: INITIAL_ROUTE.nodeId || selectedNodeId || null,
@@ -6736,7 +6736,7 @@ function renderHomeHealthStrip(){
 
 function renderGraphInsights(){
   const wg = WG();
-  if(centerView !== 'graph') return;
+  if(centerView !== 'entities') return;
   if(wg && typeof wg.renderEntityWorkspace === 'function'){
     wg.renderEntityWorkspace(currentNodeData && currentNodeData.id === selectedNodeId ? currentNodeData : null);
     return;
@@ -6867,7 +6867,7 @@ function paintSharedKbHomeCards(){
     hideSharedKbHomeCards();
     return;
   }
-  const labelEl = document.getElementById('home-theme-label');
+  const labelEl = document.getElementById('home-kb-label');
   if(labelEl && !labelEl.textContent) labelEl.textContent = (homeStats && homeStats.theme_label) || kb.label || '';
   const tagsEl = document.getElementById('home-kb-tags');
   if(tagsEl){
@@ -6919,7 +6919,7 @@ function renderHome(){
   const wrap = document.getElementById('homewrap'); if(!wrap) return;
   const theme = (typeof findTheme === 'function') ? findTheme(activeThemeId) : null;
   const sharedKb = isSharedWorkspace() ? sharedKbCache.kb : null;
-  const label = document.getElementById('home-theme-label');
+  const label = document.getElementById('home-kb-label');
   if(label) label.textContent = (homeStats && homeStats.theme_label) || (sharedKb && sharedKb.label) || (theme && theme.label) || '';
   const docs = (allDocs || []).filter(d => d.hidden !== 1);
   const facts = document.getElementById('home-facts');
@@ -7146,8 +7146,8 @@ window.claireDebug = {
   get githubRepository(){ return (window.__CLAIRE_CONFIG && window.__CLAIRE_CONFIG.githubRepository) || ''; },
   get activeThemeId(){ return activeThemeId; },
   get availableThemes(){ return availableThemes; },
-  get themeMode(){ return (window.__CLAIRE_CONFIG && window.__CLAIRE_CONFIG.themeMode) || ''; },
-  switchKnowledgeTheme: switchKnowledgeTheme,
+  get kbMode(){ return (window.__CLAIRE_CONFIG && window.__CLAIRE_CONFIG.kbMode) || ''; },
+  switchKnowledgeBase: switchKnowledgeBase,
   get activeJobs(){ return activeJobs; },
   get selectedJobId(){ return selectedJobId; },
   get cockpitState(){ return cockpitState; },
@@ -7386,7 +7386,7 @@ function renderCockpitState(){
   const isError = state.mode === 'error' || state.stage === 'error';
   const isDone = state.stage === 'done';
   const kindTxt = KIND_LABELS[state.kind] || tr("ws.ingest.title_short");
-  const themeTxt = state.themeLabel || tr("ws.bar.theme_default");
+  const themeTxt = state.themeLabel || tr("ws.bar.kb_default");
   const stages = (Array.isArray(state.stages) && state.stages.length > 0) ? state.stages : STAGES;
   const curStage = normalizeCockpitStage(state.stage);
   const curIdx = Math.max(0, stages.indexOf(curStage));
@@ -7510,7 +7510,7 @@ function initIngestCockpitView(payload, themeLabel, kind){
     docId: null,
     title: shortDesc || tr("ws.cockpit.collect_target"),
     kind: kind || 'ingest',
-    themeLabel: themeLabel || tr("ws.bar.theme_default"),
+    themeLabel: themeLabel || tr("ws.bar.kb_default"),
     stage: 'fetch',
     stages: STAGES.slice(),
     msg: tr("ws.cockpit.analysis_preparing"),
@@ -7575,7 +7575,7 @@ function syncCockpitFromJob(job){
       docId: job.doc_id || job.document_id || (job.result && job.result.document_id) || null,
       title: job.title || '',
       kind: job.kind || 'ingest',
-      themeLabel: job.theme_label || tr("ws.bar.theme_default"),
+      themeLabel: job.theme_label || tr("ws.bar.kb_default"),
       stage: normalizeCockpitStage(job.stage),
       stages: (Array.isArray(job.stages) && job.stages.length > 0) ? job.stages : STAGES.slice(),
       msg: job.msg || tr("ws.cockpit.analysis_preparing"),
@@ -7646,7 +7646,7 @@ function renderCockpitStagedState(result){
     docId: docId,
     title: title,
     kind: (cockpitState && cockpitState.kind) || 'ingest',
-    themeLabel: (cockpitState && cockpitState.themeLabel) || tr("ws.bar.theme_default"),
+    themeLabel: (cockpitState && cockpitState.themeLabel) || tr("ws.bar.kb_default"),
     stage: 'fetch',
     stages: STAGES.slice(),
     msg: tr("ws.cockpit.staged_title"),
@@ -7675,7 +7675,7 @@ function openCockpitForDoc(docId, docData, matchedJob){
       docId: docId || null,
       title: (docData && docData.title) || docId || '',
       kind: 'ingest',
-      themeLabel: tr("ws.bar.theme_default"),
+      themeLabel: tr("ws.bar.kb_default"),
       stage: 'fetch',
       stages: STAGES.slice(),
       msg: tr("ws.cockpit.staged_title"),
@@ -7713,7 +7713,7 @@ function exitCockpitOnError(errText){
   disposeCockpitView();
   resumeGraphAfterIngest();
   if(centerView === 'matrix' && typeof setCenterView === 'function'){
-    setCenterView((activeDoc && activeDoc !== failedDocId) ? 'reader' : 'home');
+    setCenterView((activeDoc && activeDoc !== failedDocId) ? 'documents' : 'home');
   }
   if(errText && typeof ClaireStatusBanner !== 'undefined' && ClaireStatusBanner && ClaireStatusBanner.show){
     ClaireStatusBanner.show('custom_notice', { message: errText }, {
@@ -7748,7 +7748,7 @@ window.resolveHomeView = resolveHomeView;
 window.extractActiveJobs = extractActiveJobs;
 window.filterDocsByMissingDetail = filterDocsByMissingDetail;
 window.filterDocsByFormatMismatch = filterDocsByFormatMismatch;
-window.shouldDefaultToReader = shouldDefaultToReader;
+window.shouldDefaultToDocuments = shouldDefaultToDocuments;
 window.isPwaOrMobileLaunch = isPwaOrMobileLaunch;
 window.switchView = typeof switchView === 'function' ? switchView : setCenterView;
 
@@ -7782,9 +7782,9 @@ if(window.ClaireCommandPalette){
     getCommands: () => {
       const cmds = [
         {id: 'home', icon: '⌂', iconName: 'home', label: tr('nav.palette.cmd_home'), keywords: 'home overview', run: () => enterHome({reason: 'nav'})},
-        {id: 'graph', icon: '›', iconName: 'graph', label: tr('nav.palette.cmd_graph'), keywords: 'graph map', run: () => setCenterView('graph')},
-        {id: 'light', icon: '›', iconName: 'sun', label: tr('nav.palette.cmd_theme_light'), keywords: 'light theme', run: () => { if(curTheme() !== 'light') toggleTheme(); }},
-        {id: 'dark', icon: '›', iconName: 'moon', label: tr('nav.palette.cmd_theme_dark'), keywords: 'dark theme', run: () => { if(curTheme() !== 'dark') toggleTheme(); }}
+        {id: 'graph', icon: '›', iconName: 'graph', label: tr('nav.palette.cmd_graph'), keywords: 'graph map', run: () => setCenterView('entities')},
+        {id: 'light', icon: '›', iconName: 'sun', label: tr('nav.palette.cmd_theme_light'), keywords: 'light theme', run: () => { if(curColorScheme() !== 'light') toggleColorScheme(); }},
+        {id: 'dark', icon: '›', iconName: 'moon', label: tr('nav.palette.cmd_theme_dark'), keywords: 'dark theme', run: () => { if(curColorScheme() !== 'dark') toggleColorScheme(); }}
       ];
       if(canDirectIngest() || canOneStopSharedIngest()){
         const apiAvail = hasApiProvider();
@@ -7833,7 +7833,7 @@ if(window.ClaireCommandPalette){
     onSelectDocument: d => {
       if(!d || !d.id) return;
       openReader(d.id);
-      setCenterView('reader');
+      setCenterView('documents');
     },
     onSelectEntity: n => {
       if(!n || !n.id) return;
@@ -8171,7 +8171,7 @@ function renderCrossLayerCardHtml(opts){
 }
 
 function cardSlotForActiveView(){
-  if(centerView === 'graph'){
+  if(centerView === 'entities'){
     return document.getElementById('dock-card-slot');
   }
   return document.getElementById('panel');
@@ -8189,7 +8189,7 @@ function openCrossLayerCard(opts){
   currentNodeData = null;
   contextPinned = true;
   slot.innerHTML = renderCrossLayerCardHtml(opts);
-  if(centerView === 'graph'){
+  if(centerView === 'entities'){
     slot.hidden = false;
     openEntityDock();
   } else {
@@ -8280,23 +8280,51 @@ function openEdgeProofCard(edgeObj){
   nodeLoadSeq++;
   contextPinned = true;
   slot.innerHTML = renderEdgeProofCardHtml(edgeObj);
-  if(centerView === 'graph'){
+  if(centerView === 'entities'){
     slot.hidden = false;
     openEntityDock();
   } else {
     openDetailPane();
   }
-  const missingDocIds = (Array.isArray(edgeObj.sources) ? edgeObj.sources : [])
-    .filter(s => typeof s === 'string' && s && !docById.has(s));
-  if(missingDocIds.length && typeof loadDocsById === 'function'){
-    const targetEdgeId = String(edgeObj.id || '');
-    loadDocsById(missingDocIds).then(() => {
-      const card = slot.querySelector('.edge-proof-card');
-      if(!card || card.getAttribute('data-edge-id') !== targetEdgeId) return;
-      const srcSlot = document.getElementById('edge-proof-sources-slot');
-      if(srcSlot) srcSlot.innerHTML = renderEdgeProofSourcesHtml(edgeObj.sources);
-    }).catch(() => {});
-  }
+  const targetEdgeId = String(edgeObj.id || '');
+  const rerenderSources = () => {
+    const card = slot.querySelector('.edge-proof-card');
+    if(!card || card.getAttribute('data-edge-id') !== targetEdgeId) return;
+    const srcSlot = document.getElementById('edge-proof-sources-slot');
+    if(srcSlot) srcSlot.innerHTML = renderEdgeProofSourcesHtml(edgeObj.sources);
+  };
+  const sources = Array.isArray(edgeObj.sources) ? edgeObj.sources : [];
+  const missingDocIds = sources.filter(s => typeof s === 'string' && s && !docById.has(s));
+  const loadMissingDocs = (missingDocIds.length && typeof loadDocsById === 'function')
+    ? loadDocsById(missingDocIds).then(rerenderSources).catch(() => {})
+    : Promise.resolve();
+  // List rows from GET /documents omit address.path, so fetch GET /document for source docs without a cached permalink.
+  loadMissingDocs.then(() => {
+    const missingAddrIds = [];
+    const seen = new Set();
+    for(const s of sources){
+      const entry = resolveEdgeProofDocEntry(s);
+      if(!entry.id || entry.href || seen.has(entry.id) || itemPermalinkPath('doc', entry.id) !== undefined) continue;
+      seen.add(entry.id);
+      missingAddrIds.push(entry.id);
+    }
+    if(!missingAddrIds.length) return;
+    return Promise.all(missingAddrIds.map(docId => {
+      let themeKbNum = '';
+      let docUrl = apiUrl('document?id=' + encodeURIComponent(docId));
+      if(isThemeWorkspace()){
+        const meta = typeof findThemeDocMeta === 'function' ? findThemeDocMeta(docId) : null;
+        themeKbNum = (meta && meta.kb_number) ? String(meta.kb_number) : '';
+        if(!themeKbNum) return null;
+        docUrl = rootUrl('kb/' + encodeURIComponent(themeKbNum) + '/document?id=' + encodeURIComponent(docId));
+      }
+      return sharedDocJson(themeKbNum + ':' + docId, () => fetch(docUrl).then(r => r.ok ? r.json() : { error: 'HTTP ' + r.status }))
+        .then(dc => {
+          if(dc && !dc.error) rememberItemAddress('doc', docId, dc.address);
+        })
+        .catch(() => {});
+    })).then(rerenderSources);
+  });
 }
 
 function closeEdgeProofCard(){
@@ -8305,7 +8333,7 @@ function closeEdgeProofCard(){
   clearDockCardSlot();
   const wg = WG();
   if(wg) wg.setSelectedEdges([]);
-  if(centerView === 'graph' && !selectedNodeId && typeof renderGraphInsights === 'function'){
+  if(centerView === 'entities' && !selectedNodeId && typeof renderGraphInsights === 'function'){
     renderGraphInsights();
   } else if(panel && typeof defaultHint === 'function'){
     panel.innerHTML = defaultHint();
@@ -8319,7 +8347,7 @@ function openEdgeProofDoc(docId){
     selectDoc(docId);
   } else if(typeof openReader === 'function'){
     openReader(docId);
-    if(typeof setCenterView === 'function') setCenterView('reader');
+    if(typeof setCenterView === 'function') setCenterView('documents');
   }
 }
 

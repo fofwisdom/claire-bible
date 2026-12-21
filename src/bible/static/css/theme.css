@@ -47,8 +47,7 @@
     src:local('D2Coding Bold'),local('D2 Coding Bold'),
         url('/fonts/D2CodingBold.woff2') format('woff2');
   }
-  /* 라이트 기본(:root) + 다크 옵션([data-theme=dark]). 색은 전부 CSS 변수로 — vis 캔버스
-     색만 JS(THEMES)로 따로 갱신(캔버스는 CSS 변수가 안 닿음). */
+  /* Light default (:root) and dark option ([data-color-scheme="dark"]). Keep colors in CSS variables so the canvas syncs from computed styles. */
   :root{
     color-scheme:light dark;
     accent-color:var(--accent);
@@ -75,10 +74,10 @@
   :root:has(> head > meta[name="color-scheme"][content="light"]){
     color-scheme:light;
   }
-  [data-theme="light"]{
+  [data-color-scheme="light"]{
     color-scheme:light;
   }
-  [data-theme="dark"]{
+  [data-color-scheme="dark"]{
     color-scheme:dark;
     --bg:#0e1116; --fg:#d7dbe0; --muted:#8b949e; --bar-bg:#161b22; --border:#2a2f37;
     --panel-bg:#10151c; --docs-bg:#10151c; --accent:#58a6ff; --accent2:#7ee787;
@@ -103,7 +102,7 @@
 
 /* 시스템 다크 모드 선호 대응 */
 @media (prefers-color-scheme:dark){
-  :root:not([data-theme="light"]){
+  :root:not([data-color-scheme="light"]){
     --bg:#0e1116;--fg:#d7dbe0;--muted:#8b949e;--border:#2a2f37;--accent:#58a6ff;--accent2:#7ee787;--card-bg:#161b22;--chip-bg:#1f2937;--mark-bg:#4d3800;--mark-fg:#ffdf5d;--warn:#d29922;--warn-bg:#332300;--danger:#f85149;--danger-bg:#38161a;--remote:#c297ff;--remote-bg:#2a193f;--fic:#f778ba;--fic-bg:#38142a;--proto:#a78bfa;--proto-bg:#241c3d;--ok:#7ee787;--ok-bg:#0d351d;--sec-bg:#30363d;--sec-fg:#d7dbe0;--bar-bg:#161b22;--panel-bg:#10151c;--docs-bg:#10151c;--hover:#161b22;--active:#1f2937;--net-bg:#0e1116;--detail-bg:#0e1116;--btn-bg:#238636;--btn-fg:#ffffff;--rel:#d29922;--nodebtn-hover:#2a3344;--shadow:rgba(1,4,9,.6);--graph-node-font:#d7dbe0;--graph-edge:#3a4250;--graph-edge-hi:#7ee787;--graph-node-border:#2a2f37;--graph-lit:#ffffff;--scroll-thumb:#6e7681;--scroll-track:#161b22;
   }
 }

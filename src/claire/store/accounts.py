@@ -22,7 +22,7 @@ from ..core.timefmt import valid_zone_name
 from ..accounts import username_policy
 from ..accounts.username_policy import UsernameRejected
 from ..accounts.languages import interface_locale, normalize_languages, parse_stored, to_stored
-from ..accounts.ui_theme_prefs import normalize_ui_theme_id
+from ..accounts.ui_style_prefs import normalize_ui_style_id
 from ..i18n.locales import LocaleCode
 from ..ontology.label_language import parse_entity_language
 from . import db as dbm
@@ -81,7 +81,7 @@ _ACCOUNT_COLUMNS = (
     "COALESCE(preferred_languages, (SELECT value FROM server_settings WHERE key='default_languages')), "
     "entity_language, personal_source_public, summary, time_zone, time_zone_seen, "
     "avatar_media_key, header_media_key, profile_fields_json, indexable, "
-    "portable_did, portable_actor_path, portable_gateways_json, aliases_json, moved_to_iri, hide_collections, moved_locked, ui_theme"
+    "portable_did, portable_actor_path, portable_gateways_json, aliases_json, moved_to_iri, hide_collections, moved_locked, ui_style"
 )
 
 _PORTABLE_UNSET = object()
@@ -137,8 +137,8 @@ class Account:
     moved_to_iri: str | None = None
     hide_collections: bool = False
     moved_locked: bool = False
-    # v97: selected UI theme ID; None means the account follows the server default UI theme.
-    ui_theme: str | None = None
+    # v98: selected UI style ID; None means the account follows the server default UI style.
+    ui_style: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -297,7 +297,7 @@ def _row_to_account(row: sqlite3.Row | tuple) -> Account:
         account_id, public_id, username, role, status, display_name, profile_public,
         created_at, activated_at, delete_after, updated_at, own_languages, applied_languages, entity_language, personal_source_public, summary, time_zone, time_zone_seen,
         avatar_media_key, header_media_key, profile_fields_json, indexable,
-        portable_did, portable_actor_path, portable_gateways_json, aliases_json, moved_to_iri, hide_collections, moved_locked, ui_theme,
+        portable_did, portable_actor_path, portable_gateways_json, aliases_json, moved_to_iri, hide_collections, moved_locked, ui_style,
     ) = tuple(row)
     own = parse_stored(None if own_languages is None else str(own_languages))
     applied = parse_stored(None if applied_languages is None else str(applied_languages)) or ()
@@ -332,7 +332,7 @@ def _row_to_account(row: sqlite3.Row | tuple) -> Account:
         moved_to_iri=None if moved_to_iri is None else str(moved_to_iri),
         hide_collections=bool(hide_collections) if hide_collections is not None else False,
         moved_locked=bool(moved_locked) if moved_locked is not None else False,
-        ui_theme=None if ui_theme is None else str(ui_theme),
+        ui_style=None if ui_style is None else str(ui_style),
     )
 
 
@@ -906,11 +906,11 @@ class AccountStore:
         self.conn.commit()
         return self.get(account_id)
 
-    def update_ui_theme(self, account_id: int, theme_id: str | None, *, now: float | None = None) -> Account:
-        """Set ``accounts.ui_theme`` (v97). ``None`` stores NULL (follow server default). Raises ``InvalidUITheme`` on invalid or unknown theme IDs."""
-        value = normalize_ui_theme_id(theme_id, allow_none=True)
+    def update_ui_style(self, account_id: int, style_id: str | None, *, now: float | None = None) -> Account:
+        """Set ``accounts.ui_style`` (v98). ``None`` stores NULL (follow server default). Raises ``InvalidUIStyle`` on invalid or unknown style IDs."""
+        value = normalize_ui_style_id(style_id, allow_none=True)
         when = time.time() if now is None else now
-        cur = self.conn.execute("UPDATE accounts SET ui_theme=?, updated_at=? WHERE id=?", (value, when, account_id))
+        cur = self.conn.execute("UPDATE accounts SET ui_style=?, updated_at=? WHERE id=?", (value, when, account_id))
         if cur.rowcount != 1:
             self.conn.rollback()
             raise AccountNotFound(account_id)
