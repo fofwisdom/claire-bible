@@ -3,7 +3,7 @@
 import type { Context, FederationBuilder, RequestContext } from "@fedify/fedify";
 import { Article, LanguageString, Note, Object as ASObject, PUBLIC_COLLECTION, QuoteAuthorization, Tombstone } from "@fedify/fedify/vocab";
 import { instant, PUBLIC_ID } from "./actors.ts";
-import { type InternalApi, isPubliclyFetchableVisibility, type ObjectRecord } from "./internal_api.ts";
+import { type InternalApi, isPubliclyFetchableVisibility, type ObjectRecord, SERVER_ACTOR_ID } from "./internal_api.ts";
 import { buildFep22cdTranslations, buildNote, knownMentions, withNoteAttachmentMetadata } from "./notes.ts";
 import { objectCollections } from "./object_collections.ts";
 import { type ActorIdentity, buildQuoteAuthorization, quoteInteractionPolicy } from "./quotes.ts";
@@ -25,7 +25,8 @@ export async function authorizeRequestObject(
   state: RequestAuthState,
 ): Promise<boolean> {
   if (state.isPublic) return true;
-  const signer = await ctx.getSignedKeyOwner();
+  const documentLoader = await ctx.getDocumentLoader({ identifier: SERVER_ACTOR_ID }).catch(() => ctx.documentLoader);
+  const signer = await ctx.getSignedKeyOwner({ documentLoader });
   if (signer === null || signer.id === null) {
     state.deny = "unsigned";
     return false;
@@ -49,6 +50,7 @@ export async function authorizeRequestObject(
   }
   if (state.builtObject !== undefined) {
     const inAudience = await ctx.isSignedByAudience(state.builtObject, {
+      documentLoader,
       isMember: () => true,
     });
     if (!inAudience) {

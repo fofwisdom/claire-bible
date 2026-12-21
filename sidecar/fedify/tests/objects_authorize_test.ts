@@ -624,3 +624,50 @@ Deno.test("unlisted notes address to=followers and cc=[Public], preserve hl: med
     restore();
   }
 });
+
+Deno.test("authorized object fetch succeeds against an Authorized-Fetch remote actor returning 401 on unsigned key fetches", async () => {
+  const { fake, signedGet, restore } = setup();
+  const prevFetch = globalThis.fetch;
+  let unsignedKeyFetches = 0;
+  let signedKeyFetches = 0;
+  globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const req = new Request(input, init);
+    if (req.url.split("#")[0] === CAROL) {
+      const hasSig = req.headers.has("signature") || req.headers.has("signature-input");
+      if (!hasSig) {
+        unsignedKeyFetches += 1;
+        return new Response(JSON.stringify({ error: "Request not signed" }), { status: 401, headers: { "content-type": "application/json" } });
+      }
+      signedKeyFetches += 1;
+      return new Response(JSON.stringify(await actorDoc(CAROL, carolKeys, carolEdKeys)), { headers: { "content-type": AS2 } });
+    }
+    return await prevFetch(input, init);
+  };
+  try {
+    const serverKeys = await makeDidKeys();
+    fake.overrides.set(`GET ${PREFIX}/actors/server/keys`, { status: 200, response: { public_id: "server", keys: [serverKeys[0]] } });
+    const noteId = "816412345678901599";
+    fake.overrides.set(`GET ${PREFIX}/objects/${noteId}`, { status: 404, response: { error: "not_found" } });
+    fake.overrides.set(`GET ${PREFIX}/notes/${noteId}`, {
+      status: 200,
+      response: baseNote({
+        public_id: noteId,
+        visibility: "direct",
+        direct_recipients: [CAROL],
+        mentions: [{ handle: "@carol@remote.example", iri: CAROL }],
+        url: null,
+        portable_did: null,
+        portable_path: null,
+      }),
+    });
+    fake.overrides.set(`POST ${PREFIX}/authorize-object`, { status: 200, response: { allowed: true, public: false } });
+    const res = await signedGet(`${ORIGIN}/ap/objects/${noteId}`, CAROL, carolKeys.privateKey);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("cache-control"), "private, no-store, max-age=0");
+    assert.equal(unsignedKeyFetches, 0);
+    assert.ok(signedKeyFetches >= 1);
+    await res.body?.cancel();
+  } finally {
+    restore();
+  }
+});

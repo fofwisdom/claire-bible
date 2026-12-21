@@ -408,3 +408,45 @@ Deno.test("Mastodon Accept(Follow) enforces signature, actor match, blocked doma
     restore();
   }
 });
+
+Deno.test("Mastodon Accept(Follow) succeeds against an Authorized-Fetch actor that returns 401 on unsigned key fetches", async () => {
+  const { fake, sidecar, date, restore } = await setup();
+  const prevFetch = globalThis.fetch;
+  let unsignedKeyFetches = 0;
+  let signedKeyFetches = 0;
+  const actorJson = JSON.stringify(await mastodonActor(REMOTE));
+  globalThis.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
+    const request = new Request(input, init);
+    if (request.url.split("#")[0] === `${REMOTE}/users/FoW`) {
+      const hasSig = request.headers.has("signature") || request.headers.has("signature-input");
+      if (!hasSig) {
+        unsignedKeyFetches += 1;
+        return Promise.resolve(new Response(JSON.stringify({ error: "Request not signed" }), { status: 401, headers: { "content-type": "application/json" } }));
+      }
+      signedKeyFetches += 1;
+      return Promise.resolve(new Response(actorJson, { headers: { "content-type": AS2 } }));
+    }
+    return prevFetch(input, init);
+  };
+  try {
+    const path = `/ap/actors/${ALICE}/inbox`;
+    const followId = `${ALICE_URL}#follows/1`;
+    const body = new TextEncoder().encode(JSON.stringify({
+      "@context": "https://www.w3.org/ns/activitystreams",
+      id: `${REMOTE}/users/FoW#accepts/authfetch`,
+      type: "Accept",
+      actor: `${REMOTE}/users/FoW`,
+      object: { id: followId, type: "Follow", actor: ALICE_URL, object: `${REMOTE}/users/FoW` },
+    }));
+    const cavageRes = await sidecar.handle(throughEdge(path, await cavageHeaders(path, body, date), body));
+    assert.equal(cavageRes.status, 202);
+    assert.equal(unsignedKeyFetches, 0);
+    assert.ok(signedKeyFetches >= 1);
+    assert.equal(fake.events.length, 1);
+    assert.equal(fake.events[0].type, "Accept");
+    assert.equal(fake.events[0].object_iri, followId);
+    assert.equal(fake.events[0].verified_by, "http-signature");
+  } finally {
+    restore();
+  }
+});

@@ -1348,10 +1348,27 @@ export class Sidecar {
     logInfo(`purged servers ${[...names].sort().join(", ")}: ${deleted} entries of the Fedify store deleted`);
   }
 
+  // Returns an HTTP-signature-authenticated document loader using the actor's RSA key when available, falling back to SERVER_ACTOR_ID and finally unsigned ctx.documentLoader.
+  async #signedDocumentLoader(ctx: Context<void>, identifier?: string | null): Promise<DocumentLoader> {
+    if (identifier && identifier !== SERVER_ACTOR_ID) {
+      try {
+        const loader = await ctx.getDocumentLoader({ identifier });
+        if (loader !== ctx.documentLoader) return loader;
+      } catch {
+        // Fall through to the server actor key.
+      }
+    }
+    try {
+      return await ctx.getDocumentLoader({ identifier: SERVER_ACTOR_ID });
+    } catch {
+      return ctx.documentLoader;
+    }
+  }
+
   // The actor whose key made the valid HTTP signature of a request, or null when the request has no valid signature.
   // The key document must be on the server of its owner: the actor of a key on another server is not a signer. A request with a body must have its digest in the signature (Fedify requires this for the draft form; this function requires it for RFC 9421).
   // `inbound` gives the diagnostic record of a failed check (contract 1.26): the inbox kind (null for a signed read), the activity type, and the body for the digest check.
-  async #requestSigner(request: Request, config: ServerConfig, inbound: { inbox: InboxKind | null; type: string | null; body: Uint8Array | null } = { inbox: null, type: null, body: null }): Promise<string | null> {
+  async #requestSigner(request: Request, config: ServerConfig, inbound: { inbox: InboxKind | null; type: string | null; body: Uint8Array | null } = { inbox: null, type: null, body: null }, loaderIdentifier?: string | null): Promise<string | null> {
     const signatureInput = request.headers.get("signature-input");
     // A request without a signature header is not a rejected request: it is an unsigned read.
     const signed = signatureInput !== null || request.headers.has("signature");
@@ -1362,9 +1379,27 @@ export class Sidecar {
       record("digest_not_signed");
       return null;
     }
+    if (!signed) {
+      if (inbound.inbox !== null) record("no_signature");
+      return null;
+    }
     try {
       const ctx = (await this.#federationFor(config)).createContext(new URL(config.canonical_origin), undefined);
-      const result = await verifyRequestDetailed(request, { documentLoader: ctx.documentLoader, contextLoader: ctx.contextLoader, currentTime: instant(this.#now()) });
+      const currentTime = instant(this.#now());
+      let result: Awaited<ReturnType<typeof verifyRequestDetailed>>;
+      if (inbound.inbox !== null) {
+        const documentLoader = await this.#signedDocumentLoader(ctx, loaderIdentifier);
+        result = await verifyRequestDetailed(request, { documentLoader, contextLoader: ctx.contextLoader, currentTime });
+      } else {
+        // Signed GET endpoints serve public Claire server actors first without a /keys lookup; retry signed only on HTTP 401.
+        try {
+          result = await verifyRequestDetailed(request, { documentLoader: ctx.documentLoader, contextLoader: ctx.contextLoader, currentTime });
+        } catch (error) {
+          if (keyFetchReason(error) !== "key_fetch_failed:401") throw error;
+          const documentLoader = await this.#signedDocumentLoader(ctx, loaderIdentifier);
+          result = await verifyRequestDetailed(request, { documentLoader, contextLoader: ctx.contextLoader, currentTime });
+        }
+      }
       const key = result.verified ? result.key : null;
       const signer = key !== null && key.id !== null && key.ownerId !== null && haveSameAuthority(key.id, key.ownerId) ? key.ownerId : null;
       if (signer !== null) {
@@ -1455,7 +1490,7 @@ export class Sidecar {
   }
 
   async #portableObjectReplyInbox(request: Request, config: ServerConfig, path: string, target: PortableObjectReplyTarget, blocked: boolean, body: Uint8Array): Promise<Response> {
-    const signer = await this.#requestSigner(request, config, { inbox: inboxKindOf(path), type: target.type, body });
+    const signer = await this.#requestSigner(request, config, { inbox: inboxKindOf(path), type: target.type, body }, target.recipient);
     if (signer === null) return text(401, "Failed to verify the request signature.");
     if (!samePortableOrHttpId(new URL(signer), target.actorUrl)) {
       this.#traffic.inboundRejected();
@@ -1542,6 +1577,7 @@ export class Sidecar {
       }
       const fed = await this.#federationFor(config);
       const ctx = fed.createContext(new URL(config.canonical_origin), undefined);
+      const documentLoader = await this.#signedDocumentLoader(ctx, SERVER_ACTOR_ID);
       const activity = await Activity.fromJsonLd(doc, { contextLoader: ctx.contextLoader }).catch(() => null);
       if (activity === null || activity.id === null || activity.actorId === null || !isSupportedApUrl(activity.id)) {
         this.counters.dropped += 1;
@@ -1557,7 +1593,7 @@ export class Sidecar {
       const activityNeedsOip = "proof" in doc || portableDidOf(activity.id) !== null || portableDidOf(activity.actorId) !== null;
       if (activityNeedsOip) {
         const res = ctx.verifyPortableObject
-          ? await ctx.verifyPortableObject(doc, { documentLoader: ctx.documentLoader, contextLoader: ctx.contextLoader, documentUrl: activity.id })
+          ? await ctx.verifyPortableObject(doc, { documentLoader, contextLoader: ctx.contextLoader, documentUrl: activity.id })
           : { verified: false as const };
         if ((portableDidOf(activity.id) !== null || portableDidOf(activity.actorId) !== null) && !res.verified) {
           this.#traffic.inboundRejected();
@@ -1598,7 +1634,7 @@ export class Sidecar {
         if (rawObj !== null && ("proof" in rawObj || portableDidOf(obj.id) !== null)) {
           const objDoc = "@context" in rawObj ? rawObj : { "@context": doc["@context"] ?? AS2_CONTEXT, ...rawObj };
           const objRes = ctx.verifyPortableObject
-            ? await ctx.verifyPortableObject(objDoc, { documentLoader: ctx.documentLoader, contextLoader: ctx.contextLoader, documentUrl: obj.id })
+            ? await ctx.verifyPortableObject(objDoc, { documentLoader, contextLoader: ctx.contextLoader, documentUrl: obj.id })
             : { verified: false as const };
           if (portableDidOf(obj.id) !== null && !objRes.verified) {
             this.#traffic.inboundRejected();
@@ -1607,7 +1643,7 @@ export class Sidecar {
           }
           verifiedOip = objRes.verified;
         }
-        const fetchedActor = await activity.getActor({ documentLoader: ctx.documentLoader, contextLoader: ctx.contextLoader, suppressError: true }).catch(() => null);
+        const fetchedActor = await activity.getActor({ documentLoader, contextLoader: ctx.contextLoader, suppressError: true }).catch(() => null);
         const authorActor = fetchedActor !== null && fetchedActor.id !== null && samePortableOrHttpId(fetchedActor.id, activity.actorId) ? fetchedActor : null;
         const author = (authorActor !== null ? await timelineActorProfile(authorActor, ctx.contextLoader) : null) ?? { iri: activity.actorId.href, name: null, handle: null, gateways: [] };
         const built = await normalObject(obj, author, { documentLoader: noFetch, contextLoader: ctx.contextLoader, verifyPortableObject: ctx.verifyPortableObject?.bind(ctx), isBlocked: (h) => this.isBlocked(h), rawObject: rawObj, activity, authorActor });
@@ -1748,7 +1784,16 @@ export class Sidecar {
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return text(400, "Invalid activity");
     const doc = parsed as Record<string, unknown>;
     const rawType = typeof doc.type === "string" ? doc.type : null;
-    const signer = await this.#requestSigner(request, config, { inbox: inboxKindOf(path), type: rawType, body });
+    const recipientMatch = /^\/ap\/actors\/([^/]+)\/inbox$/.exec(parseGatewayPath(path)?.path ?? path);
+    let recipientHint: string | null = null;
+    if (recipientMatch !== null) {
+      try {
+        recipientHint = decodeURIComponent(recipientMatch[1]);
+      } catch {
+        recipientHint = null;
+      }
+    }
+    const signer = await this.#requestSigner(request, config, { inbox: inboxKindOf(path), type: rawType, body }, recipientHint);
     if (signer === null) return text(401, "Failed to verify the request signature.");
     let signerUrl: URL;
     try {
@@ -1783,6 +1828,7 @@ export class Sidecar {
       }
       const fed = await this.#federationFor(config);
       const baseCtx = fed.createContext(new URL(config.canonical_origin), undefined);
+      const documentLoader = await this.#signedDocumentLoader(baseCtx, recipient ?? SERVER_ACTOR_ID);
       const parsedActivity = await Activity.fromJsonLd(doc, { contextLoader: baseCtx.contextLoader }).catch(() => null);
       if (parsedActivity === null || parsedActivity.id === null || parsedActivity.actorId === null) {
         return text(400, "Invalid activity");
@@ -1794,12 +1840,12 @@ export class Sidecar {
         const objDoc = "@context" in rawObj ? rawObj : { "@context": doc["@context"] ?? AS2_CONTEXT, ...rawObj };
         const objId = typeof rawObj.id === "string" && URL.canParse(rawObj.id) ? new URL(rawObj.id) : parsedActivity.id;
         const res = baseCtx.verifyPortableObject
-          ? await baseCtx.verifyPortableObject(objDoc, { documentLoader: baseCtx.documentLoader, contextLoader: baseCtx.contextLoader, documentUrl: objId })
+          ? await baseCtx.verifyPortableObject(objDoc, { documentLoader, contextLoader: baseCtx.contextLoader, documentUrl: objId })
           : { verified: false as const };
         oipVerified = res.verified;
       } else if ("proof" in doc) {
         const res = baseCtx.verifyPortableObject
-          ? await baseCtx.verifyPortableObject(doc, { documentLoader: baseCtx.documentLoader, contextLoader: baseCtx.contextLoader, documentUrl: parsedActivity.id })
+          ? await baseCtx.verifyPortableObject(doc, { documentLoader, contextLoader: baseCtx.contextLoader, documentUrl: parsedActivity.id })
           : { verified: false as const };
         oipVerified = res.verified;
       }
@@ -1808,7 +1854,6 @@ export class Sidecar {
         this.diagnostics.inboundRejected({ host: signerUrl.hostname, inbox: inboxKindOf(path), type: rawType, reason: "proof_invalid", signature: signatureForm(request.headers) }, parsedActivity.id.href.slice(0, 512));
         return text(401, "Failed to verify the request signature.");
       }
-      const documentLoader = await baseCtx.getDocumentLoader({ identifier: recipient ?? SERVER_ACTOR_ID });
       const inboxCtx = Object.assign(baseCtx, { recipient, documentLoader, forwardActivity: () => Promise.resolve() }) as unknown as InboxContext<void>;
       if (oipVerified) this.#relayedKbByCtx.set(inboxCtx, signer);
       await this.#onActivity(inboxCtx, parsedActivity);

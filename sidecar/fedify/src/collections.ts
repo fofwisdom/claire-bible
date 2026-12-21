@@ -3,7 +3,7 @@
 import type { FederationBuilder, RequestContext } from "@fedify/fedify";
 import { Create, Hashtag, Note, Object as ASObject, PUBLIC_COLLECTION, type Recipient } from "@fedify/fedify/vocab";
 import { instant, PUBLIC_ID } from "./actors.ts";
-import { type ActorFeaturedPage, type ActorFeaturedTagsPage, type ActorOutboxPage, type ActorRecord, type FollowersPage, type FollowingPage, type InternalApi, isPubliclyFetchableVisibility, type StructuredObjectCollection } from "./internal_api.ts";
+import { type ActorFeaturedPage, type ActorFeaturedTagsPage, type ActorOutboxPage, type ActorRecord, type FollowersPage, type FollowingPage, type InternalApi, isPubliclyFetchableVisibility, SERVER_ACTOR_ID, type StructuredObjectCollection } from "./internal_api.ts";
 import { buildNote, knownMentions, withNoteAttachmentMetadata } from "./notes.ts";
 import { buildArticle } from "./objects.ts";
 import { compatibleActorId, compatibleActorSubId, compatibleObjectId, type DidKeyMaterial, haveSameAuthority, signIfPortable, signWithExtensionJsonLd } from "./portable.ts";
@@ -76,7 +76,11 @@ export function registerCollections(builder: FederationBuilder<void>, deps: Coll
       const actor = await actorFor(reqCtx, identifier);
       if (actor === null) return null;
       if (filter !== undefined) {
-        const signer = await reqCtx.getSignedKeyOwner();
+        let documentLoader = await reqCtx.getDocumentLoader({ identifier }).catch(() => reqCtx.documentLoader);
+        if (documentLoader === reqCtx.documentLoader) {
+          documentLoader = await reqCtx.getDocumentLoader({ identifier: SERVER_ACTOR_ID }).catch(() => reqCtx.documentLoader);
+        }
+        const signer = await reqCtx.getSignedKeyOwner({ documentLoader });
         if (signer === null || signer.id === null || !haveSameAuthority(signer.id, filter)) return { items: [] };
         const recipients = await deps.deliveryRecipients(identifier);
         return { items: recipients.filter((recipient) => recipient.id !== null && haveSameAuthority(recipient.id, filter)) };
