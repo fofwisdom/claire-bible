@@ -17,6 +17,7 @@ from ..ontology.inference import (
     KBReconcileReport,
     ReconcileSummary,
     TBoxCycleDetectedError,
+    TBoxDisjointRelationError,
     TBoxDomainViolationError,
     TBoxSelfLoopError,
     TBoxValidationError,
@@ -44,6 +45,7 @@ __all__ = [
     "KBReconcileReport",
     "ReconcileSummary",
     "TBoxCycleDetectedError",
+    "TBoxDisjointRelationError",
     "TBoxDomainViolationError",
     "TBoxSelfLoopError",
     "TBoxValidationError",
@@ -51,6 +53,7 @@ __all__ = [
     "detect_and_tag_contradictions",
     "find_acyclic_path",
     "materialize_symmetry_for_edge",
+    "migrate_legacy_relations",
     "reconcile_all_kbs",
     "reconcile_kb",
     "unwitnessed_transitive_proposition_ids",
@@ -228,6 +231,27 @@ def validate_edge_for_commit(conn: sqlite3.Connection, *, kb_id: int, source_id:
     vr = validate_relation(canon_rtype, source_type, target_type)
     if not vr.ok and not provisional:
         raise TBoxDomainViolationError(vr.reason, details={"relation_type": canon_rtype, "source_type": source_type, "target_type": target_type})
+
+    if extra_edges:
+        cur_rdef = reg.get_relation(canon_rtype)
+        if cur_rdef is not None:
+            for item in extra_edges:
+                if len(item) == 3:
+                    s, t, rt = item
+                    ev_vf, ev_vt = None, None
+                else:
+                    s, t, rt, raw_vf, raw_vt = item
+                    ev_vf, ev_vt = validate_temporal_interval(raw_vf, raw_vt)
+                if str(s) != source_id or str(t) != target_id:
+                    continue
+                if not intervals_overlap(norm_vf, norm_vt, ev_vf, ev_vt):
+                    continue
+                prev_rdef = reg.get_relation(rt)
+                if prev_rdef is not None and prev_rdef.name != cur_rdef.name and (prev_rdef.name in cur_rdef.disjoint_with or cur_rdef.name in prev_rdef.disjoint_with):
+                    raise TBoxDisjointRelationError(
+                        f"Relation {cur_rdef.name!r} conflicts with disjoint relation {prev_rdef.name!r} on ({source_id!r}, {target_id!r}).",
+                        details={"source_id": source_id, "target_id": target_id, "relation_type": cur_rdef.name, "conflicting_relation": prev_rdef.name},
+                    )
 
     if check_cycle:
         cycle = find_acyclic_path(conn, kb_id=kb_id, source_id=source_id, target_id=target_id, rel_type=canon_rtype, valid_from=norm_vf, valid_to=norm_vt, extra_edges=extra_edges)
@@ -478,7 +502,236 @@ def _domain_range_violation_code(reason: str) -> str:
     return "range_violation" if "target type" in reason else "domain_violation"
 
 
-def detect_and_tag_contradictions(conn: sqlite3.Connection, *, kb_id: int, extra_props: Sequence[dict[str, Any]] | None = None, dry_run: bool = False, commit: bool = False) -> tuple[list[ContradictionRecord], int, int]:
+def _is_tbox_subclass(reg: Any, raw_type: str | None, target_class: str) -> bool:
+    if not raw_type:
+        return False
+    canon = reg.canonical_class_name(raw_type)
+    return canon is not None and reg.is_subclass_of(canon, target_class)
+
+
+def _sync_or_supersede_relation(conn: sqlite3.Connection, kb_id: int, subj: str, pred: str, obj: str, now_ts: float) -> None:
+    if not _table_exists(conn, "relations"):
+        return
+    has_active = conn.execute(
+        "SELECT 1 FROM propositions WHERE kb_id = ? AND subject_entity_id = ? AND predicate = ? AND object_entity_id = ? AND superseded_at IS NULL LIMIT 1",
+        (int(kb_id), subj, pred, obj),
+    ).fetchone() is not None
+    if has_active:
+        dbm._sync_relation_from_active_propositions(conn, int(kb_id), subj, pred, obj)
+        return
+    rel_cols = _column_names(conn, "relations")
+    if "superseded_at" in rel_cols:
+        conn.execute(
+            "UPDATE relations SET superseded_at = COALESCE(superseded_at, ?) WHERE kb_id = ? AND type = ? AND source_id = ? AND target_id = ?",
+            (now_ts, int(kb_id), pred, subj, obj),
+        )
+
+
+def _upsert_migrated_member_of_relation(conn: sqlite3.Connection, *, kb_id: int, subj: str, obj: str, sources: list[str], conf: float, valid_from: str | None, valid_to: str | None, origin: str, recorded_at: float, worldview: str | None) -> None:
+    if not _table_exists(conn, "relations"):
+        return
+    existing = conn.execute(
+        "SELECT id, sources, confidence FROM relations WHERE kb_id = ? AND type = 'member_of' AND source_id = ? AND target_id = ?",
+        (int(kb_id), subj, obj),
+    ).fetchone()
+    if existing is None:
+        rel_obj = Relation(type="member_of", source_id=subj, target_id=obj, sources=sources, confidence=conf, provisional=False, worldview=worldview, created_at=recorded_at)
+        conn.execute(
+            """INSERT INTO relations
+            (id, kb_id, type, source_id, target_id, props, sources, confidence, provisional, created_at, origin, rule_id, valid_from, valid_to, recorded_at, superseded_at, worldview)
+            VALUES (?, ?, 'member_of', ?, ?, '{}', ?, ?, 0, ?, ?, NULL, ?, ?, ?, NULL, ?)""",
+            (rel_obj.id, int(kb_id), subj, obj, json.dumps(sources, ensure_ascii=False), conf, recorded_at, origin, valid_from, valid_to, recorded_at, worldview),
+        )
+    else:
+        cur_sources = safe_sources_list(existing["sources"])
+        merged_sources = list(dict.fromkeys([*cur_sources, *sources]))
+        merged_conf = max(float(existing["confidence"] if existing["confidence"] is not None else 0.0), conf)
+        conn.execute(
+            "UPDATE relations SET sources = ?, confidence = ?, provisional = 0, superseded_at = NULL WHERE id = ? AND kb_id = ?",
+            (json.dumps(merged_sources, ensure_ascii=False), merged_conf, str(existing["id"]), int(kb_id)),
+        )
+    dbm._sync_relation_from_active_propositions(conn, int(kb_id), subj, "member_of", obj)
+
+
+def migrate_legacy_relations(conn: sqlite3.Connection, *, kb_id: int, dry_run: bool = True, commit: bool = False) -> tuple[int, list[dict[str, Any]], set[str]]:
+    """Deterministically migrate active non-provisional part_of (Person -> Org) propositions to member_of and supersede Person part_of RULE_TRANSITIVE_* propositions."""
+    if not _table_exists(conn, "propositions") or not _table_exists(conn, "entities"):
+        return 0, [], set()
+
+    reg = get_tbox()
+    now_ts = time.time()
+    ent_types = {str(r[0]): str(r[1]) for r in conn.execute("SELECT id, type FROM entities WHERE kb_id = ?", (int(kb_id),)).fetchall()}
+
+    prop_cols = _column_names(conn, "propositions")
+    has_wv = "worldview" in prop_cols
+    has_wv_source = "worldview_source" in prop_cols
+    wv_sel = ", worldview" if has_wv else ""
+    wv_src_sel = ", worldview_source" if has_wv_source else ""
+
+    rows = conn.execute(
+        f"SELECT id, subject_entity_id, predicate, object_entity_id, literal_text, origin, rule_id, provisional, confidence, valid_from, valid_to, recorded_at{wv_sel}{wv_src_sel} FROM propositions WHERE kb_id = ? AND superseded_at IS NULL AND object_entity_id IS NOT NULL ORDER BY recorded_at ASC, id ASC",
+        (int(kb_id),),
+    ).fetchall()
+
+    migrated_rows: list[sqlite3.Row] = []
+    bad_trans_rows: list[sqlite3.Row] = []
+    for r in rows:
+        pred = str(r["predicate"])
+        if (reg.canonical_relation_name(pred) or pred) != "part_of":
+            continue
+        subj = str(r["subject_entity_id"])
+        obj = str(r["object_entity_id"])
+        if not _is_tbox_subclass(reg, ent_types.get(subj), "Person"):
+            continue
+        origin = str(r["origin"])
+        rule_id = str(r["rule_id"] or "")
+        if origin == "rule_inferred" and rule_id.startswith("RULE_TRANSITIVE_"):
+            bad_trans_rows.append(r)
+        elif not bool(r["provisional"]) and origin in ("asserted", "cross_linked") and _is_tbox_subclass(reg, ent_types.get(obj), "Org"):
+            migrated_rows.append(r)
+
+    if not migrated_rows and not bad_trans_rows:
+        return 0, [], set()
+
+    rel_sources_map = _edge_sources_map(conn, int(kb_id))
+    has_ev_table = _table_exists(conn, "proposition_evidence")
+    ev_cols = _column_names(conn, "proposition_evidence") if has_ev_table else set()
+    ev_has_wv = "worldview" in ev_cols
+    ev_has_wv_src = "worldview_source" in ev_cols
+
+    ev_rows_by_prop: dict[str, list[sqlite3.Row]] = {}
+    if migrated_rows and has_ev_table:
+        ev_wv_sel = ", worldview" if ev_has_wv else ""
+        ev_wv_src_sel = ", worldview_source" if ev_has_wv_src else ""
+        ev_kb_filter = " AND kb_id = ?" if "kb_id" in ev_cols else ""
+        mig_ids = [str(r["id"]) for r in migrated_rows]
+        for start in range(0, len(mig_ids), 500):
+            part = mig_ids[start : start + 500]
+            placeholders = ",".join("?" for _ in part)
+            params: list[Any] = list(part)
+            if "kb_id" in ev_cols:
+                params.append(int(kb_id))
+            for er in conn.execute(
+                f"SELECT proposition_id, document_id, extraction_id, quote, span_start, span_end, recorded_at{ev_wv_sel}{ev_wv_src_sel} FROM proposition_evidence WHERE proposition_id IN ({placeholders}){ev_kb_filter} ORDER BY id ASC",
+                tuple(params),
+            ).fetchall():
+                ev_rows_by_prop.setdefault(str(er["proposition_id"]), []).append(er)
+
+    virtual_member_props: list[dict[str, Any]] = []
+    superseded_ids: set[str] = set()
+
+    for r in migrated_rows:
+        old_pid = str(r["id"])
+        subj = str(r["subject_entity_id"])
+        orig_pred = str(r["predicate"])
+        obj = str(r["object_entity_id"])
+        lit_text = r["literal_text"]
+        origin = str(r["origin"])
+        conf = max(0.0, min(1.0, float(r["confidence"])))
+        norm_vf = try_normalize_utc_instant(r["valid_from"])
+        norm_vt = try_normalize_utc_instant(r["valid_to"])
+        rec_at = float(r["recorded_at"] if r["recorded_at"] is not None else now_ts)
+        wv = r["worldview"] if has_wv else None
+        wv_src = r["worldview_source"] if has_wv_source else None
+
+        ev_rows = ev_rows_by_prop.get(old_pid, [])
+        ev_docs = list(dict.fromkeys(str(er["document_id"]).strip() for er in ev_rows if er["document_id"] is not None and str(er["document_id"]).strip()))
+        sources = ev_docs if ev_docs else list(rel_sources_map.get((subj, orig_pred, obj), ()))
+
+        superseded_ids.add(old_pid)
+        if dry_run:
+            new_pid = dbm.deterministic_proposition_id(kb_id=int(kb_id), subject_entity_id=subj, predicate="member_of", object_entity_id=obj, literal_text=lit_text, valid_from=norm_vf, valid_to=norm_vt, origin=origin)
+            virtual_member_props.append({
+                "id": new_pid,
+                "subject_entity_id": subj,
+                "predicate": "member_of",
+                "object_entity_id": obj,
+                "literal_text": lit_text,
+                "origin": origin,
+                "rule_id": None,
+                "provisional": False,
+                "confidence": conf,
+                "valid_from": norm_vf,
+                "valid_to": norm_vt,
+                "contradiction_group_id": None,
+                "worldview": wv,
+                "worldview_source": wv_src,
+                "sources": sources,
+                "has_evidence": bool(ev_rows),
+                "in_db": False,
+            })
+            continue
+
+        member_prop = dbm.upsert_proposition(
+            conn,
+            kb_id=int(kb_id),
+            subject_entity_id=subj,
+            predicate="member_of",
+            object_entity_id=obj,
+            literal_text=lit_text,
+            origin=origin,
+            rule_id=None,
+            provisional=False,
+            confidence=conf,
+            valid_from=norm_vf,
+            valid_to=norm_vt,
+            recorded_at=rec_at,
+            superseded_at=None,
+            worldview=wv,
+            worldview_source=wv_src,
+            commit=False,
+        )
+        new_pid = str(member_prop["id"])
+        if has_ev_table and ev_rows:
+            if ev_has_wv and ev_has_wv_src:
+                for er in ev_rows:
+                    conn.execute(
+                        """INSERT OR IGNORE INTO proposition_evidence
+                        (proposition_id, kb_id, document_id, extraction_id, quote, span_start, span_end, recorded_at, worldview, worldview_source)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (new_pid, int(kb_id), er["document_id"], er["extraction_id"], er["quote"], er["span_start"], er["span_end"], er["recorded_at"], er["worldview"], er["worldview_source"]),
+                    )
+            elif ev_has_wv:
+                for er in ev_rows:
+                    conn.execute(
+                        """INSERT OR IGNORE INTO proposition_evidence
+                        (proposition_id, kb_id, document_id, extraction_id, quote, span_start, span_end, recorded_at, worldview)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (new_pid, int(kb_id), er["document_id"], er["extraction_id"], er["quote"], er["span_start"], er["span_end"], er["recorded_at"], er["worldview"]),
+                    )
+            else:
+                for er in ev_rows:
+                    conn.execute(
+                        """INSERT OR IGNORE INTO proposition_evidence
+                        (proposition_id, kb_id, document_id, extraction_id, quote, span_start, span_end, recorded_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (new_pid, int(kb_id), er["document_id"], er["extraction_id"], er["quote"], er["span_start"], er["span_end"], er["recorded_at"]),
+                    )
+            dbm.sync_proposition_worldview(conn, [new_pid])
+
+        conn.execute(
+            "UPDATE propositions SET superseded_at = COALESCE(superseded_at, ?), contradiction_group_id = NULL WHERE id = ? AND kb_id = ?",
+            (now_ts, old_pid, int(kb_id)),
+        )
+        _upsert_migrated_member_of_relation(conn, kb_id=int(kb_id), subj=subj, obj=obj, sources=sources, conf=conf, valid_from=norm_vf, valid_to=norm_vt, origin=origin, recorded_at=rec_at, worldview=member_prop.get("worldview"))
+        _sync_or_supersede_relation(conn, int(kb_id), subj, orig_pred, obj, now_ts)
+
+    for r in bad_trans_rows:
+        old_pid = str(r["id"])
+        superseded_ids.add(old_pid)
+        if not dry_run:
+            conn.execute(
+                "UPDATE propositions SET superseded_at = COALESCE(superseded_at, ?), contradiction_group_id = NULL WHERE id = ? AND kb_id = ?",
+                (now_ts, old_pid, int(kb_id)),
+            )
+            _sync_or_supersede_relation(conn, int(kb_id), str(r["subject_entity_id"]), str(r["predicate"]), str(r["object_entity_id"]), now_ts)
+
+    if not dry_run and commit:
+        conn.commit()
+    return len(migrated_rows), virtual_member_props, superseded_ids
+
+
+def detect_and_tag_contradictions(conn: sqlite3.Connection, *, kb_id: int, extra_props: Sequence[dict[str, Any]] | None = None, exclude_prop_ids: set[str] | None = None, dry_run: bool = False, commit: bool = False) -> tuple[list[ContradictionRecord], int, int]:
     """Detect logical conflicts and aggregated schema mismatches in kb_id, persist Schema v96 contradiction tables, and keep propositions.contradiction_group_id populated for backward compatibility.
 
     Two propositions can contradict only when they have the same effective worldview (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 8, rule U9): a ``fictional`` statement does not contradict a ``real`` statement. In a shared knowledge base a proposition that is not judged has the knowledge type. In a personal knowledge base it is compared only with propositions that are not judged.
@@ -488,6 +741,8 @@ def detect_and_tag_contradictions(conn: sqlite3.Connection, *, kb_id: int, extra
     reg = get_tbox()
     kb_type = worldview_mod.kb_knowledge_type(conn, int(kb_id))
     props = _load_active_relation_propositions(conn, kb_id, extra_props=extra_props)
+    if exclude_prop_ids:
+        props = [p for p in props if p["id"] not in exclude_prop_ids]
     for p in props:
         p["_eff_wv"] = worldview_mod.effective_unit_worldview(kb_type, p.get("worldview"))
     ent_meta = _entity_node_map(conn, int(kb_id))
@@ -846,7 +1101,7 @@ def detect_and_tag_contradictions(conn: sqlite3.Connection, *, kb_id: int, extra
     return records, propositions_tagged, conflicts_cleared
 
 
-def _reconcile_kb_impl(conn: sqlite3.Connection, *, kb_id: int, kb_number: str | None, kb_label: str, dry_run: bool, max_hops: int) -> KBReconcileReport:
+def _reconcile_kb_impl(conn: sqlite3.Connection, *, kb_id: int, kb_number: str | None, kb_label: str, dry_run: bool, max_hops: int, migrate_legacy: bool = False) -> KBReconcileReport:
     reg = get_tbox()
     report = KBReconcileReport(kb_id=int(kb_id), kb_number=kb_number, kb_label=kb_label, dry_run=bool(dry_run), max_hops=int(max_hops))
     now_ts = time.time()
@@ -985,12 +1240,28 @@ def _reconcile_kb_impl(conn: sqlite3.Connection, *, kb_id: int, kb_number: str |
                 existing_active_obs.add((eid, obs_text))
                 report.backfilled_propositions += 1
 
+    # Step 0b: Optional deterministic migration of legacy part_of (Person -> Org) propositions to member_of.
+    superseded_ids: set[str] = set()
+    if migrate_legacy:
+        migrated_count, virtual_migrated, migrated_superseded = migrate_legacy_relations(conn, kb_id=int(kb_id), dry_run=dry_run, commit=False)
+        report.legacy_migrated = migrated_count
+        if dry_run:
+            superseded_ids.update(migrated_superseded)
+            virtual_props.extend(virtual_migrated)
+
     # Load active relation propositions (+ virtual backfills in dry_run) and relation sources.
     rel_sources_map = _edge_sources_map(conn, kb_id)
     active_props = _load_active_relation_propositions(conn, kb_id, extra_props=virtual_props if dry_run else None)
+    if dry_run and superseded_ids:
+        active_props = [p for p in active_props if p["id"] not in superseded_ids]
+        virtual_props = [p for p in virtual_props if p["id"] not in superseded_ids]
     for p in active_props:
         if not p["sources"] and not p.get("has_evidence"):
             p["sources"] = list(rel_sources_map.get((p["subject_entity_id"], p["predicate"], p["object_entity_id"]), ()))
+
+    ent_types: dict[str, str] = {}
+    if _table_exists(conn, "entities"):
+        ent_types = {str(r[0]): str(r[1]) for r in conn.execute("SELECT id, type FROM entities WHERE kb_id = ?", (int(kb_id),)).fetchall()}
 
     # Step 1: RULE_SYMMETRY completion over active asserted/cross_linked edges.
     # A symmetric proposition takes the worldview of the propositions that it mirrors (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 8). The mirrored propositions can get a judgement after the symmetric proposition was made, thus each run gives the current value to each symmetric proposition that is there.
@@ -1019,6 +1290,11 @@ def _reconcile_kb_impl(conn: sqlite3.Connection, *, kb_id: int, kb_number: str |
         if rdef is None or not (rdef.symmetric and rdef.materialize_symmetry):
             continue
         rev_type = rdef.inverse_of or rdef.name
+        if not p["provisional"]:
+            src_type = ent_types.get(p["subject_entity_id"])
+            tgt_type = ent_types.get(p["object_entity_id"])
+            if src_type and tgt_type and not reg.validate_relation(rev_type, tgt_type, src_type).ok:
+                continue
         srcs = p["sources"] if (p["sources"] or p.get("has_evidence")) else rel_sources_map.get((p["subject_entity_id"], p["predicate"], p["object_entity_id"]), [])
         rel_sources = rel_sources_map.get((p["object_entity_id"], rev_type, p["subject_entity_id"]))
         if is_symmetry_satisfied_in_rows(active_props, target_id=p["object_entity_id"], rev_type=rev_type, source_id=p["subject_entity_id"], norm_vf=p["valid_from"], norm_vt=p["valid_to"], conf=p["confidence"], req_sources=srcs, rel_sources=rel_sources):
@@ -1044,6 +1320,19 @@ def _reconcile_kb_impl(conn: sqlite3.Connection, *, kb_id: int, kb_number: str |
             report.sample_inferences.append({"rule_id": "RULE_SYMMETRY", "predicate": cand["predicate"], "source_id": cand["source_id"], "target_id": cand["target_id"], "confidence": cand["confidence"], "valid_from": cand["valid_from"], "valid_to": cand["valid_to"]})
 
     # Step 2: RULE_TRANSITIVE (bounded 2..3 hops, derived strictly from non-RULE_TRANSITIVE_* base edges).
+    from ..collaboration import worldview as worldview_mod
+
+    kb_type = worldview_mod.kb_knowledge_type(conn, int(kb_id))
+    asserted_by_pair: dict[tuple[str, str], list[tuple[Any, str | None, str | None, str | None]]] = {}
+    for p in active_props:
+        if p["origin"] not in ("asserted", "cross_linked"):
+            continue
+        other_rdef = reg.get_relation(p["predicate"])
+        if other_rdef is None:
+            continue
+        eff_wv = worldview_mod.effective_unit_worldview(kb_type, p.get("worldview"))
+        asserted_by_pair.setdefault((p["subject_entity_id"], p["object_entity_id"]), []).append((other_rdef, eff_wv, p["valid_from"], p["valid_to"]))
+
     entity_works: dict[str, set[str]] = {}
     for p in active_props:
         if (reg.canonical_relation_name(p["predicate"]) or p["predicate"]) == "appears_in" and p.get("subject_entity_id") and p.get("object_entity_id"):
@@ -1059,89 +1348,98 @@ def _reconcile_kb_impl(conn: sqlite3.Connection, *, kb_id: int, kb_number: str |
     for rdef in reg.relations.values():
         if not rdef.transitive:
             continue
-        base_edges = [
-            p for p in active_props
-            if (reg.canonical_relation_name(p["predicate"]) or p["predicate"]) == rdef.name
-            and p["subject_entity_id"] != p["object_entity_id"]
-            and not str(p.get("rule_id") or "").startswith("RULE_TRANSITIVE_")
-        ]
-        if len(base_edges) < 2:
-            continue
-
-        out_edges: dict[str, list[dict[str, Any]]] = {}
-        for be in base_edges:
-            out_edges.setdefault(be["subject_entity_id"], []).append(be)
-
-        two_hop_best: dict[tuple[str, str, str | None, str | None], dict[str, Any]] = {}
-        two_hop_witnesses: list[tuple[str, str, str, float, str | None, str | None, bool, list[str], str | None, set[str]]] = []
-        for ab in base_edges:
-            a = ab["subject_entity_id"]
-            b = ab["object_entity_id"]
-            for bc in out_edges.get(b, ()):
-                c = bc["object_entity_id"]
-                if c == a or c == b or a == b:
+        base_edges: list[dict[str, Any]] = []
+        for p in active_props:
+            if (reg.canonical_relation_name(p["predicate"]) or p["predicate"]) != rdef.name:
+                continue
+            if p["subject_entity_id"] == p["object_entity_id"]:
+                continue
+            if str(p.get("rule_id") or "").startswith("RULE_TRANSITIVE_"):
+                continue
+            if not p["provisional"]:
+                src_type = ent_types.get(p["subject_entity_id"])
+                tgt_type = ent_types.get(p["object_entity_id"])
+                if src_type and tgt_type and not reg.validate_relation(rdef.name, src_type, tgt_type).ok:
                     continue
-                ok, iv_from, iv_to = _intersect_intervals(ab["valid_from"], ab["valid_to"], bc["valid_from"], bc["valid_to"])
-                if not ok:
-                    continue
-                conf2 = compute_transitive_decay((float(ab["confidence"]), float(bc["confidence"])), 2)
-                prov2 = bool(ab["provisional"] or bc["provisional"])
-                srcs2 = list(dict.fromkeys([*ab["sources"], *bc["sources"]]))
-                # The worldview of one derivation follows its premises. A statement that has more than one derivation gets the summary of them ('real' first), as a proposition does for its evidence rows (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 8, U7).
-                wv2 = transitive_worldview((ab.get("worldview"), bc.get("worldview")))
-                common2 = set(ab["sources"]) & set(bc["sources"])
-                if _cross_fiction_disjoint(a, c, wv2, common2):
-                    continue
-                two_hop_witnesses.append((a, b, c, min(float(ab["confidence"]), float(bc["confidence"])), iv_from, iv_to, prov2, srcs2, wv2, common2))
-                key2 = (a, c, iv_from, iv_to)
-                prev = two_hop_best.get(key2)
-                if prev is None:
-                    two_hop_best[key2] = {"rule_id": "RULE_TRANSITIVE_2HOP", "source_id": a, "target_id": c, "valid_from": iv_from, "valid_to": iv_to, "confidence": conf2, "provisional": prov2, "sources": srcs2, "worldview": wv2}
-                else:
-                    prev["confidence"] = max(prev["confidence"], conf2)
-                    prev["provisional"] = prev["provisional"] and prov2
-                    prev["sources"] = list(dict.fromkeys([*prev["sources"], *srcs2]))
-                    prev["worldview"] = summary_worldview((prev["worldview"], wv2))
+            base_edges.append(p)
 
-        three_hop_best: dict[tuple[str, str, str | None, str | None], dict[str, Any]] = {}
-        if int(max_hops) >= 3:
-            for a, b, c, min_ab_bc, vf2, vt2, prov2, srcs2, wv2, common2 in two_hop_witnesses:
-                for cd in out_edges.get(c, ()):
-                    d = cd["object_entity_id"]
-                    if d in (a, b, c):
+        all_trans: list[dict[str, Any]] = []
+        if len(base_edges) >= 2:
+            out_edges: dict[str, list[dict[str, Any]]] = {}
+            for be in base_edges:
+                out_edges.setdefault(be["subject_entity_id"], []).append(be)
+
+            two_hop_best: dict[tuple[str, str, str | None, str | None], dict[str, Any]] = {}
+            two_hop_witnesses: list[tuple[str, str, str, float, str | None, str | None, bool, list[str], str | None, set[str]]] = []
+            for ab in base_edges:
+                a = ab["subject_entity_id"]
+                b = ab["object_entity_id"]
+                for bc in out_edges.get(b, ()):
+                    c = bc["object_entity_id"]
+                    if c == a or c == b or a == b:
                         continue
-                    ok, iv_from3, iv_to3 = _intersect_intervals(vf2, vt2, cd["valid_from"], cd["valid_to"])
+                    ok, iv_from, iv_to = _intersect_intervals(ab["valid_from"], ab["valid_to"], bc["valid_from"], bc["valid_to"])
                     if not ok:
                         continue
-                    conf3 = compute_transitive_decay((min_ab_bc, float(cd["confidence"])), 3)
-                    prov3 = bool(prov2 or cd["provisional"])
-                    srcs3 = list(dict.fromkeys([*srcs2, *cd["sources"]]))
-                    key3 = (a, d, iv_from3, iv_to3)
-                    wv3 = transitive_worldview((wv2, cd.get("worldview")))
-                    common3 = common2 & set(cd["sources"])
-                    if _cross_fiction_disjoint(a, d, wv3, common3):
+                    conf2 = compute_transitive_decay((float(ab["confidence"]), float(bc["confidence"])), 2)
+                    prov2 = bool(ab["provisional"] or bc["provisional"])
+                    srcs2 = list(dict.fromkeys([*ab["sources"], *bc["sources"]]))
+                    # The worldview of one derivation follows its premises. A statement that has more than one derivation gets the summary of them ('real' first), as a proposition does for its evidence rows (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 8, U7).
+                    wv2 = transitive_worldview((ab.get("worldview"), bc.get("worldview")))
+                    common2 = set(ab["sources"]) & set(bc["sources"])
+                    if _cross_fiction_disjoint(a, c, wv2, common2):
                         continue
+                    two_hop_witnesses.append((a, b, c, min(float(ab["confidence"]), float(bc["confidence"])), iv_from, iv_to, prov2, srcs2, wv2, common2))
+                    key2 = (a, c, iv_from, iv_to)
+                    prev = two_hop_best.get(key2)
+                    if prev is None:
+                        two_hop_best[key2] = {"rule_id": "RULE_TRANSITIVE_2HOP", "source_id": a, "target_id": c, "valid_from": iv_from, "valid_to": iv_to, "confidence": conf2, "provisional": prov2, "sources": srcs2, "worldview": wv2}
+                    else:
+                        prev["confidence"] = max(prev["confidence"], conf2)
+                        prev["provisional"] = prev["provisional"] and prov2
+                        prev["sources"] = list(dict.fromkeys([*prev["sources"], *srcs2]))
+                        prev["worldview"] = summary_worldview((prev["worldview"], wv2))
+
+            three_hop_best: dict[tuple[str, str, str | None, str | None], dict[str, Any]] = {}
+            if int(max_hops) >= 3:
+                for a, b, c, min_ab_bc, vf2, vt2, prov2, srcs2, wv2, common2 in two_hop_witnesses:
+                    for cd in out_edges.get(c, ()):
+                        d = cd["object_entity_id"]
+                        if d in (a, b, c):
+                            continue
+                        ok, iv_from3, iv_to3 = _intersect_intervals(vf2, vt2, cd["valid_from"], cd["valid_to"])
+                        if not ok:
+                            continue
+                        conf3 = compute_transitive_decay((min_ab_bc, float(cd["confidence"])), 3)
+                        prov3 = bool(prov2 or cd["provisional"])
+                        srcs3 = list(dict.fromkeys([*srcs2, *cd["sources"]]))
+                        key3 = (a, d, iv_from3, iv_to3)
+                        wv3 = transitive_worldview((wv2, cd.get("worldview")))
+                        common3 = common2 & set(cd["sources"])
+                        if _cross_fiction_disjoint(a, d, wv3, common3):
+                            continue
+                        best2 = two_hop_best.get(key3)
+                        if best2 is not None:
+                            # The two rules give one proposition for one key (the rule is not a part of the proposition ID), thus its worldview is the summary of the derivations of the two rules.
+                            best2["worldview"] = summary_worldview((best2["worldview"], wv3))
+                            if best2["confidence"] >= conf3:
+                                continue
+                        prev3 = three_hop_best.get(key3)
+                        if prev3 is None:
+                            three_hop_best[key3] = {"rule_id": "RULE_TRANSITIVE_3HOP", "source_id": a, "target_id": d, "valid_from": iv_from3, "valid_to": iv_to3, "confidence": conf3, "provisional": prov3, "sources": srcs3, "worldview": wv3}
+                        else:
+                            prev3["confidence"] = max(prev3["confidence"], conf3)
+                            prev3["provisional"] = prev3["provisional"] and prov3
+                            prev3["sources"] = list(dict.fromkeys([*prev3["sources"], *srcs3]))
+                            prev3["worldview"] = summary_worldview((prev3["worldview"], wv3))
+                for key3, item3 in three_hop_best.items():
                     best2 = two_hop_best.get(key3)
                     if best2 is not None:
-                        # The two rules give one proposition for one key (the rule is not a part of the proposition ID), thus its worldview is the summary of the derivations of the two rules.
-                        best2["worldview"] = summary_worldview((best2["worldview"], wv3))
-                        if best2["confidence"] >= conf3:
-                            continue
-                    prev3 = three_hop_best.get(key3)
-                    if prev3 is None:
-                        three_hop_best[key3] = {"rule_id": "RULE_TRANSITIVE_3HOP", "source_id": a, "target_id": d, "valid_from": iv_from3, "valid_to": iv_to3, "confidence": conf3, "provisional": prov3, "sources": srcs3, "worldview": wv3}
-                    else:
-                        prev3["confidence"] = max(prev3["confidence"], conf3)
-                        prev3["provisional"] = prev3["provisional"] and prov3
-                        prev3["sources"] = list(dict.fromkeys([*prev3["sources"], *srcs3]))
-                        prev3["worldview"] = summary_worldview((prev3["worldview"], wv3))
-            for key3, item3 in three_hop_best.items():
-                best2 = two_hop_best.get(key3)
-                if best2 is not None:
-                    item3["worldview"] = best2["worldview"]
+                        item3["worldview"] = best2["worldview"]
 
-        all_trans = [*sorted(two_hop_best.values(), key=lambda item: (item["source_id"], item["target_id"], item["valid_from"] or "", item["valid_to"] or "")), *sorted(three_hop_best.values(), key=lambda item: (item["source_id"], item["target_id"], item["valid_from"] or "", item["valid_to"] or ""))]
+            all_trans = [*sorted(two_hop_best.values(), key=lambda item: (item["source_id"], item["target_id"], item["valid_from"] or "", item["valid_to"] or "")), *sorted(three_hop_best.values(), key=lambda item: (item["source_id"], item["target_id"], item["valid_from"] or "", item["valid_to"] or ""))]
 
+        valid_trans_keys: set[tuple[str, str, str | None, str | None]] = set()
         for item in all_trans:
             subj = item["source_id"]
             obj = item["target_id"]
@@ -1149,6 +1447,22 @@ def _reconcile_kb_impl(conn: sqlite3.Connection, *, kb_id: int, kb_number: str |
             iv_to = item["valid_to"]
             conf = item["confidence"]
             srcs = item["sources"]
+            if not item["provisional"]:
+                subj_type = ent_types.get(subj)
+                obj_type = ent_types.get(obj)
+                if subj_type and obj_type and not reg.validate_relation(rdef.name, subj_type, obj_type).ok:
+                    continue
+            cand_eff_wv = worldview_mod.effective_unit_worldview(kb_type, item["worldview"])
+            has_disjoint = False
+            for other_rdef, other_eff_wv, other_vf, other_vt in asserted_by_pair.get((subj, obj), ()):
+                if other_rdef.name == rdef.name or other_eff_wv != cand_eff_wv:
+                    continue
+                if (other_rdef.name in rdef.disjoint_with or rdef.name in other_rdef.disjoint_with) and intervals_overlap(iv_from, iv_to, other_vf, other_vt):
+                    has_disjoint = True
+                    break
+            if has_disjoint:
+                continue
+            valid_trans_keys.add((subj, obj, iv_from, iv_to))
             # A transitive proposition that is there already gets the current worldview of its derivations: a premise can get a judgement after the proposition was made.
             for p in active_props:
                 if p["origin"] != "rule_inferred" or not str(p.get("rule_id") or "").startswith("RULE_TRANSITIVE_") or p.get("worldview") == item["worldview"] or p.get("worldview_source") == "human_curated":
@@ -1189,8 +1503,26 @@ def _reconcile_kb_impl(conn: sqlite3.Connection, *, kb_id: int, kb_number: str |
             if len(report.sample_inferences) < 25:
                 report.sample_inferences.append({"rule_id": item["rule_id"], "predicate": rdef.name, "source_id": subj, "target_id": obj, "confidence": conf, "valid_from": iv_from, "valid_to": iv_to})
 
+        for p in active_props:
+            if p["origin"] != "rule_inferred" or not str(p.get("rule_id") or "").startswith("RULE_TRANSITIVE_"):
+                continue
+            if not p.get("in_db"):
+                continue
+            if (reg.canonical_relation_name(p["predicate"]) or p["predicate"]) != rdef.name:
+                continue
+            key = (p["subject_entity_id"], p["object_entity_id"], p["valid_from"], p["valid_to"])
+            if key in valid_trans_keys or p["id"] in superseded_ids:
+                continue
+            superseded_ids.add(p["id"])
+            if not dry_run:
+                conn.execute(
+                    "UPDATE propositions SET superseded_at = COALESCE(superseded_at, ?), contradiction_group_id = NULL WHERE id = ? AND kb_id = ?",
+                    (now_ts, p["id"], int(kb_id)),
+                )
+                _sync_or_supersede_relation(conn, int(kb_id), p["subject_entity_id"], p["predicate"], p["object_entity_id"], now_ts)
+
     # Step 3: RULE_CONTRADICTION detection and tagging.
-    records, tagged_count, cleared_count = detect_and_tag_contradictions(conn, kb_id=int(kb_id), extra_props=virtual_props if dry_run else None, dry_run=dry_run, commit=False)
+    records, tagged_count, cleared_count = detect_and_tag_contradictions(conn, kb_id=int(kb_id), extra_props=virtual_props if dry_run else None, exclude_prop_ids=superseded_ids if dry_run and superseded_ids else None, dry_run=dry_run, commit=False)
     report.contradictions_found = len(records)
     report.propositions_tagged = tagged_count
     report.conflicts_cleared = cleared_count
@@ -1198,8 +1530,8 @@ def _reconcile_kb_impl(conn: sqlite3.Connection, *, kb_id: int, kb_number: str |
     return report
 
 
-def reconcile_kb(conn: sqlite3.Connection, *, kb_id: int, dry_run: bool = True, max_hops: int = 2) -> KBReconcileReport:
-    """Reconcile a single knowledge base (Invariant T4) with RULE_SYMMETRY, bounded RULE_TRANSITIVE, and RULE_CONTRADICTION."""
+def reconcile_kb(conn: sqlite3.Connection, *, kb_id: int, dry_run: bool = True, max_hops: int = 2, migrate_legacy: bool = False) -> KBReconcileReport:
+    """Reconcile a single knowledge base (Invariant T4) with optional legacy relation migration, RULE_SYMMETRY, bounded RULE_TRANSITIVE, and RULE_CONTRADICTION."""
     hop_bound = int(max_hops)
     if not (2 <= hop_bound <= 3):
         raise ValueError(f"max_hops must be between 2 and 3, got {max_hops}")
@@ -1211,13 +1543,13 @@ def reconcile_kb(conn: sqlite3.Connection, *, kb_id: int, dry_run: bool = True, 
     kb_label = kb_label_text(str(kb_row["label"] or ""), is_personal=bool(kb_row["is_personal"]))
 
     if dry_run:
-        return _reconcile_kb_impl(conn, kb_id=int(kb_id), kb_number=kb_number, kb_label=kb_label, dry_run=True, max_hops=hop_bound)
+        return _reconcile_kb_impl(conn, kb_id=int(kb_id), kb_number=kb_number, kb_label=kb_label, dry_run=True, max_hops=hop_bound, migrate_legacy=bool(migrate_legacy))
 
     use_savepoint = conn.in_transaction
     if use_savepoint:
         conn.execute("SAVEPOINT tbox_reconcile_sp")
         try:
-            rep = _reconcile_kb_impl(conn, kb_id=int(kb_id), kb_number=kb_number, kb_label=kb_label, dry_run=False, max_hops=hop_bound)
+            rep = _reconcile_kb_impl(conn, kb_id=int(kb_id), kb_number=kb_number, kb_label=kb_label, dry_run=False, max_hops=hop_bound, migrate_legacy=bool(migrate_legacy))
         except Exception:
             conn.execute("ROLLBACK TO SAVEPOINT tbox_reconcile_sp")
             conn.execute("RELEASE SAVEPOINT tbox_reconcile_sp")
@@ -1227,7 +1559,7 @@ def reconcile_kb(conn: sqlite3.Connection, *, kb_id: int, dry_run: bool = True, 
 
     conn.execute("BEGIN IMMEDIATE")
     try:
-        rep = _reconcile_kb_impl(conn, kb_id=int(kb_id), kb_number=kb_number, kb_label=kb_label, dry_run=False, max_hops=hop_bound)
+        rep = _reconcile_kb_impl(conn, kb_id=int(kb_id), kb_number=kb_number, kb_label=kb_label, dry_run=False, max_hops=hop_bound, migrate_legacy=bool(migrate_legacy))
     except Exception:
         conn.rollback()
         raise
@@ -1235,7 +1567,7 @@ def reconcile_kb(conn: sqlite3.Connection, *, kb_id: int, dry_run: bool = True, 
     return rep
 
 
-def reconcile_all_kbs(conn: sqlite3.Connection, *, dry_run: bool = True, max_hops: int = 2) -> ReconcileSummary:
+def reconcile_all_kbs(conn: sqlite3.Connection, *, dry_run: bool = True, max_hops: int = 2, migrate_legacy: bool = False) -> ReconcileSummary:
     """Scan and reconcile every knowledge base independently (Invariant T4)."""
     hop_bound = int(max_hops)
     if not (2 <= hop_bound <= 3):
@@ -1244,15 +1576,17 @@ def reconcile_all_kbs(conn: sqlite3.Connection, *, dry_run: bool = True, max_hop
     kb_rows = conn.execute("SELECT id FROM knowledge_bases ORDER BY id ASC").fetchall()
     per_kb: list[dict[str, Any]] = []
     backfilled = 0
+    legacy_migrated = 0
     sym_added = 0
     trans_added = 0
     contra_found = 0
     tagged = 0
     cleared = 0
     for row in kb_rows:
-        rep = reconcile_kb(conn, kb_id=int(row["id"]), dry_run=dry_run, max_hops=hop_bound)
+        rep = reconcile_kb(conn, kb_id=int(row["id"]), dry_run=dry_run, max_hops=hop_bound, migrate_legacy=bool(migrate_legacy))
         per_kb.append(rep.to_dict())
         backfilled += rep.backfilled_propositions
+        legacy_migrated += rep.legacy_migrated
         sym_added += rep.symmetry_added
         trans_added += rep.transitive_added
         contra_found += rep.contradictions_found
@@ -1270,5 +1604,6 @@ def reconcile_all_kbs(conn: sqlite3.Connection, *, dry_run: bool = True, max_hop
         contradictions_found=contra_found,
         propositions_tagged=tagged,
         conflicts_cleared=cleared,
+        legacy_migrated=legacy_migrated,
         per_kb=per_kb,
     )

@@ -1394,3 +1394,225 @@ def test_tier5_cleanup_resyncs_surviving_relation_temporal_bounds_and_origin(tmp
             assert (rel_cd["origin"], rel_cd["rule_id"], rel_cd["valid_from"], rel_cd["valid_to"]) == ("rule_inferred", "RULE_SYMMETRY", "2022-01-01T00:00:00Z", "2023-01-01T00:00:00Z")
     finally:
         conn.close()
+
+
+def test_validate_edge_for_commit_intra_payload_disjoint_relation() -> None:
+    conn = _mem_conn()
+    try:
+        d1 = Document(id="doc-disj-1", url="https://example.com/disj1", title="Disj1", raw_text="Disjoint test")
+        dbm.insert_document(conn, d1, kb_id=1)
+        dbm.upsert_entity(conn, Entity(id="tool_a", type="Tool", name="ToolA", sources=[d1.id]), kb_id=1)
+        dbm.upsert_entity(conn, Entity(id="org_a", type="Org", name="OrgA", sources=[d1.id]), kb_id=1)
+
+        # Persisted DB edge from another document must NOT block validate_edge_for_commit (cross-doc conflict stays detectable).
+        dbm.upsert_relation(conn, Relation(id="r-db-auth", type="authored_by", source_id="tool_a", target_id="org_a", sources=[d1.id]), kb_id=1, valid_from="2024-01-01", valid_to="2025-01-01")
+        ev_db_ok = tbox_inference.validate_edge_for_commit(conn, kb_id=1, source_id="tool_a", target_id="org_a", rel_type="part_of", source_type="Tool", target_type="Org", valid_from="2024-01-01", valid_to="2025-01-01")
+        assert ev_db_ok.ok is True and ev_db_ok.canonical_type == "part_of"
+
+        # Intra-payload disjoint conflict (3-tuple untimed and 5-tuple overlapping) raises TBoxDisjointRelationError.
+        with pytest.raises(tbox_inference.TBoxDisjointRelationError) as exc_info:
+            tbox_inference.validate_edge_for_commit(conn, kb_id=1, source_id="tool_a", target_id="org_a", rel_type="part_of", source_type="Tool", target_type="Org", extra_edges=[("tool_a", "org_a", "authored_by")])
+        assert exc_info.value.code == "tbox_disjoint_relation"
+        assert exc_info.value.status_code == 422
+
+        with pytest.raises(tbox_inference.TBoxDisjointRelationError):
+            tbox_inference.validate_edge_for_commit(
+                conn,
+                kb_id=1,
+                source_id="tool_a",
+                target_id="org_a",
+                rel_type="authored_by",
+                source_type="Tool",
+                target_type="Org",
+                valid_from="2024-06-01",
+                valid_to="2025-06-01",
+                extra_edges=[("tool_a", "org_a", "part_of", "2024-01-01", "2025-01-01")],
+            )
+
+        # Non-overlapping intervals and reversed endpoint order are allowed.
+        assert tbox_inference.validate_edge_for_commit(
+            conn,
+            kb_id=1,
+            source_id="tool_a",
+            target_id="org_a",
+            rel_type="authored_by",
+            source_type="Tool",
+            target_type="Org",
+            valid_from="2025-01-01",
+            valid_to="2026-01-01",
+            extra_edges=[("tool_a", "org_a", "part_of", "2024-01-01", "2025-01-01")],
+        ).ok is True
+        assert tbox_inference.validate_edge_for_commit(
+            conn,
+            kb_id=1,
+            source_id="tool_a",
+            target_id="org_a",
+            rel_type="part_of",
+            source_type="Tool",
+            target_type="Org",
+            extra_edges=[("org_a", "tool_a", "authored_by")],
+        ).ok is True
+    finally:
+        conn.close()
+
+
+def test_migrate_legacy_relations_dry_run_apply_and_idempotence() -> None:
+    conn = _mem_conn()
+    try:
+        d1 = Document(id="doc-mig-1", url="https://example.com/mig1", title="Mig1", raw_text="Alice part_of Acme")
+        d2 = Document(id="doc-mig-2", url="https://example.com/mig2", title="Mig2", raw_text="Bob part_of Acme")
+        dbm.insert_document(conn, d1, kb_id=1)
+        dbm.insert_document(conn, d2, kb_id=1)
+        dbm.upsert_entity(conn, Entity(id="alice", type="Person", name="Alice", sources=[d1.id]), kb_id=1)
+        dbm.upsert_entity(conn, Entity(id="bob", type="Person", name="Bob", sources=[d2.id]), kb_id=1)
+        dbm.upsert_entity(conn, Entity(id="acme", type="Org", name="Acme", sources=[d1.id, d2.id]), kb_id=1)
+        dbm.upsert_entity(conn, Entity(id="holdco", type="Org", name="HoldCo", sources=[d1.id]), kb_id=1)
+
+        # Active asserted part_of (Person -> Org) with evidence and human_curated worldview.
+        dbm.upsert_relation(conn, Relation(id="r-alice-po", type="part_of", source_id="alice", target_id="acme", sources=[d1.id], confidence=0.85), kb_id=1, origin="asserted", valid_from="2023-01-01", valid_to="2024-01-01", evidence=[{"document_id": d1.id, "quote": "Alice part_of Acme", "span_start": 0, "span_end": 18}], worldview="real", worldview_source="human_curated")
+        # Active cross_linked part_of (Person -> Org) with another provisional part_of on the same triple (so part_of relation row stays active).
+        dbm.upsert_relation(conn, Relation(id="r-bob-po", type="part_of", source_id="bob", target_id="acme", sources=[d2.id], confidence=0.75), kb_id=1, origin="cross_linked", evidence=[{"document_id": d2.id, "quote": "Bob part_of Acme"}], worldview="real", worldview_source="extracted")
+        p_bob_prov = dbm.upsert_proposition(conn, kb_id=1, subject_entity_id="bob", predicate="part_of", object_entity_id="acme", origin="asserted", provisional=True, confidence=0.5)
+        # Pre-existing invalid RULE_TRANSITIVE_2HOP Person -> Org part_of proposition.
+        p_bad_trans = dbm.upsert_proposition(conn, kb_id=1, subject_entity_id="alice", predicate="part_of", object_entity_id="holdco", origin="rule_inferred", rule_id="RULE_TRANSITIVE_2HOP", confidence=0.6)
+        dbm.upsert_relation(conn, Relation(id="r-alice-holdco", type="part_of", source_id="alice", target_id="holdco", sources=[d1.id], confidence=0.6), kb_id=1, origin="rule_inferred", rule_id="RULE_TRANSITIVE_2HOP")
+        # Valid Org -> Org part_of must NOT be migrated.
+        dbm.upsert_relation(conn, Relation(id="r-acme-holdco", type="part_of", source_id="acme", target_id="holdco", sources=[d1.id]), kb_id=1, origin="asserted")
+        conn.commit()
+
+        # Pre-reconcile flags the Person -> Org part_of schema mismatches.
+        pre_rep = tbox_inference.reconcile_kb(conn, kb_id=1, dry_run=True, migrate_legacy=False)
+        assert pre_rep.legacy_migrated == 0
+        assert any(g["category"] == "schema_mismatch" and g["witness"]["pattern"]["predicate"] == "part_of" for g in pre_rep.contradiction_groups)
+
+        # Dry-run migrate_legacy previews exact post-migration counts without mutating DB.
+        dry_rep = tbox_inference.reconcile_kb(conn, kb_id=1, dry_run=True, migrate_legacy=True)
+        assert dry_rep.legacy_migrated == 2
+        assert dry_rep.to_dict()["legacy_migrated"] == 2
+        assert dry_rep.contradictions_found == 0
+        assert conn.execute("SELECT COUNT(*) FROM propositions WHERE kb_id=1 AND predicate='member_of'").fetchone()[0] == 0
+        assert conn.execute("SELECT superseded_at FROM propositions WHERE id=?", (p_bad_trans["id"],)).fetchone()[0] is None
+
+        # Apply migration via reconcile_all_kbs(..., migrate_legacy=True).
+        summary = tbox_inference.reconcile_all_kbs(conn, dry_run=False, migrate_legacy=True)
+        assert summary.legacy_migrated == 2
+        assert summary.to_dict()["legacy_migrated"] == 2
+        kb1_rep = next(item for item in summary.per_kb if item["kb_id"] == 1)
+        assert kb1_rep["contradictions_found"] == dry_rep.contradictions_found == 0
+
+        # Verify member_of propositions, preserved metadata, and copied evidence.
+        alice_mem = conn.execute("SELECT * FROM propositions WHERE kb_id=1 AND subject_entity_id='alice' AND predicate='member_of' AND object_entity_id='acme' AND superseded_at IS NULL").fetchone()
+        assert alice_mem is not None
+        assert (alice_mem["origin"], alice_mem["valid_from"], alice_mem["valid_to"], alice_mem["worldview"], alice_mem["worldview_source"]) == ("asserted", "2023-01-01T00:00:00Z", "2024-01-01T00:00:00Z", "real", "human_curated")
+        assert alice_mem["confidence"] == pytest.approx(0.85)
+        alice_ev = conn.execute("SELECT document_id, quote, span_start, span_end FROM proposition_evidence WHERE proposition_id=?", (alice_mem["id"],)).fetchall()
+        assert [(r["document_id"], r["quote"], r["span_start"], r["span_end"]) for r in alice_ev] == [(d1.id, "Alice part_of Acme", 0, 18)]
+
+        bob_mem = conn.execute("SELECT * FROM propositions WHERE kb_id=1 AND subject_entity_id='bob' AND predicate='member_of' AND object_entity_id='acme' AND superseded_at IS NULL").fetchone()
+        assert bob_mem is not None and bob_mem["origin"] == "cross_linked"
+
+        # Original part_of propositions and bad transitive proposition are superseded; provisional bob part_of & Org->Org remain active.
+        alice_old = conn.execute("SELECT superseded_at, contradiction_group_id FROM propositions WHERE kb_id=1 AND subject_entity_id='alice' AND predicate='part_of' AND object_entity_id='acme'").fetchone()
+        assert alice_old["superseded_at"] is not None and alice_old["contradiction_group_id"] is None
+        assert conn.execute("SELECT superseded_at FROM propositions WHERE id=?", (p_bad_trans["id"],)).fetchone()[0] is not None
+        assert conn.execute("SELECT superseded_at FROM propositions WHERE id=?", (p_bob_prov["id"],)).fetchone()[0] is None
+        assert conn.execute("SELECT superseded_at FROM propositions WHERE kb_id=1 AND subject_entity_id='acme' AND predicate='part_of' AND object_entity_id='holdco'").fetchone()[0] is None
+
+        # Relations sync: member_of active with merged sources; alice part_of superseded; bob part_of stays active due to provisional prop; alice->holdco superseded.
+        assert json.loads(conn.execute("SELECT sources FROM relations WHERE kb_id=1 AND type='member_of' AND source_id='alice' AND target_id='acme'").fetchone()[0]) == [d1.id]
+        assert conn.execute("SELECT superseded_at FROM relations WHERE kb_id=1 AND type='part_of' AND source_id='alice' AND target_id='acme'").fetchone()[0] is not None
+        assert conn.execute("SELECT superseded_at FROM relations WHERE kb_id=1 AND type='part_of' AND source_id='bob' AND target_id='acme'").fetchone()[0] is None
+        assert conn.execute("SELECT superseded_at FROM relations WHERE kb_id=1 AND type='part_of' AND source_id='alice' AND target_id='holdco'").fetchone()[0] is not None
+
+        # Idempotent on repeat run (after any provisional transitive Person -> Org cleanup).
+        repeat_count, repeat_virt, _ = tbox_inference.migrate_legacy_relations(conn, kb_id=1, dry_run=False, commit=True)
+        assert (repeat_count, repeat_virt) == (0, [])
+        assert tbox_inference.migrate_legacy_relations(conn, kb_id=1, dry_run=False, commit=True) == (0, [], set())
+    finally:
+        conn.close()
+
+
+def test_reconcile_symmetry_and_transitive_guards_and_stale_pruning(monkeypatch: pytest.MonkeyPatch) -> None:
+    conn = _mem_conn()
+    try:
+        custom_rels = dict(RELATIONS)
+        custom_rels["sym_asym_dom"] = RelationDef(name="sym_asym_dom", parent="related_to", domain_types=frozenset({"Tool"}), range_types=frozenset({"Org"}), symmetric=True, materialize_symmetry=True)
+        custom_rels["chain_rel"] = RelationDef(name="chain_rel", parent="related_to", domain_types=frozenset({"Tool", "Org"}), range_types=frozenset({"Org", "Place"}), transitive=True, disjoint_with=frozenset({"blocks_rel"}))
+        custom_rels["blocks_rel"] = RelationDef(name="blocks_rel", parent="related_to", domain_types=frozenset({"Thing"}), range_types=frozenset({"Thing"}), disjoint_with=frozenset({"chain_rel"}))
+        custom_tbox = TBoxRegistry(CLASSES, custom_rels)
+        monkeypatch.setattr(tbox_inference, "get_tbox", lambda: custom_tbox)
+
+        d1 = Document(id="doc-grd-1", url="https://example.com/grd1", title="Grd1", raw_text="Guard test")
+        dbm.insert_document(conn, d1, kb_id=1)
+        for eid, etype in (("t1", "Tool"), ("o1", "Org"), ("o2", "Org"), ("p1", "Place"), ("t2", "Tool"), ("t3", "Tool"), ("bad_p", "Person"), ("t_src", "Tool"), ("t_mid", "Tool"), ("t_dst", "Tool"), ("t_ok", "Tool"), ("t_ok2", "Tool"), ("t_orp", "Tool"), ("t_orp2", "Tool")):
+            dbm.upsert_entity(conn, Entity(id=eid, type=etype, name=eid, sources=[d1.id]), kb_id=1)
+
+        # 1. Symmetry guard: non-provisional Tool -> Org skips mirror Org -> Tool (Org not in domain); provisional edge still mirrors.
+        dbm.upsert_relation(conn, Relation(id="r-sym-np", type="sym_asym_dom", source_id="t1", target_id="o1", sources=[d1.id], provisional=False), kb_id=1)
+        dbm.upsert_relation(conn, Relation(id="r-sym-pr", type="sym_asym_dom", source_id="t2", target_id="o2", sources=[d1.id], provisional=True), kb_id=1)
+
+        # 2. Transitive schema guard: non-provisional invalid base edge bad_p(Person) -> o1(Org) does not derive bad_p -> p1 via chain_rel.
+        dbm.upsert_relation(conn, Relation(id="r-inv-base", type="chain_rel", source_id="bad_p", target_id="o1", sources=[d1.id], provisional=False), kb_id=1)
+        dbm.upsert_relation(conn, Relation(id="r-ok-bc", type="chain_rel", source_id="o1", target_id="p1", sources=[d1.id], provisional=False), kb_id=1)
+
+        # 3. Transitive disjoint guard: t_src -> t_mid -> t_dst on part_of, blocked by asserted authored_by (disjoint with part_of) in matching worldview & overlapping interval.
+        dbm.upsert_relation(conn, Relation(id="r-disj-ab", type="part_of", source_id="t_src", target_id="t_mid", sources=[d1.id]), kb_id=1, valid_from="2024-01-01", valid_to="2025-01-01", worldview="real")
+        dbm.upsert_relation(conn, Relation(id="r-disj-bc", type="part_of", source_id="t_mid", target_id="t_dst", sources=[d1.id]), kb_id=1, valid_from="2024-01-01", valid_to="2025-01-01", worldview="real")
+        dbm.upsert_relation(conn, Relation(id="r-disj-block", type="authored_by", source_id="t_src", target_id="t_dst", sources=[d1.id]), kb_id=1, valid_from="2024-06-01", valid_to="2025-06-01", worldview="real")
+
+        # Pre-existing stale RULE_TRANSITIVE_2HOP propositions on (t_src, part_of, t_dst) and unwitnessed (t_orp, part_of, t_orp2).
+        p_stale_disj = dbm.upsert_proposition(conn, kb_id=1, subject_entity_id="t_src", predicate="part_of", object_entity_id="t_dst", origin="rule_inferred", rule_id="RULE_TRANSITIVE_2HOP", valid_from="2024-01-01", valid_to="2025-01-01", worldview="real")
+        p_stale_orphan = dbm.upsert_proposition(conn, kb_id=1, subject_entity_id="t_orp", predicate="part_of", object_entity_id="t_orp2", origin="rule_inferred", rule_id="RULE_TRANSITIVE_2HOP")
+        dbm.upsert_relation(conn, Relation(id="r-stale-orphan", type="part_of", source_id="t_orp", target_id="t_orp2", sources=[d1.id]), kb_id=1, origin="rule_inferred", rule_id="RULE_TRANSITIVE_2HOP")
+
+        # Disjoint conflict that differs only in worldview (fictional vs real) must NOT block fictional transitive derivation.
+        dbm.upsert_relation(conn, Relation(id="r-wv-ab", type="part_of", source_id="t_ok", target_id="t_mid", sources=[d1.id]), kb_id=1, worldview="fictional")
+        dbm.upsert_relation(conn, Relation(id="r-wv-bc", type="part_of", source_id="t_mid", target_id="t_ok2", sources=[d1.id]), kb_id=1, worldview="fictional")
+        dbm.upsert_relation(conn, Relation(id="r-wv-block", type="authored_by", source_id="t_ok", target_id="t_ok2", sources=[d1.id]), kb_id=1, worldview="real")
+        conn.commit()
+
+        # Dry-run excludes stale transitive proposition from disjoint conflict detection preview.
+        dry_rep = tbox_inference.reconcile_kb(conn, kb_id=1, dry_run=True, max_hops=2)
+        assert not any(g["kind"] == "disjoint_relation" for g in dry_rep.contradiction_groups)
+        assert dry_rep.symmetry_added == 1  # only provisional t2 -> o2 mirrors
+
+        rep = tbox_inference.reconcile_kb(conn, kb_id=1, dry_run=False, max_hops=2)
+        assert rep.symmetry_added == 1
+        assert conn.execute("SELECT COUNT(*) FROM propositions WHERE kb_id=1 AND predicate='sym_asym_dom' AND subject_entity_id='o1' AND object_entity_id='t1'").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM propositions WHERE kb_id=1 AND predicate='sym_asym_dom' AND subject_entity_id='o2' AND object_entity_id='t2' AND rule_id='RULE_SYMMETRY'").fetchone()[0] == 1
+        # Invalid chain_rel base edge does not derive bad_p -> p1.
+        assert conn.execute("SELECT COUNT(*) FROM propositions WHERE kb_id=1 AND predicate='chain_rel' AND subject_entity_id='bad_p' AND object_entity_id='p1'").fetchone()[0] == 0
+        # Stale RULE_TRANSITIVE_2HOP propositions are superseded; unbacked relation row is superseded.
+        assert conn.execute("SELECT superseded_at FROM propositions WHERE id=?", (p_stale_disj["id"],)).fetchone()[0] is not None
+        assert conn.execute("SELECT superseded_at FROM propositions WHERE id=?", (p_stale_orphan["id"],)).fetchone()[0] is not None
+        assert conn.execute("SELECT superseded_at FROM relations WHERE kb_id=1 AND type='part_of' AND source_id='t_orp' AND target_id='t_orp2'").fetchone()[0] is not None
+        # Fictional derivation t_ok -> t_ok2 succeeds despite real authored_by edge.
+        fict_trans = conn.execute("SELECT worldview, valid_from, valid_to FROM propositions WHERE kb_id=1 AND subject_entity_id='t_ok' AND predicate='part_of' AND object_entity_id='t_ok2' AND superseded_at IS NULL").fetchone()
+        assert fict_trans is not None and fict_trans["worldview"] == "fictional"
+        assert conn.execute("SELECT superseded_at FROM relations WHERE kb_id=1 AND type='part_of' AND source_id='t_ok' AND target_id='t_ok2'").fetchone()[0] is None
+        # And the stale t_src -> t_dst relation has no active proposition backing it, so it is superseded.
+        assert conn.execute("SELECT COUNT(*) FROM propositions WHERE kb_id=1 AND subject_entity_id='t_src' AND predicate='part_of' AND object_entity_id='t_dst' AND superseded_at IS NULL").fetchone()[0] == 0
+        # No false disjoint conflict on t_src -> t_dst.
+        assert not any(g["kind"] == "disjoint_relation" for g in rep.contradiction_groups)
+    finally:
+        conn.close()
+
+
+def test_reconcile_stale_transitive_pruned_when_fewer_than_two_base_edges() -> None:
+    conn = _mem_conn()
+    try:
+        d1 = Document(id="doc-prn-1", url="https://example.com/prn1", title="Prn1", raw_text="Prune test")
+        dbm.insert_document(conn, d1, kb_id=1)
+        for eid in ("pa", "pb"):
+            dbm.upsert_entity(conn, Entity(id=eid, type="Tool", name=eid, sources=[d1.id]), kb_id=1)
+
+        p_orphan = dbm.upsert_proposition(conn, kb_id=1, subject_entity_id="pa", predicate="derived_from", object_entity_id="pb", origin="rule_inferred", rule_id="RULE_TRANSITIVE_2HOP")
+        dbm.upsert_relation(conn, Relation(id="r-prn-orphan", type="derived_from", source_id="pa", target_id="pb", sources=[d1.id]), kb_id=1, origin="rule_inferred", rule_id="RULE_TRANSITIVE_2HOP")
+        conn.commit()
+
+        rep = tbox_inference.reconcile_kb(conn, kb_id=1, dry_run=False, max_hops=2)
+        assert rep.transitive_added == 0
+        assert conn.execute("SELECT superseded_at FROM propositions WHERE id=?", (p_orphan["id"],)).fetchone()[0] is not None
+        assert conn.execute("SELECT superseded_at FROM relations WHERE kb_id=1 AND type='derived_from' AND source_id='pa' AND target_id='pb'").fetchone()[0] is not None
+    finally:
+        conn.close()

@@ -44,6 +44,13 @@ class TBoxSelfLoopError(TBoxValidationError):
         super().__init__(message, code="relation_self_loop", status_code=422, details=details)
 
 
+class TBoxDisjointRelationError(TBoxValidationError):
+    """Raised when an edge conflicts with a disjoint relation on the same ordered endpoints in the same payload."""
+
+    def __init__(self, message: str, *, details: dict[str, Any] | None = None) -> None:
+        super().__init__(message, code="tbox_disjoint_relation", status_code=422, details=details)
+
+
 @dataclass(frozen=True)
 class EdgeValidationResult:
     ok: bool
@@ -89,6 +96,7 @@ class KBReconcileReport:
     dry_run: bool = True
     max_hops: int = 2
     backfilled_propositions: int = 0
+    legacy_migrated: int = 0
     symmetry_added: int = 0
     transitive_added: int = 0
     contradictions_found: int = 0
@@ -113,6 +121,7 @@ class ReconcileSummary:
     contradictions_found: int
     propositions_tagged: int
     conflicts_cleared: int
+    legacy_migrated: int = 0
     per_kb: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
