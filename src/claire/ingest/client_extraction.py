@@ -1706,6 +1706,8 @@ def _relation_verdict_items(conn: sqlite3.Connection, plan: es.StorePlan, planne
         plan_items.append({"field": f"relations[{idx}]", "code": "tbox_domain_violation", "message": planned.reason or f"Relation {planned.rtype!r} breaks the domain or the range."})
     elif planned.verdict == "drop_cycle":
         plan_items.append({"field": f"relations[{idx}]", "code": "tbox_cycle_detected", "message": planned.reason or f"Cycle detected for acyclic relation {planned.rtype!r}."})
+    elif planned.verdict == "drop_disjoint":
+        plan_items.append({"field": f"relations[{idx}]", "code": "tbox_disjoint_relation", "message": planned.reason or f"Disjoint relation conflict for {planned.rtype!r}."})
     elif planned.verdict == "store_provisional" and rdef is not None:
         # A seed type with a proposed type: the store keeps the relation as provisional without the domain check, but the agent dry run keeps the domain/range gate (`D3`, `PO7` (a), part-1 finding 3).
         src_type = _planned_endpoint_type(conn, plan, planned.source_index, planned.source_ref_id)

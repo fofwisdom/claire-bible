@@ -2317,6 +2317,26 @@ class IngestService:
 
                                         if not do_graph_only and self.s.auto_expand and self.s.expand_max > 0 and not doc.partial:
                                             dbm.enqueue_expand(conn, did, kb_id=self.kb_id)
+                                        if shared_kb_id is not None:
+                                            try:
+                                                from ..collaboration import contributions
+
+                                                rev_jobs = contributions.start_revisions(
+                                                    conn,
+                                                    Path(self.s.data_dir),
+                                                    root_kb_id=self.kb_id,
+                                                    root_document_id=did,
+                                                    force_if_extraction_changed=True,
+                                                )
+                                                info["revision_jobs"] = len(rev_jobs)
+                                            except Exception as rev_exc:  # noqa: BLE001 - keep regeneration loop running
+                                                info["revision_error"] = scrub_text(error_text(rev_exc))
+                                                logging.getLogger("claire.contributions").warning(
+                                                    "revisions of document %s did not start after regenerate: %s: %s",
+                                                    did,
+                                                    type(rev_exc).__name__,
+                                                    rev_exc,
+                                                )
                                 else:
                                     if do_summary:
                                         # 요약만 단독 재추출 (엔티티/관계 보존)

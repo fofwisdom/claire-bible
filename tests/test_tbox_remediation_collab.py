@@ -413,3 +413,108 @@ def test_bidirectional_cross_link_strict_guard(tmp_path: Path, monkeypatch: pyte
         assert stored_doc is not None and stored_doc.meta["relation_log"][0]["reverse_edge_reject"] == "tbox_domain_violation"
     finally:
         conn.close()
+
+
+def test_client_extraction_maps_drop_disjoint_verdict(tmp_path: Path) -> None:
+    from claire.ingest import client_extraction as ce
+
+    settings = _make_settings(tmp_path)
+    conn = dbm.connect(settings.db_file)
+    try:
+        dbm.init_db(conn)
+        content = ExtractionContent(
+            summary="요약이다.",
+            entities=[
+                ExtractedEntity(name="ToolX", type="Tool", worldview="real", observations=["tool obs"]),
+                ExtractedEntity(name="OrgX", type="Org", worldview="real", observations=["org obs"]),
+            ],
+            relations=[ExtractedRelation(source="ToolX", target="OrgX", type="part_of", worldview="real")],
+        )
+        plan = es.plan_extraction(conn, content, kb_id=0, document=es.DocumentRef(id="doc_ce_1", title="CE1", content_hash="h_ce1"))
+        planned_disjoint = es.PlannedRelation(
+            index=0,
+            source_name="ToolX",
+            target_name="OrgX",
+            raw_type="part_of",
+            rtype="part_of",
+            type_provisional=False,
+            proposed_type=None,
+            worldview="real",
+            source_index=0,
+            target_index=1,
+            source_ref_id=None,
+            target_ref_id=None,
+            verdict="drop_disjoint",
+            reason="Disjoint relation conflict for 'part_of'.",
+        )
+        rel = ce.ClientExtractedRelation(source="ToolX", target="OrgX", type="part_of", worldview="real")
+        errors: list[dict[str, str]] = []
+        warnings: list[dict[str, str]] = []
+        ce._relation_verdict_items(
+            conn,
+            plan,
+            planned_disjoint,
+            rel,
+            kb_id=0,
+            refused_entities=set(),
+            refused_refs=False,
+            gate_prediction=ce._GateEndpointPrediction({}, {}, {}, {}),
+            gate_edges=[],
+            errors=errors,
+            warnings=warnings,
+        )
+        assert errors == [
+            {
+                "field": "relations[0]",
+                "code": "tbox_disjoint_relation",
+                "message": "Disjoint relation conflict for 'part_of'.",
+            }
+        ]
+    finally:
+        conn.close()
+
+
+def test_regenerate_components_shared_kb_graph_only_propagates_revisions(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path)
+    km = KnowledgeBaseManager(settings)
+    shared_kb = km.define_kb("Shared Propagate", knowledge_type="real")
+
+    conn = dbm.connect(settings.db_file)
+    try:
+        dbm.init_db(conn)
+        owner = accounts_store.create_member_account(conn, username="prop_owner", display_name="Prop Owner", db_path=settings.db_file)
+        owner_id = owner.account_id
+        personal_kb_id = owner.kb_id
+
+        _seed_doc_with_extraction(conn, personal_kb_id, "doc_prop_1", "https://example.com/prop1", "초록이다.")
+        contrib = contributions.contribute_direct(
+            conn,
+            kb_id=shared_kb.id,
+            source_kb_id=personal_kb_id,
+            source_document_id="doc_prop_1",
+            contributor_account_id=owner_id,
+            approved=True,
+        )
+        public_id = int(contrib["public_id"])
+        kb_collab.update_contribution(conn, public_id, state="visible")
+        conn.execute("UPDATE documents SET hidden=0 WHERE id=? AND kb_id=?", (str(contrib["document_id"]), shared_kb.id))
+        conn.commit()
+    finally:
+        conn.close()
+
+    svc = IngestService(settings, MockProvider(), kb_id=personal_kb_id, account_id=owner_id)
+    res = svc.regenerate_components(shared_kb_id=shared_kb.id, graph_only=True, force=True)
+    assert res["count"] == 1
+    assert res["failed_count"] == 0
+    assert res["targets"][0]["document_id"] == "doc_prop_1"
+    assert res["targets"][0]["revision_jobs"] == 1
+
+    conn = dbm.connect(settings.db_file)
+    try:
+        revs = kb_collab.list_revisions(conn, public_id)
+        assert len(revs) == 1 and revs[0]["state"] == "done"
+        updated_contrib = kb_collab.get_contribution(conn, public_id)
+        assert updated_contrib is not None and updated_contrib["document_id"] == revs[0]["document_id"]
+    finally:
+        conn.close()
+
