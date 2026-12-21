@@ -838,7 +838,7 @@ def reset_graph(conn: sqlite3.Connection, kb_id: int | None = None) -> None:
     문서/원본을 남기므로 재추출의 입력은 그대로다. 파괴적이라 호출 전 백업 권장 (CLI reextract 가 강제). FTS 는 트리거가 아니라 수동 관리라 함께 비운다.
     """
     if kb_id is not None:
-        for prop_tbl in ("proposition_evidence", "propositions"):
+        for prop_tbl in ("contradiction_group_members", "contradiction_groups", "proposition_evidence", "propositions"):
             if _table_exists(conn, prop_tbl):
                 conn.execute(f"DELETE FROM {prop_tbl} WHERE kb_id=?", (kb_id,))
         for bridge_tbl in ("cross_layer_bridge_suggestions", "cross_layer_bridges"):
@@ -851,7 +851,7 @@ def reset_graph(conn: sqlite3.Connection, kb_id: int | None = None) -> None:
         for tbl in ("entities", "relations", "embeddings", "extractions", "proposals"):
             conn.execute(f"DELETE FROM {tbl} WHERE kb_id=?", (kb_id,))
     else:
-        for prop_tbl in ("proposition_evidence", "propositions"):
+        for prop_tbl in ("contradiction_group_members", "contradiction_groups", "proposition_evidence", "propositions"):
             if _table_exists(conn, prop_tbl):
                 conn.execute(f"DELETE FROM {prop_tbl}")
         for bridge_tbl in ("cross_layer_bridge_suggestions", "cross_layer_bridges"):
@@ -901,6 +901,8 @@ def reset_graph_only(conn: sqlite3.Connection, kb_id: int) -> dict[str, int]:
         cur = conn.execute(f"DELETE FROM {table} WHERE {where_sql}", params)
         return cur.rowcount if cur.rowcount > 0 else 0
 
+    _delete("contradiction_group_members", "kb_id=?", (kid,))
+    _delete("contradiction_groups", "kb_id=?", (kid,))
     counts: dict[str, int] = {
         "proposition_evidence": _delete("proposition_evidence", "kb_id=?", (kid,)),
         "propositions": _delete("propositions", "kb_id=?", (kid,)),
@@ -6978,8 +6980,12 @@ def replace_kb_contradiction_groups(
     conn.execute("DELETE FROM contradiction_group_members WHERE kb_id = ?", (kid,))
     conn.execute("DELETE FROM contradiction_groups WHERE kb_id = ?", (kid,))
     inserted = 0
+    seen_gids: set[str] = set()
     for grp in groups:
         gid = str(grp["group_id"])
+        if not gid or gid in seen_gids:
+            continue
+        seen_gids.add(gid)
         cat = str(grp.get("category") or "conflict")
         if cat not in ("conflict", "schema_mismatch"):
             cat = "conflict"

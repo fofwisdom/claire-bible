@@ -273,8 +273,8 @@ def deterministic_contradiction_group_id(proposition_ids: Sequence[str]) -> str:
     return "contra_" + hashlib.sha256("\x1f".join(sorted_ids).encode("utf-8")).hexdigest()[:16]
 
 
-def deterministic_schema_mismatch_group_id(predicate: str, source_type: str, target_type: str, reason_code: str) -> str:
-    key = (str(predicate), str(source_type), str(target_type), str(reason_code))
+def deterministic_schema_mismatch_group_id(predicate: str, source_type: str, target_type: str, reason_code: str, *, kb_id: int) -> str:
+    key = (str(int(kb_id)), str(predicate), str(source_type), str(target_type), str(reason_code))
     return "schema_" + hashlib.sha256("\x1f".join(key).encode("utf-8")).hexdigest()[:16]
 
 

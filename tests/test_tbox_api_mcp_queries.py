@@ -1209,3 +1209,96 @@ def test_v1_contradictions_endpoint_and_entity_detail_contract(tmp_path: Path) -
         assert ent["relations"][0]["contradiction_category"] == "schema_mismatch"
         assert ent["consolidated_observations"][0]["mention_count"] == 2
         assert len(ent["consolidated_relations"]) == 1
+
+
+def test_schema_mismatch_group_ids_isolated_across_kbs_and_reset_cleanup(tmp_path: Path) -> None:
+    """Verify schema_mismatch group IDs are scoped by kb_id, tolerate legacy unscoped rows, and clear on graph reset."""
+    import hashlib
+    import time
+    from claire.store import inference as tbox_inference
+    from claire.store.queries import list_contradiction_groups
+
+    s = _make_settings(tmp_path)
+    conn = dbm.connect(s.db_file)
+    try:
+        dbm.init_db(conn)
+    finally:
+        conn.close()
+    prepare_auth_db(s.data_dir)
+    prepare_client_db(s.db_file)
+
+    mgr = KnowledgeBaseManager(s)
+    conn = dbm.connect_existing(s.db_file)
+    try:
+        acct_store = accounts_store.AccountStore(conn)
+        acct_store.complete_setup(1, username="adminuser", display_name="Admin")
+        admin = acct_store.admin()
+        second_kb = mgr.define_kb("SecondSchemaKB", description="Second KB", knowledge_type="real", is_public=True, account_id=admin.id)
+        kb0_id = 0
+        kb1_id = int(second_kb.id)
+        assert kb1_id != kb0_id
+
+        for kid, tag in ((kb0_id, "k0"), (kb1_id, "k1")):
+            doc = Document(id=f"doc_{tag}", url=f"https://docs.research.example/{tag}", title=f"Doc {tag}", raw_text="test", source_type="web", content_hash=f"h_{tag}")
+            dbm.insert_document(conn, doc, kb_id=kid)
+            dbm.upsert_entity(conn, Entity(id=f"per_{tag}", type="Person", name=f"Alice {tag}", sources=[doc.id]), kb_id=kid)
+            dbm.upsert_entity(conn, Entity(id=f"org_{tag}", type="Org", name=f"Lab {tag}", sources=[doc.id]), kb_id=kid)
+            dbm.upsert_relation(conn, Relation(id=f"rel_{tag}", type="part_of", source_id=f"per_{tag}", target_id=f"org_{tag}", sources=[doc.id]), kb_id=kid, origin="asserted", evidence=[{"document_id": doc.id, "quote": f"Alice {tag} part of Lab {tag}"}])
+
+        # Insert a legacy unscoped 4-tuple schema_mismatch row for kb1_id (pre-fix format).
+        legacy_gid = "schema_" + hashlib.sha256("\x1f".join(("part_of", "Person", "Org", "domain_violation")).encode("utf-8")).hexdigest()[:16]
+        conn.execute(
+            """
+            INSERT INTO contradiction_groups
+            (group_id, kb_id, category, kind, severity, title, reason, witness_json, resolution_hint, proposition_count, updated_at)
+            VALUES (?, ?, 'schema_mismatch', 'disjoint_domain_range', 'warning', 'legacy', 'legacy', '{}', '', 1, ?)
+            """,
+            (legacy_gid, kb1_id, time.time()),
+        )
+        conn.commit()
+
+        # Detecting on kb0_id must not collide with the legacy row in kb1_id.
+        recs0, _, _ = tbox_inference.detect_and_tag_contradictions(conn, kb_id=kb0_id, dry_run=False, commit=True)
+        gid0 = [r.group_id for r in recs0 if r.category == "schema_mismatch"][0]
+        assert gid0 != legacy_gid
+
+        # Detecting on kb1_id replaces the legacy row with a distinct kb1-scoped ID.
+        recs1, _, _ = tbox_inference.detect_and_tag_contradictions(conn, kb_id=kb1_id, dry_run=False, commit=True)
+        gid1 = [r.group_id for r in recs1 if r.category == "schema_mismatch"][0]
+        assert gid1 != legacy_gid
+        assert gid1 != gid0
+
+        # Full cross-KB reconcile succeeds and persists both groups distinctly.
+        summary = tbox_inference.reconcile_all_kbs(conn, dry_run=False, max_hops=2)
+        assert summary.contradictions_found >= 2
+        stored_rows = conn.execute("SELECT kb_id, group_id FROM contradiction_groups WHERE category='schema_mismatch' ORDER BY kb_id").fetchall()
+        assert [(int(r["kb_id"]), str(r["group_id"])) for r in stored_rows] == [(kb0_id, gid0), (kb1_id, gid1)]
+
+        res0 = list_contradiction_groups(conn, kb_id=kb0_id, include_hidden=True)
+        res1 = list_contradiction_groups(conn, kb_id=kb1_id, include_hidden=True)
+        assert [g["group_id"] for g in res0["groups"]] == [gid0]
+        assert [g["group_id"] for g in res1["groups"]] == [gid1]
+
+        # reset_graph_only clears kb1_id contradiction rows while preserving kb0_id rows.
+        dbm.reset_graph_only(conn, kb1_id)
+        assert conn.execute("SELECT COUNT(*) FROM contradiction_groups WHERE kb_id=?", (kb1_id,)).fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM contradiction_group_members WHERE kb_id=?", (kb1_id,)).fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM contradiction_groups WHERE kb_id=?", (kb0_id,)).fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM contradiction_group_members WHERE kb_id=?", (kb0_id,)).fetchone()[0] == 1
+
+        # Re-populate kb1_id contradiction rows and verify reset_graph clears them without touching kb0_id.
+        doc1 = Document(id="doc_k1_b", url="https://docs.research.example/k1b", title="Doc k1b", raw_text="test", source_type="web", content_hash="h_k1b")
+        dbm.insert_document(conn, doc1, kb_id=kb1_id)
+        dbm.upsert_entity(conn, Entity(id="per_k1b", type="Person", name="Bob k1b", sources=[doc1.id]), kb_id=kb1_id)
+        dbm.upsert_entity(conn, Entity(id="org_k1b", type="Org", name="Lab k1b", sources=[doc1.id]), kb_id=kb1_id)
+        dbm.upsert_relation(conn, Relation(id="rel_k1b", type="part_of", source_id="per_k1b", target_id="org_k1b", sources=[doc1.id]), kb_id=kb1_id, origin="asserted", evidence=[{"document_id": doc1.id, "quote": "Bob k1b part of Lab k1b"}])
+        tbox_inference.detect_and_tag_contradictions(conn, kb_id=kb1_id, dry_run=False, commit=True)
+        assert conn.execute("SELECT COUNT(*) FROM contradiction_groups WHERE kb_id=?", (kb1_id,)).fetchone()[0] == 1
+
+        dbm.reset_graph(conn, kb_id=kb1_id)
+        assert conn.execute("SELECT COUNT(*) FROM contradiction_groups WHERE kb_id=?", (kb1_id,)).fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM contradiction_group_members WHERE kb_id=?", (kb1_id,)).fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM contradiction_groups WHERE kb_id=?", (kb0_id,)).fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM contradiction_group_members WHERE kb_id=?", (kb0_id,)).fetchone()[0] == 1
+    finally:
+        conn.close()

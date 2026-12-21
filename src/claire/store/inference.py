@@ -737,7 +737,7 @@ def detect_and_tag_contradictions(conn: sqlite3.Connection, *, kb_id: int, extra
 
     for (pred, src_type, tgt_type, reason_code), pids_list in sorted(schema_buckets.items()):
         sorted_pids = tuple(sorted(dict.fromkeys(pids_list)))
-        gid = deterministic_schema_mismatch_group_id(pred, src_type, tgt_type, reason_code)
+        gid = deterministic_schema_mismatch_group_id(pred, src_type, tgt_type, reason_code, kb_id=int(kb_id))
         suggested_rel, hint = schema_mismatch_guidance(pred, src_type, tgt_type, reason_code)
         _add_record(
             ContradictionRecord(
