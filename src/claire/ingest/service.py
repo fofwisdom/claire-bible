@@ -1646,6 +1646,8 @@ class IngestService:
         corrupted_summary: bool = False,
         corrupted_detail: bool = False,
         missing_summary: bool = False,
+        only_contradictions: bool = False,
+        shared_kb_id: int | None = None,
         tables: bool = False,
         model: str | None = None,
         exclude_model: str | None = None,
@@ -1669,6 +1671,8 @@ class IngestService:
         - tables: True 면 원문(raw_text) 또는 상세(detail)에 표가 포함된 문서만 자동 탐지하여 일괄 대상 지정.
         - refetch: True 면 환경변수(raw_char_budget) 제한을 적용하여 원본 URL에서 웹 문서를 새로 스크랩 후 재생성.
         - refetch_full: True 면 환경변수 제한 없이 원문 전체 길이를 수집하여 본문 갱신 후 재생성.
+        - only_contradictions: True limits targets to documents that back active contradiction groups or tagged propositions (or, with shared_kb_id, copies that back active contradictions or schema mismatches in shared_kb_id).
+        - shared_kb_id: target root documents in self.kb_id that back active non-frozen contributions in this shared KB.
         - force: False(기본) 면 dry-run 진단만 수행하고 DB 변경 없음. True 면 실제 DB 덮어쓰기.
         - effort: LLM 사고/추론 레벨 (low, medium, high 등) 즉석 재정의.
         - renditions: the rendition templates to make again when the body is regenerated. ``None`` means the 대표 정리본 (``standard``) only. An additional template that the document does not have is skipped and reported (``정리본 추가`` makes new renditions). The full extraction (graph, all, refetch) always makes the 대표 정리본 again, so its list must contain ``standard``.
@@ -1691,7 +1695,7 @@ class IngestService:
         if reset_graph:
             if not (graph_only or graph or all_components):
                 raise ValueError("--reset-graph requires --graph-only, --graph, or --all")
-            if any((target, token, doc_id, corrupted_summary, corrupted_detail, missing_summary, tables, model is not None, exclude_model is not None, since is not None)):
+            if any((target, token, doc_id, corrupted_summary, corrupted_detail, missing_summary, only_contradictions, shared_kb_id is not None, tables, model is not None, exclude_model is not None, since is not None)):
                 raise ValueError("--reset-graph rebuilds the full target KB and cannot be combined with single-document or partial filters")
 
         # Component defaults (summary is the default when no component is selected).
@@ -1737,6 +1741,101 @@ class IngestService:
                 return True
             return False
 
+        def _documents_backing_contradictions(target_kb_id: int) -> set[str]:
+            kb = int(target_kb_id)
+            doc_ids: set[str] = set()
+            active_prop_sql = """
+                SELECT p.id
+                FROM propositions p
+                WHERE p.kb_id = ? AND p.superseded_at IS NULL AND (
+                    p.contradiction_group_id IS NOT NULL
+                    OR EXISTS (
+                        SELECT 1
+                        FROM contradiction_group_members cgm
+                        JOIN contradiction_groups cg
+                          ON cg.group_id = cgm.group_id AND cg.kb_id = cgm.kb_id
+                        WHERE cgm.kb_id = p.kb_id AND cgm.proposition_id = p.id
+                    )
+                )
+            """
+            for row in conn.execute(
+                f"""
+                SELECT DISTINCT pe.document_id
+                FROM proposition_evidence pe
+                JOIN ({active_prop_sql}) ap ON ap.id = pe.proposition_id
+                WHERE pe.kb_id = ? AND pe.document_id IS NOT NULL
+                """,
+                (kb, kb),
+            ).fetchall():
+                did = str(row[0] or "").strip()
+                if did:
+                    doc_ids.add(did)
+            for row in conn.execute(
+                f"""
+                SELECT DISTINCT r.sources
+                FROM relations r
+                JOIN propositions p
+                  ON p.kb_id = r.kb_id
+                 AND p.subject_entity_id = r.source_id
+                 AND p.predicate = r.type
+                 AND p.object_entity_id = r.target_id
+                JOIN ({active_prop_sql}) ap ON ap.id = p.id
+                WHERE r.kb_id = ? AND r.superseded_at IS NULL AND p.superseded_at IS NULL AND r.sources IS NOT NULL
+                """,
+                (kb, kb),
+            ).fetchall():
+                try:
+                    sources = _json.loads(row[0]) if isinstance(row[0], str) else row[0]
+                except Exception:  # noqa: BLE001
+                    continue
+                if isinstance(sources, list):
+                    for item in sources:
+                        if isinstance(item, str) and item.strip():
+                            doc_ids.add(item.strip())
+            if not doc_ids:
+                return set()
+            valid: set[str] = set()
+            sorted_ids = sorted(doc_ids)
+            for start in range(0, len(sorted_ids), 500):
+                chunk = sorted_ids[start:start + 500]
+                marks = ", ".join("?" for _ in chunk)
+                for row in conn.execute(
+                    f"SELECT id FROM documents WHERE kb_id = ? AND COALESCE(extraction_status, 'extracted') != 'pending' AND id IN ({marks})",
+                    (kb, *chunk),
+                ).fetchall():
+                    valid.add(str(row[0]))
+            return valid
+
+        def _shared_kb_root_targets(target_shared_kb_id: int) -> list[str]:
+            rows = conn.execute(
+                """
+                SELECT document_id, root_document_id
+                FROM kb_contributions
+                WHERE kb_id = ?
+                  AND state IN ('visible', 'hidden')
+                  AND updates_frozen = 0
+                  AND root_kb_id = ?
+                  AND root_document_id IS NOT NULL
+                ORDER BY public_id ASC
+                """,
+                (int(target_shared_kb_id), int(self.kb_id)),
+            ).fetchall()
+            if not rows:
+                return []
+            contra_docs = _documents_backing_contradictions(int(target_shared_kb_id)) if only_contradictions else None
+            out: list[str] = []
+            seen: set[str] = set()
+            for row in rows:
+                copy_doc_id = str(row["document_id"] or "").strip()
+                root_doc_id = str(row["root_document_id"] or "").strip()
+                if not root_doc_id or root_doc_id in seen:
+                    continue
+                if contra_docs is not None and copy_doc_id not in contra_docs:
+                    continue
+                seen.add(root_doc_id)
+                out.append(root_doc_id)
+            return out
+
         try:
             # 1. Resolve target document_id list
             target_ids: list[str] = []
@@ -1780,7 +1879,21 @@ class IngestService:
                     else {}
                 )
 
-                if tables:
+                if shared_kb_id is not None:
+                    shared_targets = _shared_kb_root_targets(int(shared_kb_id))
+                    if target or token or doc_id:
+                        allowed_shared = set(shared_targets)
+                        target_ids = [did for did in target_ids if did in allowed_shared]
+                    else:
+                        target_ids = shared_targets
+                elif only_contradictions:
+                    contra_targets = sorted(_documents_backing_contradictions(self.kb_id))
+                    if target or token or doc_id:
+                        allowed_contra = set(contra_targets)
+                        target_ids = [did for did in target_ids if did in allowed_contra]
+                    else:
+                        target_ids = contra_targets
+                elif tables:
                     table_docs = dbm.documents_with_tables(conn, limit=0, check_detail=True, kb_id=self.kb_id)
                     for td in table_docs:
                         did = td["id"]
@@ -1817,13 +1930,19 @@ class IngestService:
                         if _is_corrupted_adoc(curr_summ) and did not in target_ids:
                             target_ids.append(did)
 
-                if model_filter_active and target_ids and (target or token or doc_id or tables or missing_summary):
+                if model_filter_active and target_ids and (target or token or doc_id or tables or missing_summary or only_contradictions or shared_kb_id is not None):
                     allowed_ids = set(audit_by_doc)
                     target_ids = [did for did in target_ids if did in allowed_ids]
 
             if not target_ids:
                 error_msg = "No matching documents found."
-                if tables:
+                if shared_kb_id is not None and only_contradictions:
+                    error_msg = "No root documents backing active contradictions in the target shared KB."
+                elif shared_kb_id is not None:
+                    error_msg = "No root documents with active non-frozen contributions in the target shared KB."
+                elif only_contradictions:
+                    error_msg = "No documents backing active contradictions detected in database."
+                elif tables:
                     error_msg = "No documents containing tables detected in database."
                 elif missing_summary:
                     error_msg = "No documents with missing summaries detected in database."

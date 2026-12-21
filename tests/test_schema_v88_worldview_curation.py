@@ -126,7 +126,7 @@ def test_sync_proposition_worldview_computes_dispute_and_preserves_human_curated
 
 
 def test_extraction_store_and_worldview_judgement_provenance_and_context(tmp_path: Path) -> None:
-    assert PROMPT_VERSION == "extract-v16"
+    assert PROMPT_VERSION == "extract-v17"
     assert WORLDVIEW_JUDGE_PROMPT_VERSION == "worldview-judge-v2"
 
     s = _make_settings(tmp_path)

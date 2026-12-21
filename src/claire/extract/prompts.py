@@ -35,7 +35,8 @@ def _validate_worldview(worldview: str) -> Worldview:
 # v14: exclude bibliography/reference lists, acknowledgements/funding notices, author biographies, boilerplate, and raw timestamp/log dumps from extraction and document summary prompts.
 # v15: one extraction prompt for a personal knowledge base that extracts real and in-universe knowledge together and judges each unit: `worldview` of each entity and relation, `observations` (real) and `fictional_observations`. No `worldview_hint` and no fictional prompt variant (docs/design/KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 5).
 # v16: clarify referential/diegetic worldview framing (real-world assertions/claims/hypotheses/reports/metadata vs in-universe narrative statements) and illustrative placeholders (Alice & Bob, synthetic architecture examples -> real).
-PROMPT_VERSION = "extract-v16"
+# v17: add explicit relation selection rules for authored_by, part_of, member_of, and appears_in to prevent domain/range and disjointness conflicts.
+PROMPT_VERSION = "extract-v17"
 # 프레젠테이션 저작 프롬프트 버전
 PRESENTATION_PROMPT_VERSION = "pres-v2"
 
@@ -107,6 +108,10 @@ Rules:
   leave type as your best guess AND set `proposed_type` to a snake_case suggestion.
 - relations: typed edges between entities you listed (reference them by exact `name`).
   Use the relation types provided; only set `proposed_type` if none fits.
+  * `authored_by`: creator, vendor, developer, or host organization or person of a software product, work, or event (for example, `Tool/Event -> Org`).
+  * `part_of`: structural component inside a software suite or system, or sub-unit inside an organization. NEVER use `part_of` for `Person -> Org` (use `member_of`), NEVER use `part_of` for `Character/Person -> CreativeWork` (use `appears_in`), and do NOT pair `part_of` with `authored_by` on the same `(source, target)` pair.
+  * `member_of`: person or sub-organization that belongs to an organization (`Person|Org -> Org`).
+  * `appears_in`: character, person, item, or element that appears in a creative work or publication (`Thing -> Work`).
 - Do NOT invent facts not supported by the document.
 - STRICT PROPORTIONALITY & NO HALLUCINATION: Do NOT invent facts, methods, metrics, lore, or claims not directly supported by the document. If the document is brief or lacks detail, keep your summary, key claims, and entity extraction strictly proportional to what is genuinely stated; NEVER extrapolate speculative architectures, unmentioned results or lore, or fabricated facts.
 """
