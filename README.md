@@ -1,13 +1,17 @@
 # Claire Bible
 
-> **멀티소스 수집 기반 개인·공유 지식 베이스 및 온톨로지 지식 그래프 엔진**
+> **경량 온톨로지 기반 개인·공유 지식 베이스 (Lightweight Ontology-backed Knowledge Base)**
 
-Claire Bible은 웹 페이지, YouTube·웹 비디오(자막/STT), X(트위터), PDF, RSS/Atom/JSON Feed·OPML 피드, 일반 텍스트를 수집해 구조화 지식으로 정제하는 지식 관리 시스템이다.  
-서버 측 Gemini 프로바이더 또는 외부 AI 에이전트(MCP)를 통해 초록, AsciiDoc 정리본, 선언적 TBox 엔티티·명제·관계 온톨로지 그래프를 추출하며, 단일 정본 SQLite 데이터베이스(`data/claire.db`)를 중심으로 하이브리드 검색, 선언적 별자리·5-렌즈 그래프 엔진과 엔티티 작업 공간, 멀티 계정 통합 콘솔, ActivityPub·지식 연합을 제공한다.
+Claire Bible은 외부 그래프 DB 클러스터나 중량 OWL/RDF 트리플 스토어 없이, 단일 정본 SQLite 데이터베이스(`data/claire.db`)와 선언적 TBox 온톨로지(`tbox-v2`: 클래스 계층, 관계 공리, 명제 단위 출처, 결정론적 추론·모순 탐지)로 동작하는 경량 온톨로지 기반 지식 베이스(Lightweight Ontology-backed KB)다.  
+웹 페이지, YouTube·웹 비디오(자막/STT), X(트위터), PDF, RSS/Atom/JSON Feed·OPML 피드, 일반 텍스트를 수집해 서버 측 Gemini 프로바이더 또는 외부 AI 에이전트(MCP)로 초록, AsciiDoc 정리본, 엔티티·명제·관계·단위 세계관을 추출한다. 단일 SQLite 정본 위에서 하이브리드 검색, 선언적 별자리·단위 요약·5-렌즈 그래프 엔진, 엔티티 작업 공간(상세·모순 점검·관계 경로 비교), 멀티 계정 통합 콘솔, ActivityPub·지식 연합을 제공한다.
 
-| 지식 그래프 (별자리 전체) | 엔티티 작업 공간 및 그래프 도크 |
+| 지식 그래프 (별자리 전체) | 엔티티 작업 공간 및 중심 연결 |
 | :---: | :---: |
-| [![지식 그래프 (별자리 전체)](docs/screenshots/knowledge-graph-overview.png)](docs/screenshots/knowledge-graph-overview.png) | [![엔티티 작업 공간 및 그래프 도크](docs/screenshots/entity-workspace.png)](docs/screenshots/entity-workspace.png) |
+| [![지식 그래프 (별자리 전체)](docs/screenshots/graph-constellation.png)](docs/screenshots/graph-constellation.png) | [![엔티티 작업 공간 및 중심 연결](docs/screenshots/entity-workspace.png)](docs/screenshots/entity-workspace.png) |
+
+| TBox 모순 점검 및 최소 증인 서브그래프 | 관계 경로 비교 (브리지 렌즈) |
+| :---: | :---: |
+| [![TBox 모순 점검 및 최소 증인 서브그래프](docs/screenshots/ontology-contradictions.png)](docs/screenshots/ontology-contradictions.png) | [![관계 경로 비교 (브리지 렌즈)](docs/screenshots/path-comparison.png)](docs/screenshots/path-comparison.png) |
 
 ---
 
