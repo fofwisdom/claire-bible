@@ -2386,6 +2386,8 @@ def _build_backup_staging(
                     Path("auth/fedify_service.key"),
                     Path("auth/media_service.key"),
                     Path("auth/bot_service.key"),
+                    # Disposable HuggingFace/Docling hub model caches contain symlinks, and graph-intel caches are rebuildable.
+                    Path("cache"),
                 }
             )
         _copy_path_safely(

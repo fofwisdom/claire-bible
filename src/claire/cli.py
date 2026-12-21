@@ -3046,7 +3046,7 @@ def cmd_regenerate(args) -> int:
     from .extract.rendition_templates import RENDITION_TEMPLATE_IDS
     from .ingest.service import IngestService
     from .core.progress import track_batch_progress
-    from .store.knowledge_base import get_kb_manager
+    from .store.knowledge_base import KnowledgeBaseNotFound, get_kb_manager
 
     kb_ref = getattr(args, "kb", None)
     theme_ref = getattr(args, "theme", None)
@@ -3064,6 +3064,8 @@ def cmd_regenerate(args) -> int:
     corrupted = bool(getattr(args, "corrupted", False))
     missing_summary = bool(getattr(args, "missing_summary", False) or getattr(args, "missing", False))
     tables = bool(getattr(args, "tables", False) or getattr(args, "has_tables", False))
+    only_contradictions = bool(getattr(args, "contradictions", False))
+    shared_kb_sources_ref = getattr(args, "shared_kb_sources", None)
     model_filter = getattr(args, "model", None)
     exclude_model_filter = getattr(args, "exclude_model", None)
     since_raw = getattr(args, "since", None)
@@ -3132,7 +3134,7 @@ def cmd_regenerate(args) -> int:
         if all_themes:
             print("[!] --reset-graph cannot be combined with --all-themes.")
             return 1
-        if any((target, token, doc_id, corrupted, missing_summary, tables, model_filter is not None, exclude_model_filter is not None, since_raw is not None)):
+        if any((target, token, doc_id, corrupted, missing_summary, tables, only_contradictions, shared_kb_sources_ref is not None, model_filter is not None, exclude_model_filter is not None, since_raw is not None)):
             print("[!] --reset-graph rebuilds the full target KB and cannot be combined with single-document or partial filters.")
             return 1
         if not (graph_only or graph or all_comp):
@@ -3144,6 +3146,20 @@ def cmd_regenerate(args) -> int:
     except ValueError as exc:
         print(f"[!] Invalid --since timestamp: {exc}")
         return 1
+
+    shared_kb_id: int | None = None
+    if shared_kb_sources_ref is not None and str(shared_kb_sources_ref).strip() != "":
+        base_s_shared = _with_current_runtime_config(get_settings())
+        tm_shared = get_kb_manager(base_s_shared)
+        try:
+            shared_kb_info = tm_shared.resolve_cli_kb(str(shared_kb_sources_ref).strip(), allow_partial_label=True)
+        except (KnowledgeBaseNotFound, ValueError, KeyError):
+            print(f"[!] Shared knowledge base not found: {shared_kb_sources_ref}")
+            return 1
+        if not getattr(shared_kb_info, "is_shared", False):
+            print(f"[!] Knowledge base is not a shared KB: {shared_kb_sources_ref}")
+            return 1
+        shared_kb_id = int(shared_kb_info.id)
 
     skipped_shared: list[Any] = []
     if all_themes and theme_ref is None and kb_ref is None:
@@ -3191,6 +3207,8 @@ def cmd_regenerate(args) -> int:
             corrupted_summary=corrupted,
             missing_summary=missing_summary,
             tables=tables,
+            only_contradictions=only_contradictions,
+            shared_kb_id=shared_kb_id,
             model=model_filter,
             exclude_model=exclude_model_filter,
             since=since_ts,
@@ -3328,6 +3346,10 @@ def cmd_regenerate(args) -> int:
             hint_parts.append(f"--exclude-model {exclude_model_filter}")
         if since_raw:
             hint_parts.append(f"--since {since_raw}")
+        if only_contradictions:
+            hint_parts.append("--contradictions")
+        if shared_kb_sources_ref:
+            hint_parts.append(f"--shared-kb-sources {shlex.quote(str(shared_kb_sources_ref))}")
         comp_hint = "--graph-only" if graph_only else ("--detail" if detail else ("--summary" if summary else ("--graph" if graph else "--all")))
         hint_parts.append(comp_hint)
         if reset_graph:
@@ -5982,6 +6004,7 @@ def cmd_tbox_reconcile(args: Any) -> int:
     from .store.knowledge_base import KnowledgeBaseManager, KnowledgeBaseNotFound
 
     apply = bool(getattr(args, "apply", False)) and not bool(getattr(args, "dry_run", False))
+    migrate_legacy = bool(getattr(args, "migrate_legacy", False))
     max_hops = int(getattr(args, "max_hops", 2))
     if not (2 <= max_hops <= 3):
         raise ValueError(f"--max-hops must be 2 or 3, got {max_hops}")
@@ -6015,13 +6038,14 @@ def cmd_tbox_reconcile(args: Any) -> int:
                         target_kb = tm.get_kb(ref_str, label_match="exact")
             except (KnowledgeBaseNotFound, KeyError) as exc:
                 raise ValueError(f"Knowledge base not found: {ref_str}") from exc
-            rep = reconcile_kb(conn, kb_id=target_kb.id, dry_run=not apply, max_hops=max_hops)
+            rep = reconcile_kb(conn, kb_id=target_kb.id, dry_run=not apply, max_hops=max_hops, migrate_legacy=migrate_legacy)
             summary = ReconcileSummary(
                 dry_run=not apply,
                 applied=apply,
                 max_hops=max_hops,
                 kbs_scanned=1,
                 backfilled_propositions=rep.backfilled_propositions,
+                legacy_migrated=rep.legacy_migrated,
                 symmetry_added=rep.symmetry_added,
                 transitive_added=rep.transitive_added,
                 contradictions_found=rep.contradictions_found,
@@ -6030,7 +6054,7 @@ def cmd_tbox_reconcile(args: Any) -> int:
                 per_kb=[rep.to_dict()],
             )
         else:
-            summary = reconcile_all_kbs(conn, dry_run=not apply, max_hops=max_hops)
+            summary = reconcile_all_kbs(conn, dry_run=not apply, max_hops=max_hops, migrate_legacy=migrate_legacy)
     finally:
         conn.close()
 
@@ -6038,7 +6062,7 @@ def cmd_tbox_reconcile(args: Any) -> int:
         print(json.dumps(summary.to_dict(), ensure_ascii=False))
     else:
         mode = "[applied]" if apply else "[dry-run; use --apply to materialize]"
-        print(f"{mode} TBox reconcile: kbs={summary.kbs_scanned} · backfilled={summary.backfilled_propositions} · symmetry={summary.symmetry_added} · transitive={summary.transitive_added} · contradictions={summary.contradictions_found} · tagged={summary.propositions_tagged} · cleared={summary.conflicts_cleared}")
+        print(f"{mode} TBox reconcile: kbs={summary.kbs_scanned} · backfilled={summary.backfilled_propositions} · migrated={summary.legacy_migrated} · symmetry={summary.symmetry_added} · transitive={summary.transitive_added} · contradictions={summary.contradictions_found} · tagged={summary.propositions_tagged} · cleared={summary.conflicts_cleared}")
     return 0
 
 
@@ -6758,6 +6782,10 @@ def build_parser() -> argparse.ArgumentParser:
                       help="automatically scan and target all documents with missing summary in database")
     preg.add_argument("--tables", "--has-tables", action="store_true", dest="tables",
                       help="automatically scan and target all documents containing Markdown, AsciiDoc, or HTML tables")
+    preg.add_argument("--contradictions", action="store_true",
+                      help="automatically scan and target documents backing active TBox contradictions or schema mismatches")
+    preg.add_argument("--shared-kb-sources", default=None,
+                      help="target root personal KB documents contributed to this shared KB (18-digit number, internal ID, or label)")
     preg.add_argument("--model", default=None, help="target only documents extracted with this model")
     preg.add_argument("--exclude-model", default=None, help="target documents whose recorded model differs from this model")
     preg.add_argument("--since", default=None, help="target only documents extracted at or after this time: Unix seconds, or an ISO 8601 date or time (a value without an offset is UTC)")
@@ -7328,6 +7356,7 @@ def build_parser() -> argparse.ArgumentParser:
     ptbox.add_argument("--apply", action="store_true", help="materialize inferences and contradiction tags (default: dry-run)")
     ptbox.add_argument("--dry-run", action="store_true", help="simulate reconciliation without modifying database (default)")
     ptbox.add_argument("--max-hops", type=int, default=2, help="maximum hop bound for RULE_TRANSITIVE (default: 2, max: 3)")
+    ptbox.add_argument("--migrate-legacy", action="store_true", help="deterministically migrate legacy part_of (Person -> Org) propositions to member_of")
     ptbox.add_argument("--yes", "-y", action="store_true", help="non-interactive confirmation flag (does not apply without --apply)")
     ptbox.add_argument("--json", action="store_true", help="output AgentOutput JSON summary")
     ptbox.set_defaults(func=cmd_tbox_reconcile)

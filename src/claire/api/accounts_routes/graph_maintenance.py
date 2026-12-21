@@ -895,7 +895,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         if not same_origin(request):
             return json_error(403, "forbidden")
         body = await read_json_body(request)
-        if not isinstance(body, dict) or "kb" not in body or (set(body) - {"kb", "max_hops", "dry_run"}):
+        if not isinstance(body, dict) or "kb" not in body or (set(body) - {"kb", "max_hops", "dry_run", "migrate_legacy"}):
             return json_error(400, "invalid_request")
         max_hops = body.get("max_hops", 2)
         if isinstance(max_hops, bool) or not isinstance(max_hops, int) or max_hops not in (2, 3):
@@ -903,6 +903,9 @@ def routes(ctx: AccountsContext) -> list[Route]:
         dry_run = body.get("dry_run", True)
         if not isinstance(dry_run, bool):
             return json_error(400, "invalid_request", field="dry_run")
+        migrate_legacy = body.get("migrate_legacy", False)
+        if not isinstance(migrate_legacy, bool):
+            return json_error(400, "invalid_request", field="migrate_legacy")
 
         def _run() -> dict[str, Any] | None:
             conn = open_db(ctx, readonly=dry_run)
@@ -912,7 +915,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     return None
                 if scope[1] is None:
                     visible_ids = {k.id for k in view.content_kbs(conn, principal.account_id)}
-                    summary = inference.reconcile_all_kbs(conn, dry_run=dry_run, max_hops=max_hops)
+                    summary = inference.reconcile_all_kbs(conn, dry_run=dry_run, max_hops=max_hops, migrate_legacy=migrate_legacy)
                     # B4: do not leak other accounts' personal KB labels, numbers, or sample propositions.
                     per_kb = [entry for entry in summary.per_kb if int(entry.get("kb_id", -1)) in visible_ids]
                     result = {
@@ -921,7 +924,9 @@ def routes(ctx: AccountsContext) -> list[Route]:
                         "kb": "all",
                         "kb_label": "all",
                         "max_hops": max_hops,
+                        "migrate_legacy": migrate_legacy,
                         "backfilled_propositions": summary.backfilled_propositions,
+                        "legacy_migrated": summary.legacy_migrated,
                         "symmetry_added": summary.symmetry_added,
                         "transitive_added": summary.transitive_added,
                         "contradictions_found": summary.contradictions_found,
@@ -930,14 +935,16 @@ def routes(ctx: AccountsContext) -> list[Route]:
                         "per_kb": per_kb,
                     }
                 else:
-                    rep = inference.reconcile_kb(conn, kb_id=scope[1].id, dry_run=dry_run, max_hops=max_hops)
+                    rep = inference.reconcile_kb(conn, kb_id=scope[1].id, dry_run=dry_run, max_hops=max_hops, migrate_legacy=migrate_legacy)
                     result = {
                         "dry_run": dry_run,
                         "applied": not dry_run,
                         "kb": scope[0],
                         "kb_label": scope[1].label,
                         "max_hops": max_hops,
+                        "migrate_legacy": migrate_legacy,
                         "backfilled_propositions": rep.backfilled_propositions,
+                        "legacy_migrated": rep.legacy_migrated,
                         "symmetry_added": rep.symmetry_added,
                         "transitive_added": rep.transitive_added,
                         "contradictions_found": rep.contradictions_found,
@@ -955,7 +962,9 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     {
                         "kb": result["kb"],
                         "max_hops": max_hops,
+                        "migrate_legacy": migrate_legacy,
                         "backfilled_propositions": result["backfilled_propositions"],
+                        "legacy_migrated": result["legacy_migrated"],
                         "symmetry_added": result["symmetry_added"],
                         "transitive_added": result["transitive_added"],
                         "contradictions_found": result["contradictions_found"],

@@ -916,3 +916,40 @@ def test_restore_non_interactive_without_source_fails(tmp_path: Path) -> None:
                 confirmed=True,
             )
 
+
+def test_backup_skips_symlinks_under_data_cache_and_rejects_outside_cache(tmp_path: Path) -> None:
+    root = tmp_path / "project"
+    _write_layout(root, dev=False)
+    _seed_storage(root)
+    external_target = tmp_path / "external.bin"
+    external_target.write_text("external", encoding="utf-8")
+
+    # Symlinks inside data/cache (for example HuggingFace/Docling hub caches) must be skipped.
+    cache_link_dir = root / "data" / "cache" / "huggingface" / "hub"
+    cache_link_dir.mkdir(parents=True, exist_ok=True)
+    (cache_link_dir / "model-link.bin").symlink_to(external_target)
+
+    with _docker(DockerHarness()):
+        assert cb.main(["backup"], root=root) == 0
+
+    artifacts = _visible_artifacts(root)
+    assert len(artifacts) == 1
+    manifest = _read_manifest(artifacts[0])
+    assert all(
+        not str(entry["path"]).startswith("data/cache")
+        for entry in manifest["entries"]  # type: ignore[index]
+    )
+
+    # Symlinks outside data/cache must still fail closed.
+    outside_link = root / "data" / "raw" / "files" / "escape-link.txt"
+    outside_link.symlink_to(external_target)
+    runtime = cb.load_runtime(cb.Layout(root))
+    with _docker(DockerHarness()):
+        with pytest.raises(cb.ManuscriptError, match=r"Symlink found in backup source:"):
+            cb.command_backup(
+                runtime,
+                output_format="tar.gz",
+                raw_components=["data"],
+                replace=True,
+            )
+
