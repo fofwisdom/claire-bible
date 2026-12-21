@@ -953,3 +953,73 @@ def test_backup_skips_symlinks_under_data_cache_and_rejects_outside_cache(tmp_pa
                 replace=True,
             )
 
+
+def test_backup_and_restore_include_client_db_and_auth_db(tmp_path: Path) -> None:
+    from claire.store import auth_db, client_db
+
+    root = tmp_path / "project"
+    _write_layout(root, dev=False)
+    _seed_storage(root)
+
+    client_path = root / "data" / "client.db"
+    client_conn = client_db.connect_client_db(client_path)
+    try:
+        client_conn.execute(
+            "INSERT INTO client_meta (key, value) VALUES ('backup_marker', 'client-original')"
+        )
+        client_conn.commit()
+    finally:
+        client_conn.close()
+
+    auth_path = root / "data" / "auth" / "auth.db"
+    auth_conn = auth_db.connect_auth_db(auth_path)
+    try:
+        auth_conn.execute(
+            "INSERT INTO meta (key, value) VALUES ('backup_marker', 'auth-original')"
+        )
+        auth_conn.commit()
+    finally:
+        auth_conn.close()
+
+    with _docker(DockerHarness(running=("api-id", "worker-id"))):
+        assert cb.main(["backup", "--format", "directory"], root=root) == 0
+
+    artifacts = _visible_artifacts(root)
+    assert len(artifacts) == 1
+    manifest = _read_manifest(artifacts[0])
+    entry_paths = {
+        str(entry["path"])
+        for entry in manifest["entries"]  # type: ignore[index]
+        if isinstance(entry, dict) and entry.get("type") == "file"
+    }
+    assert "data/client.db" in entry_paths
+    assert "data/auth/auth.db" in entry_paths
+
+    client_snapshot = _payload_file(artifacts[0], "data/client.db")
+    auth_snapshot = _payload_file(artifacts[0], "data/auth/auth.db")
+    assert cb._validate_sqlite_database(client_snapshot, meta_table="client_meta")["schema_version"] == client_db.CLIENT_SCHEMA_VERSION
+    assert cb._validate_sqlite_database(auth_snapshot, meta_table="meta")["schema_version"] == auth_db.AUTH_DB_SCHEMA_VERSION
+
+    client_path.unlink()
+    auth_path.unlink()
+    (root / "data" / "marker.txt").write_text("data-changed", encoding="utf-8")
+
+    with _docker(DockerHarness(running=("api-id", "worker-id"))):
+        assert cb.main(["restore", str(artifacts[0]), "--yes"], root=root) == 0
+
+    assert (root / "data" / "marker.txt").read_text(encoding="utf-8") == "data-original"
+    restored_client = client_db.connect_client_existing(client_path, readonly=True)
+    try:
+        assert restored_client.execute("SELECT value FROM client_meta WHERE key='backup_marker'").fetchone()[0] == "client-original"
+        assert restored_client.execute("SELECT value FROM client_meta WHERE key='schema_version'").fetchone()[0] == str(client_db.CLIENT_SCHEMA_VERSION)
+    finally:
+        restored_client.close()
+
+    restored_auth = auth_db.connect_auth_db(auth_path)
+    try:
+        assert restored_auth.execute("SELECT value FROM meta WHERE key='backup_marker'").fetchone()[0] == "auth-original"
+        assert restored_auth.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == str(auth_db.AUTH_DB_SCHEMA_VERSION)
+    finally:
+        restored_auth.close()
+
+

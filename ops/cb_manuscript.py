@@ -1977,7 +1977,16 @@ def _sqlite_uri(path: Path) -> str:
     return "file:" + quote(str(path), safe="/") + "?mode=ro"
 
 
-def _validate_sqlite_database(path: Path) -> dict[str, object]:
+_SQLITE_META_TABLES = frozenset({"meta", "client_meta"})
+
+
+def _validate_sqlite_database(
+    path: Path,
+    *,
+    meta_table: str = "meta",
+) -> dict[str, object]:
+    if meta_table not in _SQLITE_META_TABLES:
+        raise ValueError(f"Unsupported SQLite metadata table: {meta_table}")
     _assert_regular_file(path, label="SQLite DB")
     try:
         conn = sqlite3.connect(_sqlite_uri(path), uri=True, timeout=5.0)
@@ -1994,7 +2003,7 @@ def _validate_sqlite_database(path: Path) -> dict[str, object]:
                     f"{foreign_keys[:5]}"
                 )
             row = conn.execute(
-                "SELECT value FROM meta WHERE key='schema_version'"
+                f"SELECT value FROM {meta_table} WHERE key='schema_version'"
             ).fetchone()
             if row is None:
                 raise ManuscriptError(
@@ -2007,7 +2016,7 @@ def _validate_sqlite_database(path: Path) -> dict[str, object]:
                     f"Invalid SQLite schema_version: {path}: {row[0]!r}"
                 ) from exc
             lineage_row = conn.execute(
-                "SELECT value FROM meta WHERE key='schema_lineage'"
+                f"SELECT value FROM {meta_table} WHERE key='schema_lineage'"
             ).fetchone()
             schema_lineage = (
                 str(lineage_row[0]) if lineage_row is not None else None
@@ -2027,11 +2036,16 @@ def _validate_sqlite_database(path: Path) -> dict[str, object]:
     }
 
 
-def _snapshot_database(source: Path, destination: Path) -> dict[str, object]:
+def _snapshot_database(
+    source: Path,
+    destination: Path,
+    *,
+    meta_table: str = "meta",
+) -> dict[str, object]:
     source_stat = _lstat(source)
     if stat.S_ISLNK(source_stat.st_mode) or not stat.S_ISREG(source_stat.st_mode):
         raise ManuscriptError(f"SQLite database is not a regular file: {source}")
-    _validate_sqlite_database(source)
+    _validate_sqlite_database(source, meta_table=meta_table)
     destination.parent.mkdir(parents=True, exist_ok=True)
     if destination.exists():
         raise ManuscriptError(f"SQLite snapshot destination already exists: {destination}")
@@ -2057,7 +2071,7 @@ def _snapshot_database(source: Path, destination: Path) -> dict[str, object]:
     _remove_path(Path(str(destination) + "-wal"))
     _remove_path(Path(str(destination) + "-shm"))
     os.chmod(destination, stat.S_IMODE(source_stat.st_mode))
-    return _validate_sqlite_database(destination)
+    return _validate_sqlite_database(destination, meta_table=meta_table)
 
 
 def _sha256(path: Path) -> str:
@@ -2410,12 +2424,14 @@ def _build_backup_staging(
                 _snapshot_database(
                     client_db_path,
                     payload / "data" / storage.database_relative.parent / "client.db",
+                    meta_table="client_meta",
                 )
             auth_db_path = storage.data / "auth" / "auth.db"
             if auth_db_path.exists():
                 _snapshot_database(
                     auth_db_path,
                     payload / "data" / "auth" / "auth.db",
+                    meta_table="meta",
                 )
 
     entries = _scan_payload(payload)
@@ -2631,6 +2647,12 @@ def command_backup(
             )
         if "data" in components:
             _validate_sqlite_database(storage.database)
+            client_db_path = storage.database.parent / "client.db"
+            if client_db_path.exists():
+                _validate_sqlite_database(client_db_path, meta_table="client_meta")
+            auth_db_path = storage.data / "auth" / "auth.db"
+            if auth_db_path.exists():
+                _validate_sqlite_database(auth_db_path, meta_table="meta")
 
         token = secrets.token_hex(8)
         staging = runtime.layout.backups / f".{backup_id}.staging-{token}"
@@ -3261,6 +3283,12 @@ def command_restore(
                 if "data" in components:
                     _migrate(runtime)
                     _validate_sqlite_database(storage.database)
+                    client_db_path = storage.database.parent / "client.db"
+                    if client_db_path.exists():
+                        _validate_sqlite_database(client_db_path, meta_table="client_meta")
+                    auth_db_path = storage.data / "auth" / "auth.db"
+                    if auth_db_path.exists():
+                        _validate_sqlite_database(auth_db_path, meta_table="meta")
                 _write_restore_journal(runtime, manifest, swaps, "validated")
 
                 resume_attempted = True
