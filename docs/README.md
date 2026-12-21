@@ -116,7 +116,7 @@ docs/
 │   ├── THEMES.md               # 멀티 테마(단일 DB 파티셔닝) 저장·조회·라우팅·접근 경계 구현 정본
 │   ├── WEBUI.md                # 웹 작업 공간: 앱 바, 홈 개요, 문맥 패널, 리더, 검색, 명령 팔레트, 적재 콕핏
 │   └── openapi.yaml            # 기계 판독용 OpenAPI 3.1.0 API 사양서
-└── screenshots/                # README 및 UI 설명용 스크린샷 이미지 자산 (7종)
+└── screenshots/                # README 및 UI 설명용 스크린샷 이미지 자산 (8종)
 ```
 
 ---
