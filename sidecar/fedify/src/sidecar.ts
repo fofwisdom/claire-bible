@@ -183,7 +183,7 @@ function inboxKindOf(path: string): InboxKind | null {
   return path.startsWith("/ap/kb/") ? "kb" : "personal";
 }
 
-// Fedify 2.4.6 checks `content-digest` on RFC 9421 POST requests only when the sender includes it; Claire requires it on every signed POST.
+// Fedify 2.4.7 rejects RFC 9421 POST requests without `content-digest` (GHSA-hf54-gfqq-c65c); keep this pre-check so diagnostics record the specific `digest_not_signed` reason instead of `invalid_signature`.
 function hasUnsignedRfc9421Digest(method: string, headers: Headers): boolean {
   if (method === "GET" || method === "HEAD") return false;
   const signatureInput = headers.get("signature-input");
@@ -1465,7 +1465,7 @@ export class Sidecar {
     }
   }
 
-  // Detects HTTP-signed Accept/Reject responses (such as Mastodon replies to Follow or QuoteRequest) whose embedded object is an unsigned JSON map with a local portable ID, which Fedify 2.4.6 rejects with 401 compound proof failure.
+  // Detects HTTP-signed Accept/Reject responses (such as Mastodon replies to Follow or QuoteRequest) whose embedded object is an unsigned JSON map with a local portable ID, which Fedify 2.4.7 rejects with 401 compound proof failure.
   async #portableObjectReplyTarget(request: Request, config: ServerConfig, body: Uint8Array): Promise<PortableObjectReplyTarget | null> {
     const cleanPath = new URL(request.url).pathname;
     let recipient: string | null = null;

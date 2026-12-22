@@ -29,7 +29,7 @@ const BUCKET_SECONDS = 3600;
 // The reason of an inbound decision `blocked` when a suspend rule applies to the host of the sender. The sidecar gives this decision to Claire as a refused contact.
 export const SUSPENDED_REASON = "blocked_domain";
 
-// The reason of a failed signature check that Fedify gives (VerifyRequestFailureReason of Fedify 2.4.6).
+// The reason of a failed signature check that Fedify gives (VerifyRequestFailureReason of Fedify 2.4.7).
 export type FedifyFailure = { type: "noSignature" } | { type: "invalidSignature"; keyId?: URL } | { type: "keyFetchError"; keyId: URL; result: { status: number } | { error: Error } };
 
 export interface OutboxActivityInfo {

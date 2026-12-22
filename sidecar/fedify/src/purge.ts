@@ -2,10 +2,10 @@
 //
 // Rules of this module:
 // - Claire gives the purged hosts in the answer of GET /server-rules. The sidecar deletes, for each host, the entries of the key-value store of Fedify that have the host in their key: the circuit state, the cached public keys, the cached documents, and the remembered signature form.
-// - Fedify 2.4.6 has no function that deletes the entries of one host. Its KvStore interface has `list(prefix)` (required since Fedify 2.0.0), and the breaker of Fedify reads its own states with it. This module reads the keys below the four prefixes and deletes the keys of the purged hosts.
+// - Fedify 2.4.7 has no function that deletes the entries of one host. Its KvStore interface has `list(prefix)` (required since Fedify 2.0.0), and the breaker of Fedify reads its own states with it. This module reads the keys below the four prefixes and deletes the keys of the purged hosts.
 // - A purge of a host is an exact host: a subdomain is another host.
 // - The delete of a key that does not exist changes nothing, so a second purge of the same host is safe.
-// - `SqliteKvStore.list` of Fedify 2.4.6 reads all rows of one prefix in one query. The store has cache entries only, and a purge is a rare action of an administrator. One scan handles all hosts that wait, and it gives the event loop back after each YIELD_EVERY entries.
+// - `SqliteKvStore.list` of Fedify 2.4.7 reads all rows of one prefix in one query. The store has cache entries only, and a purge is a rare action of an administrator. One scan handles all hosts that wait, and it gives the event loop back after each YIELD_EVERY entries.
 
 import type { FederationKvPrefixes, KvKey, KvStore } from "@fedify/fedify";
 
@@ -21,7 +21,7 @@ export const HOST_KV_PREFIXES = {
   httpMessageSignaturesSpec: ["_fedify", "httpMessageSignaturesSpec"],
 } as const satisfies Record<string, KvKey>;
 
-// All eight explicit KV prefixes used by Fedify 2.4.6 so no namespace relies on implicit defaults.
+// All eight explicit KV prefixes used by Fedify 2.4.7 so no namespace relies on implicit defaults.
 export const ALL_KV_PREFIXES: FederationKvPrefixes = {
   ...HOST_KV_PREFIXES,
   activityIdempotence: ["_fedify", "activityIdempotence"],

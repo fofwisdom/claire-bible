@@ -874,7 +874,7 @@ Mounts of the `fedify` container (no other mount is permitted: `scripts/ci.sh` a
 
 ### 9.3 Image and Deno Permission Flags
 
-- Base image `denoland/deno:2.9.8`. The build caches the dependencies with the frozen lock file `deno.lock`. `deno.json` pins the Fedify minor version (`~2.4.6`, the latest release on JSR on 2026-11-22; `deno.lock` resolves all `@fedify` packages to 2.4.6). `deno.json` also pins `@logtape/logtape` (`~2.4.3`, the latest release on JSR on 2026-12-01) for the log configuration in `main.ts`; `deno.lock` resolves the LogTape dependency of Fedify to the same version.
+- Base image `denoland/deno:2.9.8`. The build caches the dependencies with the frozen lock file `deno.lock`. `deno.json` pins the Fedify minor version (`~2.4.7`, released on 2026-12-20; `deno.lock` resolves all `@fedify` packages to 2.4.7). `deno.json` also pins `@logtape/logtape` (`~2.4.3`, the latest release on JSR on 2026-12-01) for the log configuration in `main.ts`; `deno.lock` resolves the LogTape dependency of Fedify to the same version.
 - The image keeps the license files of the npm dependencies in `/app/licenses/` and the file `/app/THIRD_PARTY_LICENSES.md`.
 - Command of the image:
 

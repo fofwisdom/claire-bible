@@ -1,12 +1,12 @@
 {
   "nodeModulesDir": "none",
   "imports": {
-    "@fedify/debugger": "jsr:@fedify/debugger@~2.4.6",
-    "@fedify/fedify": "jsr:@fedify/fedify@~2.4.6",
-    "@fedify/backfill": "jsr:@fedify/backfill@~2.4.6",
-    "@fedify/sqlite": "jsr:@fedify/sqlite@~2.4.6",
-    "@fedify/testing": "jsr:@fedify/testing@~2.4.6",
-    "@fedify/vocab-runtime": "jsr:@fedify/vocab-runtime@~2.4.6",
+    "@fedify/debugger": "jsr:@fedify/debugger@~2.4.7",
+    "@fedify/fedify": "jsr:@fedify/fedify@~2.4.7",
+    "@fedify/backfill": "jsr:@fedify/backfill@~2.4.7",
+    "@fedify/sqlite": "jsr:@fedify/sqlite@~2.4.7",
+    "@fedify/testing": "jsr:@fedify/testing@~2.4.7",
+    "@fedify/vocab-runtime": "jsr:@fedify/vocab-runtime@~2.4.7",
     "@logtape/logtape": "jsr:@logtape/logtape@~2.4.3",
     "@opentelemetry/sdk-trace-base": "npm:@opentelemetry/sdk-trace-base@2.12.0"
   },

@@ -15,16 +15,16 @@ The source of the license is the field `license` in the `deno.json` file of the 
 
 | Package | Version | License |
 | :--- | :--- | :--- |
-| `@fedify/backfill` | 2.4.6 | MIT |
-| `@fedify/debugger` | 2.4.6 | MIT |
-| `@fedify/fedify` | 2.4.6 | MIT |
-| `@fedify/sqlite` | 2.4.6 | MIT |
-| `@fedify/testing` | 2.4.6 | MIT |
-| `@fedify/uri-template` | 2.4.6 | MIT |
-| `@fedify/vocab-runtime` | 2.4.6 | MIT |
-| `@fedify/vocab` | 2.4.6 | MIT |
-| `@fedify/webfinger` | 2.4.6 | MIT |
-| `@hono/hono` | 4.13.24 | MIT |
+| `@fedify/backfill` | 2.4.7 | MIT |
+| `@fedify/debugger` | 2.4.7 | MIT |
+| `@fedify/fedify` | 2.4.7 | MIT |
+| `@fedify/sqlite` | 2.4.7 | MIT |
+| `@fedify/testing` | 2.4.7 | MIT |
+| `@fedify/uri-template` | 2.4.7 | MIT |
+| `@fedify/vocab-runtime` | 2.4.7 | MIT |
+| `@fedify/vocab` | 2.4.7 | MIT |
+| `@fedify/webfinger` | 2.4.7 | MIT |
+| `@hono/hono` | 4.13.27 | MIT |
 | `@logtape/logtape` | 2.4.3 | MIT |
 | `@standard-schema/spec` | 1.1.0 | MIT |
 
@@ -40,6 +40,7 @@ The source of the license is the field `license` in `package.json`. The license 
 | `@opentelemetry/api` | 1.9.1 | Apache-2.0 | LICENSE |
 | `@opentelemetry/context-async-hooks` | 2.12.1 | Apache-2.0 | LICENSE |
 | `@opentelemetry/core` | 2.12.0 | Apache-2.0 | LICENSE |
+| `@opentelemetry/core` | 2.12.1 | Apache-2.0 | LICENSE |
 | `@opentelemetry/core` | 2.7.1 | Apache-2.0 | LICENSE |
 | `@opentelemetry/resources` | 2.12.0 | Apache-2.0 | LICENSE |
 | `@opentelemetry/resources` | 2.7.1 | Apache-2.0 | LICENSE |

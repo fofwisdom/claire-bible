@@ -1,4 +1,4 @@
-// Assembles the FederationBuilder from actor, object, collection, and inbox modules plus explicit Fedify 2.4.6 runtime options (FN6).
+// Assembles the FederationBuilder from actor, object, collection, and inbox modules plus explicit Fedify 2.4.7 runtime options (FN6).
 
 import { actorDehydrator, type ActivityTransformer, autoIdAssigner, createExponentialBackoffPolicy, createFederationBuilder, type FederationBuilder, type FederationOptions } from "@fedify/fedify";
 import { encodeMultibase } from "@fedify/vocab-runtime";
