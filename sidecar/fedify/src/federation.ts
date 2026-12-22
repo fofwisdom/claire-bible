@@ -64,7 +64,7 @@ export function federationRuntimeOptions(origin: string, softwareVersion: string
   });
   return {
     userAgent: { software: `ClaireBible/${softwareVersion}`, url: origin },
-    documentLoaderTimeout: { seconds: 15 },
+    documentLoaderTimeout: { seconds: 10 },
     signatureTimeWindow: { hours: 1 },
     firstKnock: "rfc9421",
     inboxChallengePolicy: {
