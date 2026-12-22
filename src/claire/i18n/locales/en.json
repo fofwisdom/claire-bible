@@ -7313,6 +7313,8 @@
   "home.sidebar.back_to_profile": "View profile",
   "home.sidebar.expand_types": "Show more types",
   "home.sidebar.collapse_types": "Hide extra types",
+  "home.sidebar.collapse_rail": "Collapse sidebar",
+  "home.sidebar.expand_rail": "Expand sidebar",
   "home.filters.aria": "Timeline filters",
   "home.filters.unread_only": "Unread only",
   "home.filters.exclude_replies": "Hide replies",

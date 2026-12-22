@@ -7313,6 +7313,8 @@
   "home.sidebar.back_to_profile": "프로필 보기",
   "home.sidebar.expand_types": "세부 유형 펼치기",
   "home.sidebar.collapse_types": "세부 유형 접기",
+  "home.sidebar.collapse_rail": "사이드바 접기",
+  "home.sidebar.expand_rail": "사이드바 펼치기",
   "home.filters.aria": "타임라인 필터",
   "home.filters.unread_only": "안 읽음만",
   "home.filters.exclude_replies": "답글 제외",

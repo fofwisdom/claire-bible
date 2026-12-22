@@ -20,34 +20,27 @@
     $i18n_bootstrap_html
   </head>
   <body class="uh-private-page">
-    <main class="uh-private-main home-b-scope" data-user-home="1" data-mobile-tab="timeline">
-      <nav class="uh-private-nav" aria-label="$nav_label">
-        <a href="/"><strong>Claire</strong></a>
-        <a href="/directory">$directory_title</a>
-        <a href="/about">$about_label</a>
-        <div class="uh-private-nav-right">
-          $nav_auth
-        </div>
-      </nav>
+    <nav class="uh-private-nav" aria-label="$nav_label">
+      <a href="/"><strong>Claire</strong></a>
+      <a href="/directory">$directory_title</a>
+      <a href="/about">$about_label</a>
+      <div class="uh-private-nav-right">
+        $nav_auth
+      </div>
+    </nav>
 
-      <div id="uh-narrow-bar" class="uh-narrow-bar">
-        <button type="button" id="uh-drawer-open-btn" class="uh-btn sm" aria-haspopup="dialog" aria-expanded="false" aria-controls="uh-ap-drawer" data-i18n-aria-label="home.sidebar.drawer_open"><span data-icon="menu"></span> <span data-i18n="home.sidebar.drawer_open">Menu</span></button>
-        <span id="uh-narrow-view-label" class="uh-narrow-view-label">$timeline_title</span>
+    <div class="uh-private-shell home-b-scope" data-user-home="1" data-mobile-tab="timeline">
+      <div class="uh-sidebar-slot" id="uh-sidebar-desktop-slot">
+        <aside id="uh-ap-sidebar" class="uh-ap-sidebar" data-i18n-aria-label="home.sidebar.aria"></aside>
       </div>
 
-      <div id="home-mobile-tabs" class="uh-mobile-tabs-wrap">
-        <div class="uh-tablist" role="tablist" focusgroup="tablist nomemory" aria-label="$tabs_aria">
-          <button type="button" class="uh-tab" role="tab" id="home-tab-timeline" aria-selected="true" focusgroupstart>$tab_timeline</button>
-          <button type="button" class="uh-tab" role="tab" id="home-tab-kb" aria-selected="false">$tab_kb</button>
-        </div>
-      </div>
+      <main class="uh-private-main home-stage">
+        <div class="home-inner">
+          <div id="uh-narrow-bar" class="uh-narrow-bar">
+            <button type="button" id="uh-drawer-open-btn" class="uh-btn sm" aria-haspopup="dialog" aria-expanded="false" aria-controls="uh-ap-drawer" data-i18n-aria-label="home.sidebar.drawer_open"><span data-icon="menu"></span> <span data-i18n="home.sidebar.drawer_open">Menu</span></button>
+            <span id="uh-narrow-view-label" class="uh-narrow-view-label">$timeline_title</span>
+          </div>
 
-      <div class="home-b-grid">
-        <div class="uh-sidebar-slot" id="uh-sidebar-desktop-slot">
-          <aside id="uh-ap-sidebar" class="uh-ap-sidebar" data-i18n-aria-label="home.sidebar.aria"></aside>
-        </div>
-
-        <div class="home-b-center">
           <div id="home-ap-profile" class="uh-profile-shell" aria-label="$profile_aria">
             <div class="uh-profile-card$card_banner_class">
               $header_block
@@ -111,40 +104,51 @@
             </div>
           </section>
 
-          <div class="home-b-timeline" id="home-ap-timeline">
-            <section class="uh-tl-card" aria-label="$timeline_title">
-              <div class="uh-tl-head">
-                <div class="uh-tl-title-wrap">
-                  <h2 class="uh-tl-title">$timeline_title</h2>
-                </div>
-              </div>
-              <div class="uh-tl-feed">$ssr_timeline_html</div>
-            </section>
+          <div id="home-mobile-tabs" class="uh-mobile-tabs-wrap">
+            <div class="uh-tablist" role="tablist" focusgroup="tablist nomemory" aria-label="$tabs_aria">
+              <button type="button" class="uh-tab" role="tab" id="home-tab-timeline" aria-selected="true" focusgroupstart>$tab_timeline</button>
+              <button type="button" class="uh-tab" role="tab" id="home-tab-kb" aria-selected="false">$tab_kb</button>
+            </div>
           </div>
 
-          <div class="home-b-connections" id="home-ap-connections" hidden></div>
-        </div>
-
-        <div class="home-b-right">
-          <div class="home-b-thread" id="home-ap-thread" hidden></div>
-          <div class="home-b-lookup" id="home-ap-lookup" hidden></div>
-
-          <div class="home-b-kb">
-            <section class="uh-kb-summary-card" id="uh-private-kb-summary" aria-label="$kb_summary_title">
-              <div class="uh-kb-summary-head">
-                <h2 data-uh-kb-label>$kb_label</h2>
-                <span data-uh-kb-badge><span class="uh-chip warn">$kb_private_badge</span></span>
+          <div class="home-b-grid">
+            <div class="home-b-center">
+              <div class="home-b-timeline" id="home-ap-timeline">
+                <section class="uh-tl-card" aria-label="$timeline_title">
+                  <div class="uh-tl-head">
+                    <div class="uh-tl-title-wrap">
+                      <h2 class="uh-tl-title">$timeline_title</h2>
+                    </div>
+                  </div>
+                  <div class="uh-tl-feed">$ssr_timeline_html</div>
+                </section>
               </div>
-              <p class="uh-kb-summary-stats" data-uh-kb-stats>$kb_stats</p>
-              <div class="uh-private-notice" data-profile-state="private">
-                <p>$notice</p>
+
+              <div class="home-b-connections" id="home-ap-connections" hidden></div>
+            </div>
+
+            <div class="home-b-right">
+              <div class="home-b-thread" id="home-ap-thread" hidden></div>
+              <div class="home-b-lookup" id="home-ap-lookup" hidden></div>
+
+              <div class="home-b-kb">
+                <section class="uh-kb-summary-card" id="uh-private-kb-summary" aria-label="$kb_summary_title">
+                  <div class="uh-kb-summary-head">
+                    <h2 data-uh-kb-label>$kb_label</h2>
+                    <span data-uh-kb-badge><span class="uh-chip warn">$kb_private_badge</span></span>
+                  </div>
+                  <p class="uh-kb-summary-stats" data-uh-kb-stats>$kb_stats</p>
+                  <div class="uh-private-notice" data-profile-state="private">
+                    <p>$notice</p>
+                  </div>
+                  <div><a class="uh-btn" href="/directory">$back_directory</a></div>
+                </section>
               </div>
-              <div><a class="uh-btn" href="/directory">$back_directory</a></div>
-            </section>
+            </div>
           </div>
         </div>
-      </div>
-    </main>
+      </main>
+    </div>
 
     <div id="uh-ap-drawer" class="uh-ap-drawer" popover="manual" role="dialog" aria-modal="true" aria-labelledby="uh-drawer-title">
       <div class="uh-drawer-track">

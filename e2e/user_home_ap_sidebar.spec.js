@@ -491,14 +491,80 @@ test.describe('User Home ActivityPub left sidebar & social timelines', () => {
 
   test('owner 3-column sidebar enforces zero duplication, no feeds/ingest, slim strip, polls, filters, and saved views', async ({ page }) => {
     const errors = watchErrors(page);
-    await page.setViewportSize({ width: 1400, height: 900 });
+    await page.setViewportSize({ width: 1440, height: 900 });
     const { calls } = await mockSidebarApis(page);
     await authenticateOwner(page, 'apsidebar01');
 
-    // 3-column layout visible with zero retired clutter and zero duplicate buttons
+    // Restored-width layout: flush 220px sidebar, full-width profile (>=1100px), wide Center (>=640px) & Right KB (>=440px, no inner scroll)
     await expect(page.locator('#uh-ap-sidebar')).toBeVisible();
     await expect(page.locator('#home-ap-profile .uh-profile-card')).toBeVisible();
     await expect(page.locator('.home-b-right .home-b-kb')).toBeVisible();
+    const expandedWidths = await page.evaluate(() => {
+      const sb = document.getElementById('uh-sidebar-desktop-slot');
+      const stage = document.getElementById('home-stage');
+      const prof = document.getElementById('home-ap-profile');
+      const center = document.querySelector('.home-b-center');
+      const right = document.querySelector('.home-b-right');
+      const rStyle = right ? getComputedStyle(right) : null;
+      return {
+        sidebar: sb ? Math.round(sb.getBoundingClientRect().width) : 0,
+        stageTop: stage ? Math.round(stage.getBoundingClientRect().top) : 9999,
+        stageLeft: stage ? Math.round(stage.getBoundingClientRect().left) : 0,
+        profile: prof ? Math.round(prof.getBoundingClientRect().width) : 0,
+        center: center ? Math.round(center.getBoundingClientRect().width) : 0,
+        right: right ? Math.round(right.getBoundingClientRect().width) : 0,
+        rightOverflowY: rStyle ? rStyle.overflowY : '',
+        rightMaxBlock: rStyle ? rStyle.maxBlockSize : '',
+      };
+    });
+    expect(expandedWidths.sidebar).toBeGreaterThanOrEqual(210);
+    expect(expandedWidths.sidebar).toBeLessThanOrEqual(230);
+    expect(expandedWidths.stageTop).toBeLessThan(120);
+    expect(expandedWidths.stageLeft).toBeGreaterThanOrEqual(expandedWidths.sidebar - 1);
+    expect(expandedWidths.profile).toBeGreaterThanOrEqual(1100);
+    expect(expandedWidths.center).toBeGreaterThanOrEqual(640);
+    expect(expandedWidths.right).toBeGreaterThanOrEqual(440);
+    expect(expandedWidths.rightOverflowY).toBe('visible');
+    expect(expandedWidths.rightMaxBlock).toBe('none');
+
+    // 1-click collapse to 56px icon rail expands Center & Right KB further and persists in localStorage
+    await page.locator('#uh-rail-toggle-btn').click();
+    await expect(page.locator('#homewrap')).toHaveAttribute('data-sidebar-rail', '1');
+    await expect(page.locator('#uh-rail-toggle-btn')).toHaveAttribute('aria-expanded', 'false');
+    await expect.poll(() => page.evaluate(() => Math.round(document.getElementById('uh-sidebar-desktop-slot').getBoundingClientRect().width))).toBeLessThanOrEqual(60);
+    const railWidths = await page.evaluate(() => ({
+      center: Math.round(document.querySelector('.home-b-center').getBoundingClientRect().width),
+      right: Math.round(document.querySelector('.home-b-right').getBoundingClientRect().width),
+      pref: window.localStorage.getItem('claireHomeSidebarRail'),
+    }));
+    expect(railWidths.center).toBeGreaterThan(expandedWidths.center);
+    expect(railWidths.right).toBeGreaterThan(expandedWidths.right);
+    expect(railWidths.pref).toBe('1');
+    await expect(page.locator('#uh-ap-sidebar [data-uh-action="new-list"]:visible')).toHaveCount(1);
+
+    // Expand back and verify 1280x800 auto-rail preserves full 2-column stage intact
+    await page.locator('#uh-rail-toggle-btn').click();
+    await expect(page.locator('#homewrap')).toHaveAttribute('data-sidebar-rail', '0');
+    await page.evaluate(() => window.localStorage.removeItem('claireHomeSidebarRail'));
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await expect(page.locator('#homewrap')).toHaveAttribute('data-sidebar-rail', '1');
+    await expect.poll(() => page.evaluate(() => Math.round(document.getElementById('uh-sidebar-desktop-slot').getBoundingClientRect().width))).toBeLessThanOrEqual(60);
+    await expect(page.locator('.home-b-right .home-b-kb')).toBeVisible();
+    const laptopWidths = await page.evaluate(() => ({
+      center: Math.round(document.querySelector('.home-b-center').getBoundingClientRect().width),
+      right: Math.round(document.querySelector('.home-b-right').getBoundingClientRect().width),
+    }));
+    expect(laptopWidths.center).toBeGreaterThanOrEqual(640);
+    expect(laptopWidths.right).toBeGreaterThanOrEqual(440);
+    await page.setViewportSize({ width: 412, height: 915 });
+    await page.locator('#uh-drawer-open-btn').click();
+    await expect(page.locator('#uh-drawer-body [data-uh-action="new-list"]:visible')).toHaveCount(1);
+    await page.locator('#uh-drawer-close-btn').click();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await expect(page.locator('#homewrap')).toHaveAttribute('data-sidebar-rail', '0');
+
+    // Zero retired clutter and zero duplicate buttons (including strictly one visible new-list button)
+    await expect(page.locator('#uh-ap-sidebar [data-uh-action="new-list"]:visible')).toHaveCount(1);
     await expect(page.locator('#home-flow')).toHaveCount(0);
     await expect(page.locator('#uh-inline-note-panel')).toHaveCount(0);
     await expect(page.locator('#uh-new-note-btn')).toHaveCount(1);
@@ -687,6 +753,7 @@ test.describe('User Home ActivityPub left sidebar & social timelines', () => {
     await expect(sb.locator('[data-uh-visitor-kind="media"]')).toBeVisible();
     await expect(sb.locator('[data-uh-visitor-kind="poll"]')).toBeVisible();
     await expect(sb.locator('[data-uh-nav-tag="activitypub"]')).toBeVisible();
+    await expect(sb.getByText('공개 타임라인', { exact: true })).toHaveCount(1);
 
     await expect(sb.locator('#uh-new-note-btn')).toHaveCount(0);
     await expect(sb.locator('#uh-follow-btn')).toHaveCount(0);
@@ -710,6 +777,8 @@ test.describe('User Home ActivityPub left sidebar & social timelines', () => {
 
     await page.locator('#uh-drawer-open-btn').click();
     await expect(page.locator('#uh-drawer-body #uh-ap-sidebar')).toBeVisible();
+    await expect(page.locator('#uh-drawer-body #uh-rail-toggle-btn')).toBeHidden();
+    await expect(page.locator('#uh-drawer-body [data-uh-action="new-list"]:visible')).toHaveCount(0);
     await page.locator('#uh-drawer-body [data-uh-visitor-kind="note"]').click();
     await expect(page.locator('#uh-drawer-open-btn')).toHaveAttribute('aria-expanded', 'false');
     await expect(page.locator('#home-ap-timeline .uh-post')).toHaveCount(1);

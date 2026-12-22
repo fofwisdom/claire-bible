@@ -143,48 +143,49 @@
     </div>
   </aside>
   <div id="centerwrap">
-    <section id="homewrap" class="workspace-pane" data-i18n-aria-label="nav.home" tabindex="0">
-      <div class="home-inner home-b-scope" data-user-home="0" data-mobile-tab="timeline">
-        <div id="uh-narrow-bar" class="uh-narrow-bar" hidden>
-          <button type="button" id="uh-drawer-open-btn" class="uh-btn sm" aria-haspopup="dialog" aria-expanded="false" aria-controls="uh-ap-drawer" data-i18n-aria-label="home.sidebar.drawer_open" aria-label="${t:home.sidebar.drawer_open}"><span data-icon="menu"></span> <span data-i18n="home.sidebar.drawer_open">${t:home.sidebar.drawer_open}</span></button>
-          <span id="uh-narrow-view-label" class="uh-narrow-view-label"></span>
-        </div>
-        <div id="home-mobile-tabs" class="uh-mobile-tabs-wrap" hidden>
-          <div class="uh-tablist" role="tablist" focusgroup="tablist nomemory" data-i18n-aria-label="home.tabs.aria" aria-label="${t:home.tabs.aria}">
-            <button type="button" class="uh-tab" role="tab" id="home-tab-timeline" aria-selected="true" focusgroupstart data-i18n="home.tab.timeline">${t:home.tab.timeline}</button>
-            <button type="button" class="uh-tab" role="tab" id="home-tab-kb" aria-selected="false" data-i18n="home.tab.kb">${t:home.tab.kb}</button>
+    <section id="homewrap" class="workspace-pane home-b-scope" data-user-home="0" data-mobile-tab="timeline" data-i18n-aria-label="nav.home" tabindex="0">
+      <div class="uh-sidebar-slot" id="uh-sidebar-desktop-slot" hidden>
+        <aside id="uh-ap-sidebar" class="uh-ap-sidebar" data-i18n-aria-label="home.sidebar.aria" aria-label="${t:home.sidebar.aria}"></aside>
+      </div>
+      <div class="home-stage" id="home-stage">
+        <div class="home-inner">
+          <div id="uh-narrow-bar" class="uh-narrow-bar" hidden>
+            <button type="button" id="uh-drawer-open-btn" class="uh-btn sm" aria-haspopup="dialog" aria-expanded="false" aria-controls="uh-ap-drawer" data-i18n-aria-label="home.sidebar.drawer_open" aria-label="${t:home.sidebar.drawer_open}"><span data-icon="menu"></span> <span data-i18n="home.sidebar.drawer_open">${t:home.sidebar.drawer_open}</span></button>
+            <span id="uh-narrow-view-label" class="uh-narrow-view-label"></span>
           </div>
-        </div>
-        <div class="home-b-grid">
-          <div class="uh-sidebar-slot" id="uh-sidebar-desktop-slot" hidden>
-            <aside id="uh-ap-sidebar" class="uh-ap-sidebar" data-i18n-aria-label="home.sidebar.aria" aria-label="${t:home.sidebar.aria}"></aside>
-          </div>
-          <div class="home-b-center">
-            <div id="home-ap-profile" class="uh-profile-shell" data-i18n-aria-label="home.profile.aria" aria-label="${t:home.profile.aria}" hidden></div>
-            <section id="uh-inline-follow-panel" class="uh-inline-panel" hidden aria-labelledby="uh-inline-follow-title">
-              <div class="uh-inline-panel-head">
-                <h2 id="uh-inline-follow-title"><span data-icon="user-plus"></span> <span data-i18n="home.follow_dlg.title">${t:home.follow_dlg.title}</span></h2>
-                <button type="button" data-uh-close-panel="uh-inline-follow-panel" class="claire-dialog-close" data-i18n-aria-label="common.action.close" aria-label="${t:common.action.close}"><span data-icon="close"></span></button>
+          <div id="home-ap-profile" class="uh-profile-shell" data-i18n-aria-label="home.profile.aria" aria-label="${t:home.profile.aria}" hidden></div>
+          <section id="uh-inline-follow-panel" class="uh-inline-panel" hidden aria-labelledby="uh-inline-follow-title">
+            <div class="uh-inline-panel-head">
+              <h2 id="uh-inline-follow-title"><span data-icon="user-plus"></span> <span data-i18n="home.follow_dlg.title">${t:home.follow_dlg.title}</span></h2>
+              <button type="button" data-uh-close-panel="uh-inline-follow-panel" class="claire-dialog-close" data-i18n-aria-label="common.action.close" aria-label="${t:common.action.close}"><span data-icon="close"></span></button>
+            </div>
+            <div class="uh-inline-panel-body">
+              <div class="ingest-field"><span class="ingest-label" data-i18n="home.follow_dlg.handle">${t:home.follow_dlg.handle}</span><div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><code class="uh-handle-code" id="uh-follow-handle-val"></code><button type="button" class="uh-btn sm" id="uh-follow-copy-handle" data-i18n="home.profile.copy_handle">${t:home.profile.copy_handle}</button></div></div>
+              <div class="ingest-field"><span class="ingest-label" data-i18n="home.follow_dlg.actor_id">${t:home.follow_dlg.actor_id}</span><div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><code class="uh-handle-code" id="uh-follow-iri-val"></code><button type="button" class="uh-btn sm" id="uh-follow-copy-iri" data-i18n="home.follow_dlg.copy_iri">${t:home.follow_dlg.copy_iri}</button></div></div>
+              <div class="ingest-field"><label class="ingest-label" for="uh-remote-domain" data-i18n="home.follow_dlg.server_label">${t:home.follow_dlg.server_label}</label><input id="uh-remote-domain" type="text" value="mastodon.example" data-i18n-placeholder="home.follow_dlg.server_placeholder" placeholder="${t:home.follow_dlg.server_placeholder}"/></div>
+              <div class="ingest-field"><span class="ingest-label" data-i18n="home.follow_dlg.url_preview">${t:home.follow_dlg.url_preview}</span><code class="uh-handle-code" id="uh-remote-follow-url"></code></div>
+              <p class="claire-dialog-sub" data-i18n="home.follow_dlg.auto_accept">${t:home.follow_dlg.auto_accept}</p>
+              <div class="uh-inline-panel-foot">
+                <button type="button" class="uh-btn" data-uh-close-panel="uh-inline-follow-panel" data-i18n="common.action.close">${t:common.action.close}</button>
+                <button type="button" class="uh-btn ap" id="uh-follow-open-remote" data-i18n="home.follow_dlg.open">${t:home.follow_dlg.open}</button>
               </div>
-              <div class="uh-inline-panel-body">
-                <div class="ingest-field"><span class="ingest-label" data-i18n="home.follow_dlg.handle">${t:home.follow_dlg.handle}</span><div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><code class="uh-handle-code" id="uh-follow-handle-val"></code><button type="button" class="uh-btn sm" id="uh-follow-copy-handle" data-i18n="home.profile.copy_handle">${t:home.profile.copy_handle}</button></div></div>
-                <div class="ingest-field"><span class="ingest-label" data-i18n="home.follow_dlg.actor_id">${t:home.follow_dlg.actor_id}</span><div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><code class="uh-handle-code" id="uh-follow-iri-val"></code><button type="button" class="uh-btn sm" id="uh-follow-copy-iri" data-i18n="home.follow_dlg.copy_iri">${t:home.follow_dlg.copy_iri}</button></div></div>
-                <div class="ingest-field"><label class="ingest-label" for="uh-remote-domain" data-i18n="home.follow_dlg.server_label">${t:home.follow_dlg.server_label}</label><input id="uh-remote-domain" type="text" value="mastodon.example" data-i18n-placeholder="home.follow_dlg.server_placeholder" placeholder="${t:home.follow_dlg.server_placeholder}"/></div>
-                <div class="ingest-field"><span class="ingest-label" data-i18n="home.follow_dlg.url_preview">${t:home.follow_dlg.url_preview}</span><code class="uh-handle-code" id="uh-remote-follow-url"></code></div>
-                <p class="claire-dialog-sub" data-i18n="home.follow_dlg.auto_accept">${t:home.follow_dlg.auto_accept}</p>
-                <div class="uh-inline-panel-foot">
-                  <button type="button" class="uh-btn" data-uh-close-panel="uh-inline-follow-panel" data-i18n="common.action.close">${t:common.action.close}</button>
-                  <button type="button" class="uh-btn ap" id="uh-follow-open-remote" data-i18n="home.follow_dlg.open">${t:home.follow_dlg.open}</button>
-                </div>
-              </div>
-            </section>
-            <div class="home-b-timeline" id="home-ap-timeline" hidden></div>
-            <div class="home-b-connections" id="home-ap-connections" hidden></div>
+            </div>
+          </section>
+          <div id="home-mobile-tabs" class="uh-mobile-tabs-wrap" hidden>
+            <div class="uh-tablist" role="tablist" focusgroup="tablist nomemory" data-i18n-aria-label="home.tabs.aria" aria-label="${t:home.tabs.aria}">
+              <button type="button" class="uh-tab" role="tab" id="home-tab-timeline" aria-selected="true" focusgroupstart data-i18n="home.tab.timeline">${t:home.tab.timeline}</button>
+              <button type="button" class="uh-tab" role="tab" id="home-tab-kb" aria-selected="false" data-i18n="home.tab.kb">${t:home.tab.kb}</button>
+            </div>
           </div>
-          <div class="home-b-right">
-            <div class="home-b-thread" id="home-ap-thread" hidden></div>
-            <div class="home-b-lookup" id="home-ap-lookup" hidden></div>
-            <div class="home-b-kb">
+          <div class="home-b-grid">
+            <div class="home-b-center">
+              <div class="home-b-timeline" id="home-ap-timeline" hidden></div>
+              <div class="home-b-connections" id="home-ap-connections" hidden></div>
+            </div>
+            <div class="home-b-right">
+              <div class="home-b-thread" id="home-ap-thread" hidden></div>
+              <div class="home-b-lookup" id="home-ap-lookup" hidden></div>
+              <div class="home-b-kb">
             <div class="uh-kb-summary-card" id="home-kb-summary">
               <div class="uh-kb-summary-head">
                 <h1 id="home-kb-label"></h1>
@@ -276,6 +277,7 @@
             </div>
           </div>
         </div>
+      </div>
       </div>
     </section>
     <section id="entity-workspace" class="workspace-pane" role="region" aria-label="${t:ws.view.entities_title}" tabindex="0">

@@ -37,24 +37,61 @@
     return `<span class="uh-sb-actor-ava" aria-hidden="true">${esc(initialOf(name, handle))}</span>`;
   }
 
+  const RAIL_STORAGE_KEY = "claireHomeSidebarRail";
+
+  function readRailPref() {
+    try {
+      const v = root.localStorage ? root.localStorage.getItem(RAIL_STORAGE_KEY) : null;
+      if (v === "1" || v === "0") return v;
+    } catch (_) {}
+    return "auto";
+  }
+
+  function writeRailPref(val) {
+    try {
+      if (!root.localStorage) return;
+      if (val === "1" || val === "0") root.localStorage.setItem(RAIL_STORAGE_KEY, val);
+      else root.localStorage.removeItem(RAIL_STORAGE_KEY);
+    } catch (_) {}
+  }
+
+  function isEffectiveRail(scope) {
+    const w = (scope && scope.clientWidth > 0) ? scope.clientWidth : (root.innerWidth || 1440);
+    if (w < 960) return false;
+    const pref = readRailPref();
+    if (pref === "1") return true;
+    if (pref === "0") return false;
+    return w <= 1280;
+  }
+
+  function syncRailState(scope) {
+    if (!scope) return false;
+    const rail = isEffectiveRail(scope);
+    scope.setAttribute("data-sidebar-rail", rail ? "1" : "0");
+    return rail;
+  }
+
   /* --- 1. Sidebar Renderer (Owner vs Visitor strict RD11/FNU6 isolation) --- */
 
   function navBtn(opts) {
     const cur = opts.active ? ' aria-current="page"' : "";
     const attrs = Object.keys(opts.attrs || {}).map((k) => ` ${k}="${esc(opts.attrs[k])}"`).join("");
     const badgeCls = opts.badgeTone ? ` ${opts.badgeTone}` : "";
-    const badge = opts.badge != null && opts.badge !== "" && opts.badge !== 0
+    const hasBadge = opts.badge != null && opts.badge !== "" && opts.badge !== 0;
+    const badge = hasBadge
       ? `<span class="uh-sb-badge${badgeCls}">${esc(opts.badge)}</span>`
       : opts.dot
         ? `<span class="uh-sb-dot" aria-hidden="true"></span>`
         : "";
+    const railDot = (hasBadge || opts.dot) ? `<span class="uh-sb-rail-dot" aria-hidden="true"></span>` : "";
     const lead = opts.leadHtml || (opts.icon ? ic(opts.icon) : "");
-    return `<button type="button" class="uh-sb-btn"${cur}${attrs}>${lead}<span class="uh-sb-label">${esc(opts.label)}</span>${badge}</button>`;
+    return `<button type="button" class="uh-sb-btn" title="${esc(opts.label)}" aria-label="${esc(opts.label)}"${cur}${attrs}>${lead}<span class="uh-sb-label">${esc(opts.label)}</span>${badge}${railDot}</button>`;
   }
 
   function renderSidebar(el, ctx) {
     if (!el || !ctx) return;
     const isOwner = Boolean(ctx.isOwner);
+    const isRail = Boolean(ctx.isRail);
     const actor = ctx.actor || {};
     const stats = ctx.stats || {};
     const counts = ctx.counts || {};
@@ -68,15 +105,16 @@
     const activeSavedId = ctx.activeSavedId ? String(ctx.activeSavedId) : "";
     const activeTag = ctx.activeTag ? String(ctx.activeTag).toLowerCase() : "";
     const activeAuthor = ctx.activeAuthor ? String(ctx.activeAuthor) : "";
-    const mediumKbBtn = `<button type="button" id="uh-medium-kb-btn" class="uh-btn sm uh-medium-kb-btn" data-uh-action="toggle-medium-kb" aria-pressed="${ctx.mediumRightOpen ? "true" : "false"}">${ic("book")} <span>${esc(t(ctx.mediumRightOpen ? "home.sidebar.kb_close" : "home.sidebar.kb_toggle"))}</span></button>`;
+    const railTitle = t(isRail ? "home.sidebar.expand_rail" : "home.sidebar.collapse_rail");
+    const railToggleBtn = `<button type="button" id="uh-rail-toggle-btn" class="uh-rail-toggle" data-uh-action="toggle-rail" aria-expanded="${isRail ? "false" : "true"}" title="${esc(railTitle)}" aria-label="${esc(railTitle)}">${ic(isRail ? "next" : "prev")}</button>`;
 
     const parts = [];
 
     if (isOwner) {
       parts.push(
-        `<div class="uh-sb-cta-wrap">` +
-          `<button type="button" id="uh-new-note-btn" class="uh-btn pri" data-uh-action="compose">${ic("edit")} <span>${esc(t("home.sidebar.compose"))}</span></button>` +
-          mediumKbBtn +
+        `<div class="uh-sb-top">` +
+          `<button type="button" id="uh-new-note-btn" class="uh-btn pri" data-uh-action="compose" title="${esc(t("home.sidebar.compose"))}" aria-label="${esc(t("home.sidebar.compose"))}">${ic("edit")} <span class="uh-sb-cta-label">${esc(t("home.sidebar.compose"))}</span></button>` +
+          railToggleBtn +
         `</div>`
       );
 
@@ -100,7 +138,7 @@
       const typesOpen = Boolean(ctx.typesExpanded || facetViews.includes(activeView));
       const pinnedCount = Number(actor.pinned_count || 0);
       parts.push(
-        `<div class="uh-sb-group">` +
+        `<div class="uh-sb-group uh-sb-group-types">` +
           `<button type="button" class="uh-sb-collapse-btn" data-uh-action="toggle-types" aria-expanded="${typesOpen ? "true" : "false"}" aria-controls="uh-sb-types-list">` +
             `<span>${esc(t("home.sidebar.group_types"))}</span>` +
             `<span aria-hidden="true">${typesOpen ? "−" : "+"}</span>` +
@@ -129,11 +167,12 @@
         : `<p class="uh-sb-empty">${esc(t("home.sidebar.lists_empty"))}</p>`;
 
       parts.push(
-        `<div class="uh-sb-group">` +
+        `<div class="uh-sb-group uh-sb-group-lists">` +
           `<div class="uh-sb-head">` +
             `<span class="uh-sb-head-label">${esc(t("home.sidebar.group_lists"))}</span>` +
             `<button type="button" id="uh-new-list-btn" class="uh-sb-head-action" data-uh-action="new-list" title="${esc(t("home.sidebar.new_list"))}" aria-label="${esc(t("home.sidebar.new_list"))}">${ic("plus")}</button>` +
           `</div>` +
+          `<button type="button" class="uh-sb-btn uh-sb-rail-add-btn" data-uh-action="new-list" title="${esc(t("home.sidebar.new_list"))}" aria-label="${esc(t("home.sidebar.new_list"))}">${ic("plus")}</button>` +
           `<div class="uh-sb-list" id="uh-sb-lists">${listRows}</div>` +
         `</div>`
       );
@@ -160,7 +199,7 @@
         );
       });
       parts.push(
-        `<div class="uh-sb-group">` +
+        `<div class="uh-sb-group uh-sb-group-views">` +
           `<div class="uh-sb-head"><span class="uh-sb-head-label">${esc(t("home.sidebar.group_views"))}</span></div>` +
           `<div class="uh-sb-list" id="uh-sb-views">${viewRows.length ? viewRows.join("") : `<p class="uh-sb-empty">${esc(t("home.sidebar.views_empty"))}</p>`}</div>` +
         `</div>`
@@ -182,7 +221,7 @@
         }).filter(Boolean).join("");
         if (actorRows) {
           parts.push(
-            `<div class="uh-sb-group">` +
+            `<div class="uh-sb-group uh-sb-group-actors">` +
               `<div class="uh-sb-head"><span class="uh-sb-head-label">${esc(t("home.sidebar.group_following_quick"))}</span></div>` +
               `<div class="uh-sb-list">${actorRows}</div>` +
             `</div>`
@@ -206,7 +245,7 @@
       );
     } else {
       // Visitor Mode: RD11 / FNU6 strict public-only sidebar, ZERO duplicate profile buttons
-      parts.push(`<div class="uh-sb-cta-wrap">${mediumKbBtn}</div>`);
+      parts.push(`<div class="uh-sb-top"><span class="uh-sb-visitor-head-title">${esc(t("home.sidebar.group_public"))}</span>${railToggleBtn}</div>`);
 
       const kbPublic = Boolean(ctx.kbPublic);
       const pinnedCount = Number(actor.pinned_count || 0);
@@ -227,7 +266,6 @@
 
       parts.push(
         `<nav class="uh-sb-group" aria-label="${esc(t("home.sidebar.group_public"))}">` +
-          `<div class="uh-sb-head"><span class="uh-sb-head-label">${esc(t("home.sidebar.group_public"))}</span></div>` +
           `<div class="uh-sb-list">${pubBtns.join("")}</div>` +
         `</nav>`
       );
@@ -241,7 +279,7 @@
         }).filter(Boolean).join("");
         if (tagBtns) {
           parts.push(
-            `<div class="uh-sb-group">` +
+            `<div class="uh-sb-group uh-sb-group-views">` +
               `<div class="uh-sb-head"><span class="uh-sb-head-label">${esc(t("home.sidebar.group_tags"))}</span></div>` +
               `<div class="uh-sb-list">${tagBtns}</div>` +
             `</div>`
@@ -271,7 +309,8 @@
 
   /* --- 2. Mobile Off-Canvas Navigation Drawer (Single-DOM Reparenting) --- */
 
-  function createDrawerController() {
+  function createDrawerController(opts) {
+    const onLayoutChange = opts && typeof opts.onLayoutChange === "function" ? opts.onLayoutChange : null;
     const drawer = document.getElementById("uh-ap-drawer");
     const drawerBody = document.getElementById("uh-drawer-body");
     const desktopSlot = document.getElementById("uh-sidebar-desktop-slot");
@@ -280,10 +319,11 @@
     const closeBtn = document.getElementById("uh-drawer-close-btn");
     const backdrop = drawer ? drawer.querySelector(".uh-drawer-backdrop") : null;
     const sheet = drawer ? drawer.querySelector(".uh-drawer-sheet") : null;
-    const mql = root.matchMedia ? root.matchMedia("(max-width: 859px)") : null;
+    const mql = root.matchMedia ? root.matchMedia("(max-width: 959px)") : null;
     let isOpen = false;
     let settledOpen = false;
     let drawerGuardTimer = null;
+    let lastRail = null;
 
     if (!drawer || !drawerBody || !desktopSlot || !sidebar) {
       return { open: () => {}, close: () => {}, syncMount: () => {} };
@@ -292,7 +332,7 @@
     const supportsPopover = typeof drawer.showPopover === "function";
 
     function pageInertTarget() {
-      return document.getElementById("homewrap") || document.querySelector(".uh-private-main");
+      return document.getElementById("homewrap") || document.querySelector(".uh-private-shell") || document.querySelector(".uh-private-main");
     }
 
     function setInert(on) {
@@ -302,16 +342,24 @@
 
     function isNarrow() {
       const scope = document.querySelector(".home-b-scope");
-      if (scope && scope.clientWidth > 0) return scope.clientWidth < 860;
-      return mql ? mql.matches : root.innerWidth < 860;
+      if (scope && scope.clientWidth > 0) return scope.clientWidth < 960;
+      return mql ? mql.matches : root.innerWidth < 960;
     }
 
     function syncMount() {
+      const scope = document.querySelector(".home-b-scope");
       if (isNarrow()) {
         if (sidebar.parentElement !== drawerBody) drawerBody.appendChild(sidebar);
       } else {
         if (isOpen) finishClose(false);
         if (sidebar.parentElement !== desktopSlot) desktopSlot.appendChild(sidebar);
+      }
+      if (scope && scope.getAttribute("data-user-home") === "1") {
+        const rail = syncRailState(scope);
+        if (rail !== lastRail) {
+          lastRail = rail;
+          if (onLayoutChange) onLayoutChange(rail);
+        }
       }
     }
 
@@ -1118,6 +1166,10 @@
   root.ClaireUserHomeSidebar = {
     renderSidebar,
     createDrawerController,
+    readRailPref,
+    writeRailPref,
+    isEffectiveRail,
+    syncRailState,
     openListDialog,
     openReportDialog,
     openPostPopover,
