@@ -184,6 +184,7 @@ def test_get_extraction_spec_and_ontology_export_contract() -> None:
     assert "agent_client" in spec["json_schema"]["properties"]["model"]["description"]
     assert spec["model_rules"]["set_active_model_when_known"] is True
     assert "agent_client" in spec["model_rules"]["forbid_values"]
+    assert spec["summary_rules"]["max_chars"] == 500
     assert "[latexmath]" in spec["asciidoc_rules"]["allow_math_passthrough"]
     entity_names = {item["name"] for item in spec["ontology"]["entity_types"]}
     relation_names = {item["name"] for item in spec["ontology"]["relation_types"]}
@@ -1320,6 +1321,76 @@ def test_unknown_types_and_a_raw_slice_summary_are_warnings_and_store_as_on_the_
         assert stored["summary"] == raw_slice
     finally:
         check.close()
+
+
+def test_summary_max_chars_guardrail_rejects_over_limit_and_accepts_exact_limit(tmp_path: Path) -> None:
+    """Reject a cleaned summary longer than 500 characters with HTTP 422 `summary_too_long` in dry_run and commit, and accept a 500-character summary."""
+    assert ce.get_extraction_spec()["summary_rules"]["max_chars"] == 500
+    world = _setup_world(tmp_path)
+    conn = dbm.connect_existing(world.settings.db_file)
+    try:
+        staged = ce.stage_source(conn, kb_id=world.alice_kb.id, account_id=world.alice.id, url_or_text="OpenAI released ReasoningEngine for structured outputs.", title="Summary Limit Doc", settings=world.settings)
+        doc_id = staged["document_id"]
+        claim = ce.claim_staged_source(conn, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id, client_id="antigravity")
+        alice_session = accounts_store.create_account_session(conn, account_id=world.alice.id, scope="owner", now=time.time())
+        conn.commit()
+    finally:
+        conn.close()
+
+    summary_500 = "가" * 500
+    summary_501 = "가" * 501
+    token = claim["claim_token"]
+    chash = claim["content_hash"]
+
+    def _submit(summary_text: str, *, dry_run: bool) -> dict[str, Any]:
+        return ce.submit_client_extraction(
+            world.settings.db_file,
+            kb_id=world.alice_kb.id,
+            account_id=world.alice.id,
+            document_id=doc_id,
+            claim_token=token,
+            expected_content_hash=chash,
+            payload=_valid_payload(summary=summary_text, model="gemini-3.8-flash"),
+            dry_run=dry_run,
+            kb_settings=world.settings,
+            root_settings=world.settings,
+        )
+
+    dry_over = _submit(summary_501, dry_run=True)
+    assert dry_over["ok"] is False and dry_over["committed"] is False
+    assert dry_over["errors"] == [{"field": "summary", "code": "summary_too_long", "message": "summary must be at most 500 characters (got 501)."}]
+
+    commit_over = _submit(summary_501, dry_run=False)
+    assert commit_over["ok"] is False and commit_over["committed"] is False
+    assert commit_over["errors"] == [{"field": "summary", "code": "summary_too_long", "message": "summary must be at most 500 characters (got 501)."}]
+
+    # Verify HTTP 422 response status and error code on both dry_run=True and dry_run=False.
+    app = server.create_app(world.settings, SimpleNamespace(provider=SimpleNamespace(name="mock")))
+    headers = {"Cookie": f"claire_session={alice_session}", "Origin": ORIGIN}
+    with TestClient(app, base_url=ORIGIN) as client:
+        for dry_flag in (True, False):
+            resp = client.post(
+                f"/api/client-extraction/sources/{doc_id}/submit",
+                json={"claim_token": token, "expected_content_hash": chash, "dry_run": dry_flag, "payload": _valid_payload(summary=summary_501, model="gemini-3.8-flash")},
+                headers=headers,
+            )
+            assert resp.status_code == 422
+            body = resp.json()
+            assert body["ok"] is False and body["committed"] is False
+            assert any(e["field"] == "summary" and e["code"] == "summary_too_long" for e in body["errors"])
+
+    # Confirm zero partial DB writes occurred across failed submissions.
+    check_conn = dbm.connect_existing(world.settings.db_file, readonly=True)
+    try:
+        assert dbm.get_document_row(check_conn, doc_id, kb_id=world.alice_kb.id)["extraction_status"] == "pending"
+    finally:
+        check_conn.close()
+
+    # Exact 500-character summary (and metadata-prefixed summary that cleans to 500 characters) passes dry_run without summary_too_long.
+    dry_exact = _submit(summary_500, dry_run=True)
+    assert dry_exact["ok"] is True and dry_exact["errors"] == [] and dry_exact["summary"] == summary_500
+    dry_prefixed = _submit("Source: example\n" + summary_500, dry_run=True)
+    assert dry_prefixed["ok"] is True and dry_prefixed["errors"] == [] and dry_prefixed["summary"] == summary_500
 
 
 def test_a_commit_gives_the_silvercord_address(tmp_path: Path) -> None:

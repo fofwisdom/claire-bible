@@ -27,6 +27,7 @@ from ..accounts.provider_policy import ProviderBudgetExceeded, ProviderKeyReject
 from ..collaboration import layer_lexicon
 from ..collaboration import worldview as worldview_mod
 from ..collaboration.worldview import Worldview
+from ..extract import prompts as prompts_mod
 from ..extract.prompts import PROMPT_VERSION, build_extraction_prompt_bundle, clean_plain_summary, remove_leading_original_link, sanitize_rendered_detail
 from ..extract.provider import BridgeTargetSpec, ExtractedEntity, ExtractedRelation, ExtractionContent, RelationJudgement, UnavailableProvider, WatchClassification, get_provider
 from ..extract.rendition_templates import ADDITIONAL_RENDITION_TEMPLATES, PRIMARY_RENDITION_TEMPLATE, rendition_template
@@ -59,6 +60,12 @@ MAX_ENTITY_NAME_LEN = 200
 MAX_OBSERVATION_LEN = 1000
 MAX_CLAIM_LEN = 1000
 MAX_MODEL_NAME_LEN = 128
+
+
+def _abstract_max_chars() -> int:
+    """Return the maximum character length of a document abstract from `prompts.ABSTRACT_MAX_CHARS`, or 500 if absent."""
+    return int(getattr(prompts_mod, "ABSTRACT_MAX_CHARS", 500))
+
 
 _PROVISIONAL_TYPE_RE = re.compile(PROVISIONAL_TYPE_PATTERN)
 
@@ -371,6 +378,7 @@ def get_extraction_spec() -> dict[str, Any]:
             "plain_text_only": True,
             "reject_markdown_or_adoc": True,
             "reject_mock_placeholder": True,
+            "max_chars": _abstract_max_chars(),
         },
         "asciidoc_rules": {
             "format": "adoc",
@@ -1146,9 +1154,9 @@ def agent_watch_gate(*, staged_inbox: bool, inbox_source: str | None, partial: b
 
 
 def _validate_summary(summary: str, errors: list[dict[str, str]], warnings: list[dict[str, str]]) -> str:
-    """Check the format of the summary and return the stored text.
+    """Check the format and maximum length of the summary and return the stored text.
 
-    The three checks below are envelope checks of the payload format (EXTRACTION_PATH_PARITY_DESIGN.md interpretation 6). The agent path has no quality verdict gate (owner decision `PO4` (b)): it stores `clean_plain_summary` of the summary, as `GeminiProvider` does on the API path. A summary that is empty after the clean-up is stored empty, as on the API path, and the dry run gives the warning `summary_empty_after_clean`.
+    The four checks below are envelope checks of the payload format (EXTRACTION_PATH_PARITY_DESIGN.md interpretation 6). The agent path has no quality verdict gate (owner decision `PO4` (b)): it stores `clean_plain_summary` of the summary, as `GeminiProvider` does on the API path. A summary that is empty after the clean-up is stored empty, as on the API path, and the dry run gives the warning `summary_empty_after_clean`.
     """
     raw = str(summary or "")
     stripped = raw.strip()
@@ -1164,6 +1172,11 @@ def _validate_summary(summary: str, errors: list[dict[str, str]], warnings: list
     cleaned = clean_plain_summary(stripped)
     if not cleaned:
         warnings.append({"field": "summary", "code": "summary_empty_after_clean", "message": "summary is empty after plain-text normalization (metadata lines such as 'Author:' or 'Source:' are removed); the document is stored without a summary. Write the summary as plain prose."})
+        return cleaned
+    max_chars = _abstract_max_chars()
+    if len(cleaned) > max_chars:
+        errors.append({"field": "summary", "code": "summary_too_long", "message": f"summary must be at most {max_chars} characters (got {len(cleaned)})."})
+        return ""
     return cleaned
 
 
