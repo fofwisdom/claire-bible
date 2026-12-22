@@ -129,8 +129,10 @@ def _build_workspace_html(*, linked: bool) -> str:
     ingest_dialogs_js = (_STATIC_DIR / "js" / "ingest_dialogs.js").read_text(encoding="utf-8")
     command_palette_js = (_STATIC_DIR / "js" / "command_palette.js").read_text(encoding="utf-8")
     mention_field_js = (_STATIC_DIR / "js" / "mention_field.js").read_text(encoding="utf-8")
+    syndication_compose_js = (_STATIC_DIR / "js" / "syndication_compose.js").read_text(encoding="utf-8")
     ap_interactions_js = (_STATIC_DIR / "js" / "ap_interactions.js").read_text(encoding="utf-8")
     translation_js = (_STATIC_DIR / "js" / "translation.js").read_text(encoding="utf-8")
+    user_home_ap_sidebar_js = (_STATIC_DIR / "js" / "user_home_ap_sidebar.js").read_text(encoding="utf-8")
     user_home_ap_js = (_STATIC_DIR / "js" / "user_home_ap.js").read_text(encoding="utf-8")
     local_graph_js = (_STATIC_DIR / "js" / "local_graph.js").read_text(encoding="utf-8")
     app_js = (_STATIC_DIR / "js" / "app.js").read_text(encoding="utf-8")
@@ -153,7 +155,7 @@ def _build_workspace_html(*, linked: bool) -> str:
         "</div></div>"
     )
     ws_hamburger_extra = (
-        '<button type="button" id="palettebtn" onclick="openCommandPaletteFromMenu()" data-i18n-title="nav.palette.open_title" data-i18n-aria-label="nav.palette.open"><span class="btn-icon" data-icon="search"></span> <span class="app-menu-label" data-i18n="nav.palette.open">${t:nav.palette.open}</span><kbd class="app-menu-kbd">/</kbd></button>'
+        '<button type="button" id="palettebtn" onclick="openCommandPaletteFromMenu()" data-i18n-title="nav.palette.open_title" data-i18n-aria-label="nav.palette.open"><span class="btn-icon" data-icon="search"></span> <span class="app-menu-label" data-i18n="nav.palette.open">${t:nav.palette.open}</span><kbd class="app-menu-kbd">Ctrl K</kbd></button>'
         '<div id="graph-section" class="app-menu-sec" aria-label="${t:ws.menu.workspace_tools}">'
         '<hr class="app-menu-sep"/>'
         '<div class="app-menu-sec-title" id="menu-section-title">${t:ws.menu.section_title}</div>'
@@ -208,7 +210,7 @@ def _build_workspace_html(*, linked: bool) -> str:
   };
   window.__CLAIRE_KBS__ = window.__CLAIRE_CONFIG.kbs;"""
 
-    js_text = f"{interaction_timing_js}\n{i18n_js}\n{time_js}\n{api_endpoints_js}\n{icons_js}\n{appbar_js}\n{shared_ui_js}\n{kb_dialogs_js}\n{ingest_dialogs_js}\n{graph_js}\n{doc_content_js}\n{doc_view_js}\n{local_graph_js}\n{reader_js}\n{command_palette_js}\n{mention_field_js}\n{ap_interactions_js}\n{translation_js}\n{user_home_ap_js}\n{app_js}\n"
+    js_text = f"{interaction_timing_js}\n{i18n_js}\n{time_js}\n{api_endpoints_js}\n{icons_js}\n{appbar_js}\n{shared_ui_js}\n{kb_dialogs_js}\n{ingest_dialogs_js}\n{graph_js}\n{doc_content_js}\n{doc_view_js}\n{local_graph_js}\n{reader_js}\n{command_palette_js}\n{mention_field_js}\n{syndication_compose_js}\n{ap_interactions_js}\n{translation_js}\n{user_home_ap_sidebar_js}\n{user_home_ap_js}\n{app_js}\n"
     # The configuration has the values of the request, thus it stays in the page. It comes before the code that reads it.
     js_bundle = f"<script>\n{config_js}\n</script>\n{_script_tag('workspace', js_text, True)}" if linked else f"<script>\n{config_js}\n\n{js_text}</script>"
     html = html.replace("</body>", f"{js_bundle}\n</body>")

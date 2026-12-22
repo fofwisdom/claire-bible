@@ -47,7 +47,7 @@ __all__ = [
 logger = logging.getLogger(__name__)
 
 CLIENT_DB_FILENAME = "client.db"
-CLIENT_SCHEMA_VERSION = 26
+CLIENT_SCHEMA_VERSION = 27
 CLIENT_SCHEMA_LINEAGE = "claire-client"
 # FEDERATION_REMOTE_READING_DESIGN.md Section 5.2: the kinds of the client outbox. The publish kinds (create, update, delete, update_actor, delete_actor) stay in the publish outbox of claire.db.
 CLIENT_OUTBOX_KINDS: tuple[str, ...] = (
@@ -137,6 +137,7 @@ def init_client_db(conn: sqlite3.Connection) -> None:
     _migrate_v24(conn)
     _migrate_v25(conn)
     _migrate_v26(conn)
+    _migrate_v27(conn)
     conn.execute("INSERT INTO client_meta (key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(CLIENT_SCHEMA_VERSION),))
     conn.execute("INSERT INTO client_meta (key, value) VALUES ('schema_lineage', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (CLIENT_SCHEMA_LINEAGE,))
     conn.commit()
@@ -302,6 +303,7 @@ def _timeline_items_ddl(table_name: str, *, if_not_exists: bool = False) -> str:
             visibility TEXT NOT NULL DEFAULT 'public' CHECK (visibility IN ('public','unlisted','followers','direct','kb')),
             target_kb_iri TEXT,
             direct_recipients_json TEXT NOT NULL DEFAULT '[]',
+            tags_json TEXT NOT NULL DEFAULT '[]',
             UNIQUE (account_id, object_iri)
         )
         """
@@ -759,12 +761,12 @@ def _migrate_v26(conn: sqlite3.Connection) -> None:
                 "language", "attachments_json", "context_iri", "in_reply_to_iri", "in_timeline",
                 "published_at", "updated_at", "received_at", "unread", "starred", "linked_kb_id",
                 "linked_doc_id", "mention", "quote_of_iri", "favourited", "boosted", "filled",
-                "quote_authorized", "poll_json", "visibility", "target_kb_iri", "direct_recipients_json",
+                "quote_authorized", "poll_json", "visibility", "target_kb_iri", "direct_recipients_json", "tags_json",
             )
             tl_defaults = {
                 "sensitive": "0", "attachments_json": "'[]'", "in_timeline": "1", "unread": "1",
                 "starred": "0", "mention": "0", "favourited": "0", "boosted": "0", "filled": "0",
-                "visibility": "'public'", "direct_recipients_json": "'[]'",
+                "visibility": "'public'", "direct_recipients_json": "'[]'", "tags_json": "'[]'",
             }
             select_exprs = ", ".join(col if col in tl_cols else tl_defaults.get(col, "NULL") for col in tl_target_cols)
             cols_sql = ", ".join(tl_target_cols)
@@ -782,6 +784,40 @@ def _migrate_v26(conn: sqlite3.Connection) -> None:
         actor_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(federation_remote_actors)")}
         if "gateways_json" not in actor_cols:
             conn.execute("ALTER TABLE federation_remote_actors ADD COLUMN gateways_json TEXT NOT NULL DEFAULT '[]'")
+
+
+def _migrate_v27(conn: sqlite3.Connection) -> None:
+    """v27: add ``federation_lists``, ``federation_list_members``, ``federation_saved_views``, and ``federation_timeline_items.tags_json``. Idempotent."""
+    import json
+    from . import federation_client as client_store
+    from . import federation_lists
+
+    federation_lists.ensure_schema(conn)
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='federation_timeline_items'").fetchone() is not None:
+        tl_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(federation_timeline_items)")}
+        added_tags = "tags_json" not in tl_cols
+        if added_tags:
+            conn.execute("ALTER TABLE federation_timeline_items ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]'")
+        if added_tags:
+            note_tags: dict[str, list[str]] = {}
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='federation_notes'").fetchone() is not None:
+                for pid, raw_tags in conn.execute("SELECT public_id, tags_json FROM federation_notes WHERE deleted_at IS NULL AND tags_json != '[]'").fetchall():
+                    try:
+                        parsed = json.loads(str(raw_tags))
+                    except ValueError:
+                        continue
+                    if isinstance(parsed, list) and parsed:
+                        note_tags[f"/ap/objects/{int(pid)}"] = [str(t) for t in parsed if isinstance(t, str)]
+            rows = conn.execute("SELECT id, object_iri, content_html FROM federation_timeline_items WHERE tags_json='[]'").fetchall()
+            for item_id, obj_iri, content_html in rows:
+                explicit: list[str] | None = None
+                iri_str = str(obj_iri or "")
+                idx = iri_str.find("/ap/objects/")
+                if idx >= 0:
+                    explicit = note_tags.get(iri_str[idx:])
+                extracted = client_store.normalize_tags(explicit, str(content_html or ""))
+                if extracted:
+                    conn.execute("UPDATE federation_timeline_items SET tags_json=? WHERE id=?", (json.dumps(extracted, ensure_ascii=False), int(item_id)))
 
 
 def _migrate_v14(conn: sqlite3.Connection) -> None:
@@ -945,6 +981,9 @@ def purge_account(conn: sqlite3.Connection, account_id: int) -> None:
     conn.execute("DELETE FROM remote_object_translations WHERE scope_key IN (?, ?)", (str(account_id), f"account:{account_id}"))
     conn.execute("DELETE FROM mastodon_api_markers WHERE account_id=?", (account_id,))
     conn.execute("DELETE FROM mastodon_api_actors WHERE account_id=?", (account_id,))
+    conn.execute("DELETE FROM federation_list_members WHERE account_id=?", (account_id,))
+    conn.execute("DELETE FROM federation_lists WHERE account_id=?", (account_id,))
+    conn.execute("DELETE FROM federation_saved_views WHERE account_id=?", (account_id,))
 
 
 def purge_account_of_claire_db(claire_conn: sqlite3.Connection, account_id: int) -> bool:

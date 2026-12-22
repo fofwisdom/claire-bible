@@ -80,7 +80,7 @@ Not in this function: the Telegram messages of `src/claire/ops/notify.py` (they 
 | `agent_extraction_done` | answer | `submit_client_extraction`, after the commit and the hooks | The owner of the personal knowledge base | The permalink of the document (`/silvercord/{token}`, [`PERMALINKS.md`](PERMALINKS.md)); the home of the account when the database cannot give a token | account |
 | `agent_write_grant` | notice | `oauth._maybe_notify_write_grant` (redirect flow and device flow) | The account | `/account/mcp` | — |
 | `ap_follower` | notice | Inbox event `Follow`, when the follower row is new | The followed account | `/account/federation` | account |
-| `ap_follow_answered` | answer | `_follow_response`, when the state changed | The account of the follow | `/syndication?stage=collect` | — |
+| `ap_follow_answered` | answer | `_follow_response`, when the state changed (`Accept` emits `variant="approved"` only when `locked=True`; `Reject` always emits `variant="rejected"`; legacy `variant="accepted"` remains valid for stored rows) | The account of the follow | `/syndication?stage=collect` | — |
 | `ap_mention` | request | `_decide_timeline`, for each new item with a mention, also from an account of this server since RD30 ([`FEDERATION.md`](FEDERATION.md) Sections 2.1 and 25.3 rule 13); the parameter `actor` is the handle of the author of the object when the object gives it | The accounts of the items | `/syndication?stage=collect` | account |
 | `ap_quote_request` | request | Quote event `QuoteRequest`, new and `pending` | The owner of the object | `/syndication?stage=collect` | account |
 | `ap_quote_answered` | answer | Quote event `Accept` or `Reject` that changed the quote | The account of the note | `/syndication?stage=collect` | — |

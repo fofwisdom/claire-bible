@@ -370,3 +370,20 @@ Basis: units KF1 and KF2 (2026-11-17); the routes of the known servers since uni
 | `GET` | `/ap/objects/{id}/body/translations/{lang}` (sidecar) | Signed server actor (`KS1`) | Serves `claire:RenditionBodyTranslation` JSON-LD for stored `source_hash`-valid body translations (never translates on demand; `404` when absent or unauthorized). |
 | `GET` | `/internal/remote-body-translation?body_iri=&lang=` (sidecar) | `AUDIENCE_SIDECAR` HMAC | Performs a single signed GET as `SERVER_ACTOR_ID` to `{body_iri}/translations/{lang}` (enforcing domain blocks and private-network checks) and returns `{status, translation}`. |
 | `POST` | `/internal/federation/v1/authorize-object`, `/internal/federation/v1/kb-inbox-events` | Internal socket HMAC | Contract `1.41` internal hooks for per-request non-public object authorization (`401`/`404` stealth-deny) and Decision 2B `/ap/kb/{number}/inbox` validation + `#main-key` relay fanout (`FEDERATION.md` §5.3, §42). |
+
+### User Home Type-Filtered Timelines, Curated Lists, and Social BFF Endpoints (`client.db` v27)
+
+| Method | Path | Access | Summary |
+|---|---|---|---|
+| `GET`/`HEAD` | `/@{username}/home-profile`, `/@{username}/home-timeline` | `public` (namespaced) | `home-profile` adds `actor.pinned_count` and public `actor.featured_tags`. `home-timeline` adds `media`, `poll`, `pinned`, `pinned_at`, and `visibility` (`public`/`unlisted` only) on items and supports `kind=all\|note\|article\|media\|poll\|reply\|quote\|pinned`, `exclude_replies=0\|1`, and `tag=<hashtag>`. |
+| `GET`/`HEAD` | `/api/federation/timeline` | `owner` | Adds composable `kind=all\|note\|article\|poll\|media\|reply\|boost\|quote`, `favourited=0\|1`, `boosted=0\|1`, `list_id=<id>`, `include_exclusive=0\|1`, `tag=<hashtag>`, `author=` cursor pagination + filters, item `tags`, and extended `counts` (`media`, `polls`, `articles`, `favourited`, `direct_unread`, `pending_quotes`). |
+| `GET`/`HEAD`/`POST` | `/api/federation/lists` | `owner` | List curated actor lists (optional `?member=<actor_iri>`) or create a list (`title`, `replies_policy` in `followed\|list\|none`, `exclusive`; max 50). |
+| `GET`/`HEAD`/`PATCH`/`DELETE` | `/api/federation/lists/{list_id}` | `owner` | Read, update, or delete one owned curated list (`404 list_not_found` for foreign or missing IDs). |
+| `GET`/`HEAD`/`POST`/`DELETE` | `/api/federation/lists/{list_id}/members` | `owner` | List enriched members or add/remove followed actor IRIs (`{"actor_iris": [...]}`; `422 actor_not_followed` if not followed; max 500). |
+| `GET`/`HEAD`/`POST` | `/api/federation/saved-views` | `owner` | List or create social sidebar presets (`view_kind` in `filter\|tag\|actor`; max 30). |
+| `PATCH`/`DELETE` | `/api/federation/saved-views/{view_id}` | `owner` | Update or delete one owned saved social view (`404 saved_view_not_found`). |
+| `GET`/`HEAD` | `/api/federation/conversations` | `owner` | Return direct-message conversations grouped by canonical peer set (`visibility='direct'`). |
+| `POST`/`DELETE` | `/api/federation/conversations/{conversation_id}/read`, `/api/federation/conversations/{conversation_id}` | `owner` | Mark a direct-message conversation read or delete all direct items in the conversation (`404 conversation_not_found`). |
+| `GET`/`HEAD` | `/api/federation/activity` | `owner` | Paginated social activity stream (`types=mention,favourite,reblog,follow`, monotonic `max_id` cursor). |
+| `GET`/`HEAD`/`POST` | `/api/federation/markers` | `owner` | Read or save `home` and `notifications` read positions in `mastodon_api_markers`. |
+| `GET`/`POST`/`PUT`/`DELETE` | `/api/v1/lists*`, `/api/v1/accounts/{account_id}/lists`, `/api/v1/timelines/list/{list_id}`, `/api/v1/timelines/tag/{hashtag}` | Bearer (`{origin}/api/mastodon`) | Mastodon API parity for curated lists, list timelines, hashtag timelines, and `exclusive` list filtering on `/api/v1/timelines/home` (`FEDERATION.md` §41, §44). |

@@ -415,6 +415,21 @@ def test_agent_and_activitypub_events(world):
     assert set(got) | {"kb_join_request", "kb_join_approved", "kb_contribution_pending", "kb_contribution_decided", "kb_role_given", "mutual_requested", "mutual_accepted", "kf_contribution_pending", "alias_correction_auto", "document_merge_proposed", "document_merge_changed", "test"} == set(notifications.KINDS)
 
 
+def test_ap_follow_answered_copy_for_approved_and_legacy_accepted(world):
+    events.ap_follow_answered(world.db_file, account_id=ACCOUNTS["ben"], actor_iri="https://social.example/users/alice", accepted=True, approved=True)
+    events.ap_follow_answered(world.db_file, account_id=ACCOUNTS["cho"], actor_iri="https://social.example/users/bob", accepted=True)
+    approved_row = _rows(world, "ben")[0]
+    accepted_row = _rows(world, "cho")[0]
+    assert approved_row.params["variant"] == "approved"
+    assert accepted_row.params["variant"] == "accepted"
+    assert notifications.render(approved_row, "ko")[1] == "alice@social.example 님이 팔로우 요청을 승인했습니다."
+    assert notifications.render(approved_row, "en")[1] == "alice@social.example approved your follow request."
+    ko_legacy = notifications.render(accepted_row, "ko")
+    en_legacy = notifications.render(accepted_row, "en")
+    assert ko_legacy[1] == "bob@social.example 님을 팔로우합니다." and "수락" not in ko_legacy[1]
+    assert en_legacy[1] == "You are now following bob@social.example." and "accepted" not in en_legacy[1]
+
+
 def test_alias_correction_auto_goes_to_the_editors_of_the_knowledge_base(world):
     """ALIAS_CORRECTION_DESIGN.md Section 10.2: the owner of a personal knowledge base; the moderators (and the administrator) of a shared knowledge base. The entry address opens the case."""
     personal = int(get_kb_manager(world.settings).define_kb("Ben notes", account_id=ACCOUNTS["ben"], is_personal=True).id)

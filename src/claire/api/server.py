@@ -5382,6 +5382,11 @@ def create_app(
         )
 
         summary_block = f'<p class="uh-bio">{html.escape(account.summary)}</p>' if account.summary else ""
+        cmdpalette_html = re.sub(
+            r"\$\{t:([^}]+)\}",
+            lambda m: html.escape(_t(m.group(1)), quote=True),
+            get_web_ui_renderer().render_cmdpalette_html(),
+        )
         bootstrap_json = (
             json.dumps({**profile_data, "viewer": _home_viewer(request), "timeline": timeline_data}, ensure_ascii=False)
             .replace("<", "\\u003c")
@@ -5397,6 +5402,7 @@ def create_app(
             rel_me_links=rel_me_links,
             title=html.escape(display_name),
             i18n_bootstrap_html=i18n_html,
+            cmdpalette_html=cmdpalette_html,
             nav_label=html.escape(_t("directory.nav_label"), quote=True),
             directory_title=html.escape(_t("directory.title")),
             about_label=html.escape(_t("nav.about")),
@@ -5520,7 +5526,17 @@ def create_app(
                 client_conn.close()
             conn.close()
 
-    def _load_user_home_timeline(account_id: int, *, limit: int, max_id: int | None, kind: str | None, thread_prefix: str, reader_account_id: int | None) -> dict[str, Any] | None:
+    def _load_user_home_timeline(
+        account_id: int,
+        *,
+        limit: int,
+        max_id: int | None,
+        kind: str | None,
+        exclude_replies: bool = False,
+        tag: str | None = None,
+        thread_prefix: str,
+        reader_account_id: int | None,
+    ) -> dict[str, Any] | None:
         conn = dbm.connect_existing(s.db_file, readonly=True)
         client_conn = _open_optional_client_readonly()
         try:
@@ -5539,6 +5555,8 @@ def create_app(
                 limit=limit,
                 max_id=max_id,
                 kind=kind,
+                exclude_replies=exclude_replies,
+                tag=tag,
                 handle_host=runtime.handle_host,
                 thread_prefix=thread_prefix,
                 frame_url_fn_factory=_opinion_frame_url_fn,
@@ -5579,11 +5597,32 @@ def create_app(
                 return JSONResponse({"error": "invalid_max_id"}, status_code=400, headers={"Cache-Control": "no-store"})
             max_id = int(raw_max_id)
         kind = request.query_params.get("kind")
-        if kind is not None and kind not in ("all", "note", "article"):
+        if kind is not None and kind not in user_home_mod.TIMELINE_KINDS:
             return JSONResponse({"error": "invalid_kind"}, status_code=400, headers={"Cache-Control": "no-store"})
+        raw_exclude_replies = request.query_params.get("exclude_replies")
+        if raw_exclude_replies not in (None, "0", "1"):
+            return JSONResponse({"error": "invalid_request"}, status_code=400, headers={"Cache-Control": "no-store"})
+        exclude_replies = raw_exclude_replies == "1"
+        raw_tag = request.query_params.get("tag")
+        tag: str | None = None
+        if raw_tag is not None and raw_tag != "":
+            cleaned_tag = raw_tag.strip().lstrip("#\uff03")
+            if not cleaned_tag or len(cleaned_tag) > 100 or any(ord(c) <= 32 for c in cleaned_tag):
+                return JSONResponse({"error": "invalid_tag"}, status_code=400, headers={"Cache-Control": "no-store"})
+            tag = cleaned_tag
         # The reader gives the opinions that the severity ``limit`` hides (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 8.3).
         viewer = await resolve_optional_session_principal(runtime_cfg, request.scope)
-        payload = await asyncio.to_thread(_load_user_home_timeline, ns.account_id, limit=limit, max_id=max_id, kind=kind, thread_prefix=ns.prefix, reader_account_id=None if viewer is None else viewer.account_id)
+        payload = await asyncio.to_thread(
+            _load_user_home_timeline,
+            ns.account_id,
+            limit=limit,
+            max_id=max_id,
+            kind=kind,
+            exclude_replies=exclude_replies,
+            tag=tag,
+            thread_prefix=ns.prefix,
+            reader_account_id=None if viewer is None else viewer.account_id,
+        )
         if payload is None:
             return PlainTextResponse("Not Found", status_code=404)
         return JSONResponse(payload, headers={"Cache-Control": "no-store"})

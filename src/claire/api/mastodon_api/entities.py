@@ -19,6 +19,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from ...federation import portable
+from ...federation import notes as note_text
 from ...store import accounts as accounts_store
 from ...store import federation as federation_store
 from ...store import federation_actors as actors_store
@@ -330,7 +331,7 @@ class Builder:
             mastodon_visibility = _VISIBILITY_MAP.get(getattr(item, "visibility", "public"), "private")
             post = {
                 "id": status_id, "uri": item.object_iri, "url": item.url or item.object_iri, "created_at": iso_time(published) or iso_time(item.received_at), "edited_at": iso_time(edited), "account": self.account_entity(item.author_iri, item.author),
-                "content": content, "visibility": mastodon_visibility, "sensitive": bool(item.sensitive), "spoiler_text": spoiler, "media_attachments": self._media_entities(item), "application": None, "mentions": [], "tags": [], "emojis": [],
+                "content": content, "visibility": mastodon_visibility, "sensitive": bool(item.sensitive), "spoiler_text": spoiler, "media_attachments": self._media_entities(item), "application": None, "mentions": [], "tags": [{"name": tag, "url": note_text.hashtag_href(self.origin, tag)} for tag in getattr(item, "tags", ())], "emojis": [],
                 "reblogs_count": int(note_view["announces"]) if note_view else 0, "favourites_count": int(note_view["likes"]) if note_view else 0, "replies_count": 0,
                 "in_reply_to_id": None if parent is None else str(parent.id + BOOST_INNER_OFFSET if parent.announced_by_iri is not None else parent.id), "in_reply_to_account_id": None if parent is None else str(self.actor_number(parent.author_iri)),
                 "reblog": None, "poll": self._poll_entity(status_id, item, note_view, votes.get(item.object_iri)), "card": None, "language": item.language, "text": None,

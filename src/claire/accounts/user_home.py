@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 import html
+import json
 import re
 import sqlite3
 import time
@@ -16,6 +17,7 @@ import nh3
 from ..api.federation_routes import published_text_languages
 from ..federation.lead_mentions import split_lead_mentions
 from ..federation import moderation
+from ..federation import notes as note_text
 from ..federation import opinions as opinions_mod
 from ..store import accounts as accounts_store
 from ..store import db as dbm
@@ -24,6 +26,7 @@ from ..store import federation as federation_store
 from ..store import federation_client as client_store
 from ..store import federation_notes as notes_store
 from ..store import federation_opinions as opinions_store
+from ..store import federation_polls as polls_store
 from ..store import federation_profile_media as profile_media_store
 from ..store import federation_quotes as quotes_store
 from ..store import permalinks
@@ -32,6 +35,7 @@ from ..store.queries import document_merge_metadata, documents_count
 
 __all__ = [
     "TIMELINE_DEFAULT_LIMIT",
+    "TIMELINE_KINDS",
     "TIMELINE_MAX_LIMIT",
     "build_user_home_profile",
     "build_user_home_thread",
@@ -43,6 +47,7 @@ __all__ = [
 
 TIMELINE_DEFAULT_LIMIT = 20
 TIMELINE_MAX_LIMIT = 50
+TIMELINE_KINDS: tuple[str, ...] = ("all", "note", "article", "media", "poll", "reply", "quote", "pinned")
 _ARTICLE_SUMMARY_MAX_CHARS = 500
 _REPLY_TO_EXCERPT_MAX_CHARS = 200
 _MAX_ANCESTORS = 16
@@ -296,6 +301,64 @@ def _note_stats(client_conn: sqlite3.Connection | None, account_id: int, *, star
     return total, last_at, monthly
 
 
+def _pinned_count(client_conn: sqlite3.Connection | None, account_id: int) -> int:
+    if client_conn is None:
+        return 0
+    row = client_conn.execute(
+        "SELECT COUNT(*) FROM federation_notes WHERE account_id = ? AND deleted_at IS NULL AND pinned_at IS NOT NULL AND visibility IN ('public', 'unlisted')",
+        (int(account_id),),
+    ).fetchone()
+    return int(row[0]) if row and row[0] is not None else 0
+
+
+def _featured_tags(client_conn: sqlite3.Connection | None, account_id: int, *, limit: int = 12) -> list[dict[str, Any]]:
+    """Return top public hashtags of an account as ``[{"name": ..., "count": ...}]``."""
+    if client_conn is None:
+        return []
+    counts: dict[str, int] = {}
+    rows = client_conn.execute(
+        "SELECT tags_json FROM federation_notes WHERE account_id = ? AND deleted_at IS NULL AND visibility = 'public' AND tags_json != '[]'",
+        (int(account_id),),
+    ).fetchall()
+    for (raw_tags,) in rows:
+        try:
+            parsed = json.loads(str(raw_tags))
+        except ValueError:
+            continue
+        if not isinstance(parsed, list):
+            continue
+        seen_in_note: set[str] = set()
+        for tag in parsed:
+            if not isinstance(tag, str):
+                continue
+            norm = note_text.normalize_hashtag(tag)
+            if norm and norm not in seen_in_note:
+                seen_in_note.add(norm)
+                counts[norm] = counts.get(norm, 0) + 1
+    top = sorted(counts.items(), key=lambda entry: (-entry[1], entry[0]))[:limit]
+    return [{"name": name, "count": count} for name, count in top]
+
+
+def _note_media_views(raw_obj: notes_store.Note) -> list[dict[str, Any]]:
+    return [
+        {
+            "id": a.get("id"),
+            "kind": a.get("kind") or "image",
+            "url": a.get("url"),
+            "poster_url": a.get("poster_url"),
+            "duration": a.get("duration"),
+            "media_type": a.get("media_type"),
+            "width": a.get("width"),
+            "height": a.get("height"),
+            "blurhash": a.get("blurhash"),
+            "alt_text": a.get("name") or "",
+            "focal_point": a.get("focal_point"),
+        }
+        for a in (raw_obj.attachments or [])[:4]
+        if isinstance(a, dict)
+    ]
+
+
 def build_user_home_profile(
     conn: sqlite3.Connection,
     client_conn: sqlite3.Connection | None,
@@ -350,6 +413,8 @@ def build_user_home_profile(
             "notes_count": own_notes,
             "articles_count": public_articles,
             "outbox_count": public_articles + own_notes,
+            "pinned_count": _pinned_count(client_conn, account.id),
+            "featured_tags": _featured_tags(client_conn, account.id),
             "last_post_at": last_post_at,
             "monthly_posts": monthly_posts,
         }
@@ -413,6 +478,11 @@ def _render_article_item(
         # The language of the text of the card (the summary, else the title): the content language of the object (contract 1.27).
         "language": published_text_languages(doc, body=doc["detail"], summary=excerpt or None)[1],
         "tags": [],
+        "media": [],
+        "poll": None,
+        "pinned": False,
+        "pinned_at": None,
+        "visibility": "public",
         "in_reply_to": None,
         "quote_policy": federation_store.DOCUMENT_QUOTE_POLICY,
         "quote": None,
@@ -431,8 +501,12 @@ def _render_note_item(
     origin: str,
     account: accounts_store.Account,
     raw_obj: notes_store.Note,
+    client_conn: sqlite3.Connection | None = None,
+    own_votes: list[int] | None = None,
 ) -> dict[str, Any]:
     public_id = int(raw_obj.public_id)
+    poll_source = polls_store.compute_own_poll_tally(client_conn, raw_obj) if (client_conn is not None and raw_obj.poll is not None) else raw_obj.poll
+    visibility = raw_obj.visibility if raw_obj.visibility in ("public", "unlisted") else "public"
     return {
         "id": str(public_id),
         "kind": "Note",
@@ -451,6 +525,11 @@ def _render_note_item(
         "cw_summary": raw_obj.summary,
         "language": raw_obj.language,
         "tags": list(raw_obj.tags),
+        "media": _note_media_views(raw_obj),
+        "poll": polls_store.normalize_poll_view(poll_source, own_votes=own_votes),
+        "pinned": raw_obj.pinned_at is not None,
+        "pinned_at": raw_obj.pinned_at,
+        "visibility": visibility,
         "in_reply_to": raw_obj.in_reply_to_iri,
         "quote_policy": raw_obj.quote_policy,
         "quote": None if raw_obj.quote_of_iri is None else {"iri": raw_obj.quote_of_iri, "state": raw_obj.quote_state},
@@ -863,6 +942,61 @@ def _build_reply_to(
     }
 
 
+def _query_public_notes(
+    client_conn: sqlite3.Connection,
+    account_id: int,
+    *,
+    limit: int,
+    max_id: int | None,
+    kind: str,
+    exclude_replies: bool,
+    tag: str | None,
+) -> tuple[list[notes_store.Note], int]:
+    """Query public or unlisted own notes matching ``kind``, ``exclude_replies``, and ``tag``."""
+    norm_tag = note_text.normalize_hashtag(tag.strip().lstrip("#\uff03")) if tag else None
+    if kind == "pinned":
+        pinned = notes_store.list_pinned_notes(client_conn, account_id, limit=5)
+        if exclude_replies:
+            pinned = [n for n in pinned if n.in_reply_to_iri is None]
+        if norm_tag:
+            pinned = [n for n in pinned if any(note_text.normalize_hashtag(t) == norm_tag for t in n.tags)]
+        total = len(pinned)
+        if max_id is not None:
+            pinned = [n for n in pinned if n.public_id < max_id]
+        return pinned[: limit + 1], total
+
+    clauses = "account_id=? AND deleted_at IS NULL AND visibility IN ('public', 'unlisted')"
+    params: list[Any] = [account_id]
+    if kind == "media":
+        clauses += " AND attachments_json != '[]' AND attachments_json != ''"
+    elif kind == "poll":
+        clauses += " AND poll_json IS NOT NULL"
+    elif kind == "reply":
+        clauses += " AND in_reply_to_iri IS NOT NULL"
+    elif kind == "quote":
+        clauses += " AND quote_of_iri IS NOT NULL"
+    if exclude_replies:
+        clauses += " AND in_reply_to_iri IS NULL"
+    if norm_tag:
+        clauses += " AND tags_json != '[]'"
+        all_rows = client_conn.execute(f"SELECT {notes_store._NOTE_COLUMNS} FROM federation_notes WHERE {clauses} ORDER BY public_id DESC", params).fetchall()
+        matched = [notes_store._note(r) for r in all_rows]
+        matched = [n for n in matched if any(note_text.normalize_hashtag(t) == norm_tag for t in n.tags)]
+        total = len(matched)
+        if max_id is not None:
+            matched = [n for n in matched if n.public_id < max_id]
+        return matched[: limit + 1], total
+
+    total = int(client_conn.execute(f"SELECT COUNT(*) FROM federation_notes WHERE {clauses}", params).fetchone()[0])
+    page_clauses = clauses
+    page_params = list(params)
+    if max_id is not None:
+        page_clauses += " AND public_id < ?"
+        page_params.append(max_id)
+    rows = client_conn.execute(f"SELECT {notes_store._NOTE_COLUMNS} FROM federation_notes WHERE {page_clauses} ORDER BY public_id DESC LIMIT ?", (*page_params, limit + 1)).fetchall()
+    return [notes_store._note(r) for r in rows], total
+
+
 def build_user_home_timeline(
     conn: sqlite3.Connection,
     client_conn: sqlite3.Connection | None,
@@ -872,6 +1006,8 @@ def build_user_home_timeline(
     limit: int = TIMELINE_DEFAULT_LIMIT,
     max_id: int | None = None,
     kind: str | None = None,
+    exclude_replies: bool = False,
+    tag: str | None = None,
     now: float | None = None,
     handle_host: str | None = None,
     thread_prefix: str | None = None,
@@ -889,13 +1025,14 @@ def build_user_home_timeline(
     norm_host = handle_host or urlsplit(norm_origin).netloc
     prefix = f"/@{account.username}" if thread_prefix is None else thread_prefix
     clamped_limit = max(1, min(TIMELINE_MAX_LIMIT, int(limit)))
-    norm_kind = kind if kind in ("note", "article") else "all"
+    norm_kind = kind if kind in TIMELINE_KINDS else "all"
+    norm_tag = tag.strip().lstrip("#\uff03") if isinstance(tag, str) and tag.strip() else None
     _ = time.time() if now is None else now
 
     has_dms = _has_merge_state_table(conn)
     articles: list[federation_store.FederationObject] = []
     article_total = 0
-    if norm_kind in ("all", "article"):
+    if norm_kind in ("all", "article") and not norm_tag:
         article_total = _count_visible_articles(conn, account.id, has_dms=has_dms)
         cursor_max_id = max_id
         batch_size = max(clamped_limit + 1, 20)
@@ -922,14 +1059,15 @@ def build_user_home_timeline(
 
     notes: list[notes_store.Note] = []
     note_total = 0
-    if client_conn is not None and norm_kind in ("all", "note"):
-        note_total = notes_store.count_notes(client_conn, account.id, public_only=True)
-        notes = notes_store.list_notes(
+    if client_conn is not None and norm_kind != "article":
+        notes, note_total = _query_public_notes(
             client_conn,
             account.id,
-            limit=clamped_limit + 1,
+            limit=clamped_limit,
             max_id=max_id,
-            public_only=True,
+            kind=norm_kind,
+            exclude_replies=exclude_replies,
+            tag=norm_tag,
         )
 
     candidates: list[tuple[int, str, Any]] = []
@@ -937,7 +1075,15 @@ def build_user_home_timeline(
         candidates.append((obj.public_id, "Article", obj))
     for note in notes:
         candidates.append((note.public_id, "Note", note))
-    candidates.sort(key=lambda entry: entry[0], reverse=True)
+    if norm_kind != "pinned":
+        candidates.sort(key=lambda entry: entry[0], reverse=True)
+
+    owner_actor_iri = f"{norm_origin}/ap/actors/{account.public_id}"
+    own_votes_map: dict[str, list[int]] = {}
+    if client_conn is not None and reader_account_id is not None and int(reader_account_id) == int(account.id):
+        poll_iris = [f"{norm_origin}/ap/objects/{note.public_id}" for note in notes if note.poll is not None]
+        if poll_iris:
+            own_votes_map = polls_store.own_votes_map(client_conn, account.id, poll_iris, owner_actor_iri)
 
     rendered_items: list[dict[str, Any]] = []
     public_ids_for_counts: list[int] = []
@@ -955,7 +1101,17 @@ def build_user_home_timeline(
             rendered_items.append(_render_article_item(conn, origin=norm_origin, raw_obj=raw_obj, doc=doc))
         else:
             public_ids_for_counts.append(public_id)
-            rendered_items.append(_render_note_item(conn, origin=norm_origin, account=account, raw_obj=raw_obj))
+            object_url = f"{norm_origin}/ap/objects/{public_id}"
+            rendered_items.append(
+                _render_note_item(
+                    conn,
+                    origin=norm_origin,
+                    account=account,
+                    raw_obj=raw_obj,
+                    client_conn=client_conn,
+                    own_votes=own_votes_map.get(object_url),
+                )
+            )
 
     if client_conn is not None and public_ids_for_counts:
         reactions = client_store.count_object_reactions(client_conn, public_ids_for_counts)
@@ -1045,7 +1201,11 @@ def build_user_home_thread(
         assert doc is not None
         post = _render_article_item(conn, origin=norm_origin, raw_obj=raw_obj, doc=doc)
     else:
-        post = _render_note_item(conn, origin=norm_origin, account=account, raw_obj=raw_obj)
+        owner_actor_iri_for_poll = f"{norm_origin}/ap/actors/{account.public_id}"
+        own_votes = None
+        if client_conn is not None and raw_obj.poll is not None and reader_account_id is not None and int(reader_account_id) == int(account.id):
+            own_votes = polls_store.own_votes_map(client_conn, account.id, [object_iri], owner_actor_iri_for_poll).get(object_iri)
+        post = _render_note_item(conn, origin=norm_origin, account=account, raw_obj=raw_obj, client_conn=client_conn, own_votes=own_votes)
 
     claire_hosts = _claire_hosts(conn)
     active_actors = _active_actor_ids(conn) if actor_ids is None else actor_ids

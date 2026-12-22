@@ -11,6 +11,8 @@
     $rel_me_links
     <title>$title · Claire</title>
     <link rel="stylesheet" href="/static/css/theme.css">
+    <link rel="stylesheet" href="/static/css/appbar.css">
+    <link rel="stylesheet" href="/static/css/shared_ui.css">
     <link rel="stylesheet" href="/static/css/user_home.css">
     <link rel="stylesheet" href="/static/css/ap_interactions.css">
     <link rel="stylesheet" href="/static/css/translation.css">
@@ -28,68 +30,10 @@
         </div>
       </nav>
 
-      <div id="home-ap-profile" class="uh-profile-shell" aria-label="$profile_aria">
-        <div class="uh-profile-card$card_banner_class">
-          $header_block
-          <div class="uh-profile-body">
-            <div class="uh-profile-top">
-              <div class="uh-identity">
-                $avatar_block
-                <div class="uh-id-main">
-                  <div class="uh-name-row">
-                    <h1 class="uh-display-name">$display_name</h1>
-                    <span class="uh-chip ap">ActivityPub</span>
-                  </div>
-                  <div class="uh-handle-row">
-                    <code class="uh-handle-code profile-handle">$handle</code>
-                  </div>
-                </div>
-              </div>
-              <div class="uh-profile-actions">
-                <button type="button" class="uh-btn ap" id="uh-follow-btn" aria-expanded="false" aria-controls="uh-inline-follow-panel">$follow_label</button>
-              </div>
-            </div>
-            $summary_block
-            $fields_block
-          </div>
-        </div>
+      <div id="uh-narrow-bar" class="uh-narrow-bar">
+        <button type="button" id="uh-drawer-open-btn" class="uh-btn sm" aria-haspopup="dialog" aria-expanded="false" aria-controls="uh-ap-drawer" data-i18n-aria-label="home.sidebar.drawer_open"><span data-icon="menu"></span> <span data-i18n="home.sidebar.drawer_open">Menu</span></button>
+        <span id="uh-narrow-view-label" class="uh-narrow-view-label">$timeline_title</span>
       </div>
-
-      <section id="uh-inline-follow-panel" class="uh-inline-panel" hidden aria-labelledby="uh-inline-follow-title">
-        <div class="uh-inline-panel-head">
-          <h2 id="uh-inline-follow-title">$follow_dlg_title</h2>
-          <button type="button" class="uh-btn sm" data-uh-close-panel="uh-inline-follow-panel">$close_label</button>
-        </div>
-        <div class="uh-inline-panel-body">
-          <div>
-            <div style="font-size:0.75rem;font-weight:700;margin-bottom:0.25rem">$follow_handle_label</div>
-            <div style="display:flex;gap:0.375rem;align-items:center;flex-wrap:wrap">
-              <code class="uh-handle-code" id="uh-follow-handle-val">$handle</code>
-              <button type="button" class="uh-btn sm" id="uh-follow-copy-handle">$copy_handle_label</button>
-            </div>
-          </div>
-          <div>
-            <div style="font-size:0.75rem;font-weight:700;margin-bottom:0.25rem">$follow_actor_label</div>
-            <div style="display:flex;gap:0.375rem;align-items:center;flex-wrap:wrap">
-              <code class="uh-handle-code" id="uh-follow-iri-val">$actor_url</code>
-              <button type="button" class="uh-btn sm" id="uh-follow-copy-iri">$copy_iri_label</button>
-            </div>
-          </div>
-          <div>
-            <label for="uh-remote-domain" style="display:block;font-size:0.75rem;font-weight:700;margin-bottom:0.25rem">$follow_server_label</label>
-            <input id="uh-remote-domain" type="text" value="mastodon.example" style="width:100%;padding:0.375rem 0.5rem;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--fg)"/>
-          </div>
-          <div>
-            <div style="font-size:0.75rem;font-weight:700;margin-bottom:0.25rem">$follow_preview_label</div>
-            <code class="uh-handle-code" id="uh-remote-follow-url"></code>
-          </div>
-          <p style="margin:0;font-size:0.75rem;color:var(--muted)">$follow_auto_accept</p>
-          <div class="uh-inline-panel-foot">
-            <button type="button" class="uh-btn" data-uh-close-panel="uh-inline-follow-panel">$close_label</button>
-            <button type="button" class="uh-btn ap" id="uh-follow-open-remote">$follow_open_label</button>
-          </div>
-        </div>
-      </section>
 
       <div id="home-mobile-tabs" class="uh-mobile-tabs-wrap">
         <div class="uh-tablist" role="tablist" focusgroup="tablist nomemory" aria-label="$tabs_aria">
@@ -99,44 +43,134 @@
       </div>
 
       <div class="home-b-grid">
-        <div class="home-b-timeline" id="home-ap-timeline">
-          <section class="uh-tl-card" aria-label="$timeline_title">
-            <div class="uh-tl-head">
-              <div class="uh-tl-title-wrap">
-                <h2 class="uh-tl-title">$timeline_title</h2>
-              </div>
-            </div>
-            <div class="uh-tl-feed">$ssr_timeline_html</div>
-          </section>
+        <div class="uh-sidebar-slot" id="uh-sidebar-desktop-slot">
+          <aside id="uh-ap-sidebar" class="uh-ap-sidebar" data-i18n-aria-label="home.sidebar.aria"></aside>
         </div>
 
-        <div class="home-b-thread" id="home-ap-thread" hidden></div>
-        <div class="home-b-connections" id="home-ap-connections" hidden></div>
+        <div class="home-b-center">
+          <div id="home-ap-profile" class="uh-profile-shell" aria-label="$profile_aria">
+            <div class="uh-profile-card$card_banner_class">
+              $header_block
+              <div class="uh-profile-body">
+                <div class="uh-profile-top">
+                  <div class="uh-identity">
+                    $avatar_block
+                    <div class="uh-id-main">
+                      <div class="uh-name-row">
+                        <h1 class="uh-display-name">$display_name</h1>
+                        <span class="uh-chip ap">ActivityPub</span>
+                      </div>
+                      <div class="uh-handle-row">
+                        <code class="uh-handle-code profile-handle">$handle</code>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="uh-profile-actions">
+                    <button type="button" class="uh-btn ap" id="uh-follow-btn" aria-expanded="false" aria-controls="uh-inline-follow-panel">$follow_label</button>
+                  </div>
+                </div>
+                $summary_block
+                $fields_block
+              </div>
+            </div>
+          </div>
 
-        <div class="home-b-kb">
-          <section class="uh-kb-summary-card" id="uh-private-kb-summary" aria-label="$kb_summary_title">
-            <div class="uh-kb-summary-head">
-              <h2 data-uh-kb-label>$kb_label</h2>
-              <span data-uh-kb-badge><span class="uh-chip warn">$kb_private_badge</span></span>
+          <section id="uh-inline-follow-panel" class="uh-inline-panel" hidden aria-labelledby="uh-inline-follow-title">
+            <div class="uh-inline-panel-head">
+              <h2 id="uh-inline-follow-title">$follow_dlg_title</h2>
+              <button type="button" class="uh-btn sm" data-uh-close-panel="uh-inline-follow-panel">$close_label</button>
             </div>
-            <p class="uh-kb-summary-stats" data-uh-kb-stats>$kb_stats</p>
-            <div class="uh-private-notice" data-profile-state="private">
-              <p>$notice</p>
+            <div class="uh-inline-panel-body">
+              <div>
+                <div style="font-size:0.75rem;font-weight:700;margin-bottom:0.25rem">$follow_handle_label</div>
+                <div style="display:flex;gap:0.375rem;align-items:center;flex-wrap:wrap">
+                  <code class="uh-handle-code" id="uh-follow-handle-val">$handle</code>
+                  <button type="button" class="uh-btn sm" id="uh-follow-copy-handle">$copy_handle_label</button>
+                </div>
+              </div>
+              <div>
+                <div style="font-size:0.75rem;font-weight:700;margin-bottom:0.25rem">$follow_actor_label</div>
+                <div style="display:flex;gap:0.375rem;align-items:center;flex-wrap:wrap">
+                  <code class="uh-handle-code" id="uh-follow-iri-val">$actor_url</code>
+                  <button type="button" class="uh-btn sm" id="uh-follow-copy-iri">$copy_iri_label</button>
+                </div>
+              </div>
+              <div>
+                <label for="uh-remote-domain" style="display:block;font-size:0.75rem;font-weight:700;margin-bottom:0.25rem">$follow_server_label</label>
+                <input id="uh-remote-domain" type="text" value="mastodon.example" style="width:100%;padding:0.375rem 0.5rem;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--fg)"/>
+              </div>
+              <div>
+                <div style="font-size:0.75rem;font-weight:700;margin-bottom:0.25rem">$follow_preview_label</div>
+                <code class="uh-handle-code" id="uh-remote-follow-url"></code>
+              </div>
+              <p style="margin:0;font-size:0.75rem;color:var(--muted)">$follow_auto_accept</p>
+              <div class="uh-inline-panel-foot">
+                <button type="button" class="uh-btn" data-uh-close-panel="uh-inline-follow-panel">$close_label</button>
+                <button type="button" class="uh-btn ap" id="uh-follow-open-remote">$follow_open_label</button>
+              </div>
             </div>
-            <div><a class="uh-btn" href="/directory">$back_directory</a></div>
           </section>
+
+          <div class="home-b-timeline" id="home-ap-timeline">
+            <section class="uh-tl-card" aria-label="$timeline_title">
+              <div class="uh-tl-head">
+                <div class="uh-tl-title-wrap">
+                  <h2 class="uh-tl-title">$timeline_title</h2>
+                </div>
+              </div>
+              <div class="uh-tl-feed">$ssr_timeline_html</div>
+            </section>
+          </div>
+
+          <div class="home-b-connections" id="home-ap-connections" hidden></div>
+        </div>
+
+        <div class="home-b-right">
+          <div class="home-b-thread" id="home-ap-thread" hidden></div>
+          <div class="home-b-lookup" id="home-ap-lookup" hidden></div>
+
+          <div class="home-b-kb">
+            <section class="uh-kb-summary-card" id="uh-private-kb-summary" aria-label="$kb_summary_title">
+              <div class="uh-kb-summary-head">
+                <h2 data-uh-kb-label>$kb_label</h2>
+                <span data-uh-kb-badge><span class="uh-chip warn">$kb_private_badge</span></span>
+              </div>
+              <p class="uh-kb-summary-stats" data-uh-kb-stats>$kb_stats</p>
+              <div class="uh-private-notice" data-profile-state="private">
+                <p>$notice</p>
+              </div>
+              <div><a class="uh-btn" href="/directory">$back_directory</a></div>
+            </section>
+          </div>
         </div>
       </div>
     </main>
+
+    <div id="uh-ap-drawer" class="uh-ap-drawer" popover="manual" role="dialog" aria-modal="true" aria-labelledby="uh-drawer-title">
+      <div class="uh-drawer-track">
+        <div class="uh-drawer-sheet">
+          <div class="uh-drawer-head">
+            <span id="uh-drawer-title" class="uh-drawer-title" data-i18n="home.sidebar.drawer_title">ActivityPub</span>
+            <button type="button" id="uh-drawer-close-btn" class="uh-btn sm" data-i18n-aria-label="home.sidebar.drawer_close">$close_label</button>
+          </div>
+          <div id="uh-drawer-body" class="uh-drawer-body"></div>
+        </div>
+        <button type="button" class="uh-drawer-backdrop" tabindex="-1" aria-hidden="true"></button>
+      </div>
+    </div>
+    <div id="uh-post-popover" class="uh-post-popover" popover="auto" role="menu"></div>
+    $cmdpalette_html
 
     <script id="uh-bootstrap" type="application/json">$bootstrap_json</script>
     <script src="/static/vendor/dompurify/purify.min.js" integrity="sha384-0wW2WsM7JTc/TTsxe+kNSzU+dvZH64ADzDeTAofsegjyZ0zHFqR13c2PNlRYidAV"></script>
     <script src="/static/js/interaction_timing.js"></script>
     <script src="/static/js/time.js"></script>
     <script src="/static/js/icons.js"></script>
+    <script src="/static/js/command_palette.js"></script>
     <script src="/static/js/mention_field.js"></script>
     <script src="/static/js/ap_interactions.js"></script>
     <script src="/static/js/translation.js"></script>
+    <script src="/static/js/user_home_ap_sidebar.js"></script>
     <script src="/static/js/user_home_ap.js"></script>
   </body>
 </html>

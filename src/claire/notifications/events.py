@@ -272,8 +272,9 @@ def ap_follower(db_file: Path | str, *, account_id: int, actor_iri: str) -> None
 
 
 @_event
-def ap_follow_answered(db_file: Path | str, *, account_id: int, actor_iri: str, accepted: bool) -> None:
-    emit(db_file, kind="ap_follow_answered", account_ids=[account_id], target=SYNDICATION_CLIENT, params={"actor": actor_handle(actor_iri), "variant": "accepted" if accepted else "rejected"})
+def ap_follow_answered(db_file: Path | str, *, account_id: int, actor_iri: str, accepted: bool, approved: bool = False) -> None:
+    variant = ("approved" if approved else "accepted") if accepted else "rejected"
+    emit(db_file, kind="ap_follow_answered", account_ids=[account_id], target=SYNDICATION_CLIENT, params={"actor": actor_handle(actor_iri), "variant": variant})
 
 
 @_event

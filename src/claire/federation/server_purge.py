@@ -211,6 +211,24 @@ def _client_account_federation(client: sqlite3.Connection, match: HostMatch, res
     deleted["notifications"] += _notifications(client, match, apply=apply)
     if apply and _has_table(client, "federation_remote_actors"):
         _delete_rowids(client, "federation_remote_actors", _rowids(client, "federation_remote_actors", ("actor_iri",), match), apply=True)
+    if apply and _has_table(client, "federation_list_members"):
+        _delete_rowids(client, "federation_list_members", _rowids(client, "federation_list_members", ("actor_iri",), match), apply=True)
+    if apply and _has_table(client, "federation_saved_views"):
+        import json
+
+        saved_rowids: list[int] = []
+        for rowid, view_kind, raw_cfg in client.execute("SELECT rowid, view_kind, config_json FROM federation_saved_views ORDER BY rowid").fetchall():
+            try:
+                cfg = json.loads(str(raw_cfg or "{}"))
+            except ValueError:
+                continue
+            if not isinstance(cfg, dict):
+                continue
+            actor_val = cfg.get("actor_iri") if str(view_kind) == "actor" else cfg.get("author")
+            host = _host(actor_val)
+            if host is not None and match(host):
+                saved_rowids.append(int(rowid))
+        _delete_rowids(client, "federation_saved_views", saved_rowids, apply=True)
     count, keys, size = _media(client, match, item_media, apply=apply)
     deleted["media_entries"] += count
     result.media_store_keys.extend(keys)

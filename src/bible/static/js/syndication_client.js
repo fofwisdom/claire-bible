@@ -1406,10 +1406,11 @@
     const name = actor.name || actor.handle || actor.iri;
     const counts = [["posts", actor.posts], ["following", actor.following], ["followers", actor.followers]].filter((pair) => pair[1] !== null && pair[1] !== undefined).map((pair) => `<span>${esc(tr(`synd.profile.count.${pair[0]}`, { count: pair[1] }))}</span>`).join("");
     const state = profile.following ? profile.following.state : "";
+    const isLocked = Boolean((profile.following && typeof profile.following.locked === "boolean") ? profile.following.locked : actor.locked);
     const block = !profile.self && actor.iri ? findBlock(actor.iri, actor.handle) : null;
     let action = "";
     if (profile.self) action = `<span class="synd-actor-bar-note">${esc(tr("synd.profile.self"))}</span>`;
-    else if (state === "accepted") action = `<button type="button" class="tt-btn synd-mini" data-profile-unfollow="${esc(profile.following.id)}">${esc(tr("synd.client.unfollow"))}</button>`;
+    else if (state === "accepted" || (state === "pending" && !isLocked)) action = `<button type="button" class="tt-btn synd-mini" data-profile-unfollow="${esc(profile.following.id)}">${esc(tr("synd.client.unfollow"))}</button>`;
     else if (state === "pending") action = `<span class="tt-link-dot unlinked">${esc(tr("synd.profile.requested"))}</span><button type="button" class="tt-btn synd-mini" data-profile-unfollow="${esc(profile.following.id)}">${esc(tr("synd.profile.cancel_request"))}</button>`;
     else action = `<button type="button" class="tt-btn tt-btn-pri synd-mini" data-profile-follow="1">${esc(tr("synd.client.follow_button"))}</button>`;
     const modActions = !profile.self && actor.iri
@@ -1474,14 +1475,16 @@
     loadTimeline(true);
   }
 
-  const FOLLOW_POLL_DELAYS = [2500, 6500, 11000];
+  const FOLLOW_POLL_DELAYS = [400, 1000, 2500, 5000, 10000, 20000, 30000];
   let followPollTimer = null;
+  let followPollId = null;
 
   function clearFollowPoll() {
     if (followPollTimer !== null) {
       clearTimeout(followPollTimer);
       followPollTimer = null;
     }
+    followPollId = null;
   }
 
   function hasPendingFollow(followId) {
@@ -1501,11 +1504,22 @@
     clearFollowPoll();
     const idx = typeof step === "number" ? step : 0;
     if (!IS_OWNER || idx >= FOLLOW_POLL_DELAYS.length) return;
+    followPollId = followId;
+    if (document.hidden) return;
     followPollTimer = setTimeout(async () => {
       followPollTimer = null;
+      if (document.hidden) return;
       await loadFollowing();
       if (hasPendingFollow(followId)) scheduleFollowingPoll(followId, idx + 1);
+      else clearFollowPoll();
     }, FOLLOW_POLL_DELAYS[idx]);
+  }
+
+  function upsertOptimisticFollowing(entry) {
+    if (!entry || entry.id == null || !C.following || !Array.isArray(C.following.items)) return;
+    const id = String(entry.id);
+    const rest = C.following.items.filter((f) => String(f.id) !== id);
+    C.following = Object.assign({}, C.following, { items: [entry].concat(rest) });
   }
 
   // The follow of the profile that shows. The routes are those of the follow list.
@@ -1518,13 +1532,18 @@
       const code = result.data && result.data.error;
       view.profile.msg = code === "account_moved" ? tr("synd.compose.error.account_moved") : ["not_actor", "blocked_domain", "invalid_target", "following_limit"].includes(code) ? tr(`synd.client.follow_error.${code}`) : tr("synd.error.request", { error: errorText(result) });
       handleAccountMovedError(result);
-    } else {
-      view.profile.following = { id: result.data.following.id, state: result.data.following.state };
-      view.profile.msg = tr("synd.client.follow_sent");
-      // Poll past the sidecar interval until the remote server responds.
-      if (result.data.following.state === "pending") scheduleFollowingPoll(result.data.following.id, 0);
+      renderClient();
+      return;
     }
-    await loadFollowing();
+    const f = result.data.following;
+    const isLocked = typeof f.locked === "boolean" ? f.locked : Boolean(view.profile.actor && view.profile.actor.locked);
+    view.profile.following = { id: f.id, state: f.state, locked: isLocked };
+    view.profile.msg = tr(isLocked ? "synd.client.follow_sent" : "synd.client.follow_done");
+    upsertOptimisticFollowing(Object.assign({}, f, { locked: isLocked }));
+    renderClient();
+    // Poll past the sidecar interval until the remote server responds.
+    if (f.state === "pending") scheduleFollowingPoll(f.id, 0);
+    void loadFollowing();
   }
 
   async function unfollowProfile(id) {
@@ -1542,7 +1561,10 @@
     const profile = C.actorView && C.actorView.profile;
     if (!profile || !profile.following || !C.following) return;
     const row = (C.following.items || []).find((f) => String(f.id) === String(profile.following.id));
-    if (row) profile.following = { id: String(row.id), state: row.state };
+    if (row) {
+      const locked = typeof row.locked === "boolean" ? row.locked : profile.following.locked;
+      profile.following = { id: String(row.id), state: row.state, locked };
+    }
   }
 
   async function blockActor(actorIri, handle, label) {
@@ -1674,7 +1696,9 @@
     el.innerHTML = items.length
       ? items.map((f) => {
         const active = C.stream === "actor" && C.actorView && C.actorView.iri === f.actor_iri;
-        return `<div class="synd-follow-row ${active ? "is-active" : ""}">${f.state === "accepted" && f.actor_iri ? `<button type="button" class="synd-follow-name synd-follow-open" data-follow-view="${esc(f.id)}" title="${esc(tr("synd.client.follow_open", { name: f.display_name || f.request }))}">${f.actor_type === "Group" ? ic("users") : ic("user")} ${esc(f.display_name || f.request)}</button>` : `<span class="synd-follow-name" title="${esc(f.actor_iri || f.request)}">${f.actor_type === "Group" ? ic("users") : ic("user")} ${esc(f.display_name || f.request)}</span>`}<span class="tt-count-pill ${f.state === "accepted" ? "fresh" : ""}">${esc(tr(`synd.client.follow_state.${f.state}`))}</span><button type="button" class="tt-icon-btn" data-unfollow="${esc(f.id)}" title="${esc(tr("synd.client.unfollow"))}" aria-label="${esc(tr("synd.client.unfollow_name", { name: f.display_name || f.request }))}">✕</button></div>`;
+        const stateKey = f.state === "pending" && f.locked ? "requested" : f.state;
+        const isActivePill = f.state === "accepted" || (f.state === "pending" && !f.locked);
+        return `<div class="synd-follow-row ${active ? "is-active" : ""}">${f.state === "accepted" && f.actor_iri ? `<button type="button" class="synd-follow-name synd-follow-open" data-follow-view="${esc(f.id)}" title="${esc(tr("synd.client.follow_open", { name: f.display_name || f.request }))}">${f.actor_type === "Group" ? ic("users") : ic("user")} ${esc(f.display_name || f.request)}</button>` : `<span class="synd-follow-name" title="${esc(f.actor_iri || f.request)}">${f.actor_type === "Group" ? ic("users") : ic("user")} ${esc(f.display_name || f.request)}</span>`}<span class="tt-count-pill ${isActivePill ? "fresh" : ""}">${esc(tr(`synd.client.follow_state.${stateKey}`))}</span><button type="button" class="tt-icon-btn" data-unfollow="${esc(f.id)}" title="${esc(tr("synd.client.unfollow"))}" aria-label="${esc(tr("synd.client.unfollow_name", { name: f.display_name || f.request }))}">✕</button></div>`;
       }).join("")
       : `<div class="synd-note">${esc(tr("synd.client.following_empty"))}</div>`;
   }
@@ -1689,10 +1713,16 @@
       handleAccountMovedError(result);
       return;
     }
-    msg.textContent = tr("synd.client.follow_sent");
+    const f = result.data && result.data.following;
+    const isLocked = Boolean(f && f.locked === true);
+    msg.textContent = tr(isLocked ? "synd.client.follow_sent" : "synd.client.follow_done");
     $("client-follow-target").value = "";
-    if (result.data && result.data.following && result.data.following.state === "pending") scheduleFollowingPoll(result.data.following.id, 0);
-    await loadFollowing();
+    if (f) {
+      upsertOptimisticFollowing(Object.assign({}, f, { locked: isLocked }));
+      renderFollowing();
+    }
+    if (f && f.state === "pending") scheduleFollowingPoll(f.id, 0);
+    void loadFollowing();
   }
 
   async function unfollow(id) {
@@ -2084,7 +2114,18 @@
   bridge.onRender = renderStageBar;
   bridge.requestStage = (stage, opts) => setStage(stage, opts);
   bridge.onPublished = () => loadPublished().then(renderStageBar);
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) pollTimeline(); });
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) {
+      pollTimeline();
+      if (IS_OWNER && hasPendingFollow(followPollId)) {
+        const id = followPollId;
+        void loadFollowing().then(() => {
+          if (hasPendingFollow(id)) scheduleFollowingPoll(id, 0);
+          else clearFollowPoll();
+        });
+      }
+    }
+  });
   window.addEventListener("pagehide", clearFollowPoll);
   setInterval(pollTimeline, POLL_MS);
 

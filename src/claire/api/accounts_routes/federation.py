@@ -48,18 +48,23 @@ from ...core import ids
 from ...accounts import connections, federation_readiness
 from ...extract.rendition_templates import PRIMARY_RENDITION_TEMPLATE
 from ...federation import moderation as federation_moderation
+from ...federation import notes as note_text
+from ...federation import portable
 from ...federation.lead_mentions import split_lead_mentions
 from ...federation.opinions import text_segments
 from ...store import accounts as accounts_store
 from ...store import auth_db
 from ...store import db as dbm
 from ...store import federation as federation_store
+from ...store import federation_actors as actors_store
 from ...store import federation_client as federation_client_store
+from ...store import federation_lists as federation_lists_store
 from ...store import federation_opinions as federation_opinions_store
 from ...store import federation_polls as polls_store
 from ...store import federation_quotes as federation_quotes_store
 from ...store import plus_ones as plus_ones_store
 from ...store import feeds as feeds_store
+from .. import federation_internal
 from .. import federation_routes
 from .. import usercontent
 from ..collections import parse_collection_query
@@ -113,7 +118,155 @@ def _is_account_owner(principal: Principal) -> bool:
     return principal.scope == "owner" and principal.account_id is not None
 
 
+def serialize_timeline_items(
+    ctx: AccountsContext,
+    conn: Any,
+    client: Any,
+    account_id: int,
+    items: list[Any],
+    *,
+    detail: bool = False,
+) -> list[dict[str, Any]]:
+    """Serialize ``TimelineItem`` rows into the canonical BFF timeline item view."""
+    if not items:
+        return []
+    roles = ctx.config.host_roles
+    media_origin = (None if roles is None else roles.origin("media")) or ""
+    usercontent_origin = None if roles is None else roles.origin("usercontent")
+    origin = ctx.config.public_origin.rstrip("/")
+    local_prefix = f"{origin}/media/federation/"
+
+    def _media_views(item_account_id: int, attachments: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if not attachments:
+            return []
+        remote_atts: list[dict[str, Any]] = []
+        for att in attachments:
+            if not isinstance(att, dict):
+                continue
+            raw_url = att.get("url")
+            if isinstance(raw_url, str) and raw_url and not raw_url.startswith(local_prefix):
+                remote_atts.append(att)
+            raw_poster = att.get("poster_url")
+            if isinstance(raw_poster, str) and raw_poster and not raw_poster.startswith(local_prefix):
+                remote_atts.append({"url": raw_poster, "media_type": "image/jpeg"})
+        media_url = usercontent.remote_media_urls(ctx.db_file, account_id=item_account_id, content_html="", attachments=remote_atts, media_base=media_origin, secret_service=getattr(ctx.settings, "secret_service", None)) if remote_atts else (lambda _u: None)
+        out: list[dict[str, Any]] = []
+        for att in attachments:
+            if not isinstance(att, dict):
+                continue
+            raw_url = att.get("url")
+            if not isinstance(raw_url, str) or not raw_url:
+                continue
+            raw_poster = att.get("poster_url")
+            poster_url = None if not isinstance(raw_poster, str) or not raw_poster else (raw_poster if raw_poster.startswith(local_prefix) else media_url(raw_poster))
+            media_type = str(att.get("media_type") or "")
+            kind = att.get("kind") or ("video" if media_type.startswith("video/") else "audio" if media_type.startswith("audio/") else "image")
+            out.append({
+                "kind": kind,
+                "url": raw_url if raw_url.startswith(local_prefix) else media_url(raw_url),
+                "poster_url": poster_url,
+                "duration": att.get("duration"),
+                "media_type": att.get("media_type"),
+                "name": att.get("name"),
+                "width": att.get("width"),
+                "height": att.get("height"),
+                "blurhash": att.get("blurhash"),
+            })
+        return out
+
+    kb_labels: dict[str, str] = {}
+    kb_iris = sorted({item.target_kb_iri for item in items if getattr(item, "target_kb_iri", None)})
+    if kb_iris:
+        kb_prefix = f"{origin}/ap/kb/"
+        local_nums: dict[int, str] = {}
+        remote_iris: list[str] = []
+        for iri in kb_iris:
+            if iri.startswith(kb_prefix):
+                tail = iri[len(kb_prefix) :].rstrip("/")
+                if tail.isascii() and tail.isdigit():
+                    local_nums[int(tail)] = iri
+                    continue
+            remote_iris.append(iri)
+        if local_nums:
+            marks = ",".join("?" for _ in local_nums)
+            for num, label in conn.execute(f"SELECT number, label FROM knowledge_bases WHERE is_personal=0 AND number IN ({marks})", tuple(local_nums)).fetchall():
+                if int(num) in local_nums:
+                    kb_labels[local_nums[int(num)]] = str(label)
+        if remote_iris:
+            marks = ",".join("?" for _ in remote_iris)
+            for iri, label in conn.execute(f"SELECT iri, label FROM kf_remote_knowledge_bases WHERE iri IN ({marks})", tuple(remote_iris)).fetchall():
+                if label:
+                    kb_labels[str(iri)] = str(label)
+
+    extras = federation_notes.item_extras(client, account_id, [item.id for item in items], origin=ctx.config.public_origin)
+    parents = federation_client_store.items_by_object_iris(client, account_id, [item.in_reply_to_iri for item in items if item.in_reply_to_iri])
+    poll_iris = [item.object_iri for item in items if getattr(item, "poll", None) is not None]
+    votes_map: dict[str, list[int]] = {}
+    if poll_iris:
+        try:
+            public_id = accounts_store.AccountStore(conn).get(account_id).public_id
+        except accounts_store.AccountNotFound:
+            public_id = None
+        if public_id is not None:
+            votes_map = polls_store.own_votes_map(client, account_id, poll_iris, f"{origin}/ap/actors/{public_id}")
+
+    out: list[dict[str, Any]] = []
+    for item in items:
+        warned = item.sensitive or (bool(item.summary) and item.object_type != "Article")
+        view: dict[str, Any] = {
+            "id": str(item.id),
+            "object_iri": item.object_iri,
+            "url": item.url,
+            "type": item.object_type,
+            "author": item.author,
+            "announced_by": item.announced_by,
+            "name": item.name,
+            "summary": item.summary,
+            "sensitive": item.sensitive,
+            **({"text": "", "lead_mentions": usercontent.remote_item_list_fields(item.content_html)["lead_mentions"]} if warned else usercontent.remote_item_list_fields(item.content_html)),
+            "language": item.language,
+            "tags": list(getattr(item, "tags", ())),
+            "visibility": item.visibility,
+            "target_kb_iri": item.target_kb_iri,
+            "target_kb_label": kb_labels.get(item.target_kb_iri) if item.target_kb_iri else None,
+            "direct_recipients": list(item.direct_recipients),
+            "attachments": len(item.attachments),
+            "media": _media_views(item.account_id, item.attachments),
+            "poll": polls_store.normalize_poll_view(getattr(item, "poll", None), own_votes=votes_map.get(item.object_iri)),
+            "in_reply_to": item.in_reply_to_iri,
+            "in_timeline": item.in_timeline,
+            "published_at": item.published_at,
+            "updated_at": item.updated_at,
+            "received_at": item.received_at,
+            "unread": item.unread,
+            "starred": item.starred,
+            "mention": item.mention,
+            "filled": item.filled,
+            "quote_authorized": item.quote_authorized,
+            "linked": None if item.linked_doc_id is None else {"kb_id": item.linked_kb_id, "document_id": item.linked_doc_id},
+        }
+        if detail:
+            token = usercontent.create_remote_token(item.account_id, item.id, secret_service=getattr(ctx.settings, "secret_service", None))
+            view["render_url"] = f"{usercontent_origin or ''}{REMOTE_RENDER_PATH}/{item.id}?t={token}"
+            view["links"] = usercontent.extract_external_links(item.content_html or "")
+            view["segments"] = text_segments(split_lead_mentions(item.content_html or "")[1])
+        if item.in_reply_to_iri:
+            parent = parents.get(item.in_reply_to_iri)
+            if parent is None:
+                view["reply_to"] = {"iri": item.in_reply_to_iri, "author": None, "text": "", "summary": None}
+            else:
+                p_warned = parent.sensitive or (bool(parent.summary) and parent.object_type != "Article")
+                p_text = "" if p_warned else usercontent.remote_item_list_fields(parent.content_html, 200)["text"]
+                view["reply_to"] = {"iri": item.in_reply_to_iri, "author": parent.author, "text": p_text, "summary": (parent.summary or "") if p_warned else None}
+        view.update(extras.get(item.id, {}))
+        out.append(view)
+    return out
+
+
 def routes(ctx: AccountsContext) -> list[Route]:
+    def _wake_sidecar_now() -> None:
+        federation_internal.trigger_sidecar_wake(ctx.data_dir if ctx.data_dir is not None else ctx.db_file.parent)
+
     def _admin_change_denied(request: Request, principal: Principal) -> Response | None:
         """Guards of an admin change: admin, same origin, recent authentication, in this sequence."""
         if not is_admin(principal):
@@ -319,12 +472,13 @@ def routes(ctx: AccountsContext) -> list[Route]:
         removed, total = result
         if not removed:
             return json_error(404, "follower_not_found")
+        _wake_sidecar_now()
         return JSONResponse({"removed": True, "followers": {"total": total}}, headers=_NO_STORE)
 
     # --- Follows of the own account (FEDERATION_REMOTE_READING_DESIGN.md Sections 5.1 and 5.3, FP4-3) ---
 
-    def _following_view(f: Any) -> dict[str, Any]:
-        return {"id": str(f.id), "request": f.request, "actor_iri": f.actor_iri, "actor_type": f.actor_type, "display_name": f.display_name, "state": f.state, "created_at": f.created_at, "updated_at": f.updated_at}
+    def _following_view(f: Any, *, locked: bool | None = None) -> dict[str, Any]:
+        return {"id": str(f.id), "request": f.request, "actor_iri": f.actor_iri, "actor_type": f.actor_type, "display_name": f.display_name, "state": f.state, "locked": locked, "created_at": f.created_at, "updated_at": f.updated_at}
 
     async def federation_following_get(request: Request) -> Response:
         account_id = _owner_account_id(request)
@@ -397,44 +551,81 @@ def routes(ctx: AccountsContext) -> list[Route]:
         if host is None:
             return json_error(400, "invalid_target", detail="Give a handle (@name@host) or an actor IRI")
 
-        def _execute() -> tuple[int, dict[str, Any]] | None:
+        def _execute() -> tuple[int, dict[str, Any], bool] | None:
+            local_target_iri: str | None = None
+            local_target_locked: bool | None = None
+            norm_origin = ctx.config.public_origin.rstrip("/")
             conn = open_db(ctx)
             try:
                 store = accounts_store.AccountStore(conn)
                 account = store.get(account_id)
                 # Section 5.1 rule 1 (RD4): only an account that is an actor can follow.
                 if actor_state(account) != "active":
-                    return 409, {"error": "not_actor"}
+                    return 409, {"error": "not_actor"}, False
                 if bool(getattr(account, "moved_locked", False)):
-                    return 409, {"error": "account_moved"}
+                    return 409, {"error": "account_moved"}, False
                 if federation_store.blocking_domain(conn, host) is not None:
-                    return 400, {"error": "blocked_domain"}
+                    return 400, {"error": "blocked_domain"}, False
                 following_limit = int(federation_client_store.get_reading_settings(conn)["following_limit"])
+                target_clean = target.strip()
+                target_acc = None
+                pid = portable.local_actor_public_id(conn, norm_origin, target_clean)
+                if pid is not None:
+                    target_acc = store.find_by_public_id(pid)
+                else:
+                    norm_handle = note_text.normalize_handle(target_clean.removeprefix("acct:"))
+                    if norm_handle is not None:
+                        local_hosts = {ctx.config.handle_host.lower()}
+                        own_host = federation_store.iri_host(norm_origin)
+                        if own_host is not None:
+                            local_hosts.add(own_host.lower())
+                        target_user, target_host = norm_handle[1:].split("@", 1)
+                        if target_host in local_hosts:
+                            target_acc = store.find_by_username(target_user)
+                if target_acc is not None and actor_state(target_acc) == "active":
+                    local_target_iri = portable.account_portable_actor_iri(target_acc, norm_origin)
+                    local_target_locked = False
             finally:
                 conn.close()
             client = open_client_db(ctx)
             try:
+                cached_actor_iri = local_target_iri
+                target_locked = local_target_locked
+                if cached_actor_iri is None:
+                    cached_remote = actors_store.find_remote_actor_by_target(client, target)
+                    if cached_remote is not None:
+                        cached_actor_iri = cached_remote.actor_iri
+                        target_locked = cached_remote.locked
                 existing = federation_client_store.active_following_for_target(client, account_id, target)
+                if existing is None and cached_actor_iri is not None:
+                    existing = federation_client_store.active_following_for_target(client, account_id, cached_actor_iri)
                 if existing is not None:
-                    return 200, {"following": _following_view(existing), "created": False}
+                    if target_locked is None and existing.actor_iri is not None:
+                        existing_remote = actors_store.get_remote_actor(client, existing.actor_iri)
+                        if existing_remote is not None:
+                            target_locked = existing_remote.locked
+                    return 200, {"following": _following_view(existing, locked=target_locked), "created": False}, False
                 if federation_client_store.count_following(client, account_id) >= following_limit:
-                    return 409, {"error": "following_limit", "limit": following_limit}
+                    return 409, {"error": "following_limit", "limit": following_limit}, False
                 when = time.time()
                 following, created = federation_client_store.add_following(client, account_id=account_id, request=target, now=when)
                 if created:
+                    # Keep actor_iri unset on federation_following until ack so UNIQUE(account_id, actor_iri) and undo_follow stay authoritative.
                     # The follow and its task are in one transaction (DATA_STORE_LAYOUT_DESIGN.md Section 3 rule 2).
-                    federation_client_store.add_client_task(client, account_id=account_id, kind="follow", target_iri=None, ref_id=following.id, now=when)
+                    federation_client_store.add_client_task(client, account_id=account_id, kind="follow", target_iri=cached_actor_iri, ref_id=following.id, now=when)
                 client.commit()
-                return (202 if created else 200), {"following": _following_view(following), "created": created}
+                return (202 if created else 200), {"following": _following_view(following, locked=target_locked), "created": created}, created
             except ValueError:
-                return 400, {"error": "invalid_target"}
+                return 400, {"error": "invalid_target"}, False
             finally:
                 client.close()
 
         result = await asyncio.to_thread(_execute)
         if result is None:
             return not_found()
-        status_code, data = result
+        status_code, data, should_wake = result
+        if should_wake:
+            _wake_sidecar_now()
         return JSONResponse(data, status_code=status_code, headers=_NO_STORE)
 
     async def federation_following_delete(request: Request) -> Response:
@@ -474,6 +665,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             return JSONResponse(data, status_code=status_code, headers=_NO_STORE)
         if not result:
             return json_error(404, "following_not_found")
+        _wake_sidecar_now()
         return JSONResponse({"removed": True}, headers=_NO_STORE)
 
     # --- Publishing routes (design Sections 9.1 to 9.3, unit FP3-1) ---
@@ -551,6 +743,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
         result = await asyncio.to_thread(_execute)
         if result is None:
             return not_found()
+        if result[0] == 202:
+            _wake_sidecar_now()
         return JSONResponse(result[1], status_code=result[0], headers=_NO_STORE)
 
     async def federation_publish_preview_get(request: Request) -> Response:
@@ -642,6 +836,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
         result = await asyncio.to_thread(_execute)
         if result is None:
             return not_found()
+        if result[0] == 202:
+            _wake_sidecar_now()
         return JSONResponse(result[1], status_code=result[0], headers=_NO_STORE)
 
     # --- Timeline of the own account (FEDERATION_REMOTE_READING_DESIGN.md Sections 5.3 and 8, FP4-5) ---
@@ -737,6 +933,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             # Plain text: the tags are removed on the server (Section 8 rule 1). The mentions at the start of the first paragraph are ``lead_mentions``, and ``text`` starts after them (FEDERATION.md Section 25.7). A warned item has no text, but its ``lead_mentions``: the row shows above the closed warning (owner decision 2026-12-02).
             **({"text": "", "lead_mentions": usercontent.remote_item_list_fields(item.content_html)["lead_mentions"]} if warned else usercontent.remote_item_list_fields(item.content_html)),
             "language": item.language,
+            "tags": list(getattr(item, "tags", ())),
             "visibility": item.visibility,
             "target_kb_iri": item.target_kb_iri,
             "target_kb_label": (kb_labels or {}).get(item.target_kb_iri) if item.target_kb_iri else None,
@@ -807,27 +1004,101 @@ def routes(ctx: AccountsContext) -> list[Route]:
         raw_max, raw_limit = params.get("max_id"), params.get("limit", "40")
         if (raw_max is not None and not (raw_max.isascii() and raw_max.isdigit() and len(raw_max) <= 18)) or not (raw_limit.isascii() and raw_limit.isdigit() and 1 <= int(raw_limit) <= TIMELINE_PAGE_MAX):
             return json_error(400, "invalid_request")
-        if any(params.get(name) not in (None, "0", "1") for name in TIMELINE_FILTERS):
+        if any(params.get(name) not in (None, "0", "1") for name in (*TIMELINE_FILTERS, "favourited", "boosted", "include_exclusive")):
             return json_error(400, "invalid_request")
         filters = tuple(name for name in TIMELINE_FILTERS if params.get(name) == "1")
         limit = int(raw_limit)
-        # The posts of one followed actor (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.13 rule 6): also the posts of the fill, newest first by ``published``, one page, without filters.
         author = params.get("author")
-        if author is not None and (filters or raw_max is not None or len(author) > 2048 or not author.startswith(("https://", "http://"))):
+        if author is not None and (len(author) > 2048 or not author.startswith(("https://", "http://"))):
             return json_error(400, "invalid_request")
         visibility = params.get("visibility")
         if visibility is not None and visibility not in ("public", "unlisted", "followers", "direct", "kb"):
             return json_error(400, "invalid_request")
+        kind = params.get("kind")
+        if kind is not None and kind not in federation_client_store.TIMELINE_KINDS:
+            return json_error(400, "invalid_request")
+        raw_favourited = params.get("favourited")
+        favourited = None if raw_favourited is None else (raw_favourited == "1")
+        raw_boosted = params.get("boosted")
+        boosted = None if raw_boosted is None else (raw_boosted == "1")
+        raw_list_id = params.get("list_id")
+        list_id: int | None = None
+        if raw_list_id is not None and raw_list_id != "":
+            if not (raw_list_id.isascii() and raw_list_id.isdigit() and raw_list_id[0] != "0" and len(raw_list_id) <= 18):
+                return json_error(400, "invalid_request")
+            list_id = int(raw_list_id)
+        if author is not None and list_id is not None:
+            return json_error(400, "invalid_request")
+        raw_tag = params.get("tag")
+        tag: str | None = None
+        if raw_tag is not None and raw_tag != "":
+            cleaned_tag = raw_tag.strip().lstrip("#\uff03")
+            if not cleaned_tag or len(cleaned_tag) > note_text.NOTE_HASHTAG_MAX_CHARS or any(ord(c) <= 32 for c in cleaned_tag):
+                return json_error(400, "invalid_request")
+            tag = cleaned_tag
+        include_exclusive = params.get("include_exclusive") == "1"
+        exclude_exclusive = (
+            not include_exclusive
+            and list_id is None
+            and author is None
+            and visibility != "direct"
+            and "starred" not in filters
+            and "mention" not in filters
+            and favourited is not True
+            and tag is None
+        )
 
-        def _fetch() -> dict[str, Any] | None:
+        def _fetch() -> tuple[int, dict[str, Any]] | None:
             conn = open_db(ctx)
             client = open_client_db(ctx)
             try:
-                # The count of stage 3 of the stage bar: the published documents of the account.
+                if list_id is not None and federation_lists_store.get_list(client, account_id, list_id) is None:
+                    return 404, {"error": "list_not_found"}
+                own_actor_iri: str | None = None
+                try:
+                    own_acc = accounts_store.AccountStore(conn).get(account_id)
+                    own_actor_iri = f"{ctx.config.public_origin.rstrip('/')}/ap/actors/{own_acc.public_id}"
+                except accounts_store.AccountNotFound:
+                    own_actor_iri = None
                 published = federation_store.count_objects(conn, account_id)
-                rows = federation_client_store.list_author_items(client, account_id, author, limit=limit) if author is not None else federation_client_store.list_timeline(client, account_id, limit=limit, max_id=None if raw_max is None else int(raw_max), filters=filters, visibility=visibility)
-                if author is not None and visibility is not None:
-                    rows = [row for row in rows if row.visibility == visibility]
+                if author is not None:
+                    resolved_author = author
+                    local_pid = portable.local_actor_public_id(conn, ctx.config.public_origin.rstrip("/"), author)
+                    if local_pid is not None:
+                        resolved_author = f"{ctx.config.public_origin.rstrip('/')}/ap/actors/{local_pid}"
+                    fetched = federation_client_store.list_author_items(
+                        client,
+                        account_id,
+                        resolved_author,
+                        limit=limit + 1,
+                        max_id=None if raw_max is None else int(raw_max),
+                        filters=filters,
+                        visibility=visibility,
+                        kind=kind,
+                        favourited=favourited,
+                        boosted=boosted,
+                        tag=tag,
+                    )
+                    has_more = len(fetched) > limit
+                    rows = fetched[:limit]
+                    next_max_id = str(rows[-1].id) if has_more and rows else None
+                else:
+                    rows = federation_client_store.list_timeline(
+                        client,
+                        account_id,
+                        limit=limit,
+                        max_id=None if raw_max is None else int(raw_max),
+                        filters=filters,
+                        visibility=visibility,
+                        kind=kind,
+                        favourited=favourited,
+                        boosted=boosted,
+                        tag=tag,
+                        list_id=list_id,
+                        own_actor_iri=own_actor_iri,
+                        exclude_exclusive_lists=exclude_exclusive,
+                    )
+                    next_max_id = str(rows[-1].id) if len(rows) == limit else None
                 kb_labels = _kb_labels(conn, rows)
                 counts = federation_client_store.count_timeline(client, account_id)
                 extras = _extras(client, account_id, rows)
@@ -836,11 +1107,12 @@ def routes(ctx: AccountsContext) -> list[Route]:
             finally:
                 client.close()
                 conn.close()
-            # The cursor is the ID of the last item (RD18): a later request with ``max_id`` gives the older items.
-            return {"items": [_item_view(item, extras=extras, own_votes_map=votes_map, parents=parents, kb_labels=kb_labels) for item in rows], "next_max_id": str(rows[-1].id) if len(rows) == limit and author is None else None, "counts": {**counts, "published": published}}
+            return 200, {"items": [_item_view(item, extras=extras, own_votes_map=votes_map, parents=parents, kb_labels=kb_labels) for item in rows], "next_max_id": next_max_id, "counts": {**counts, "published": published}}
 
-        data = await asyncio.to_thread(_fetch)
-        return not_found() if data is None else JSONResponse(data, headers=_NO_STORE)
+        result = await asyncio.to_thread(_fetch)
+        if result is None:
+            return not_found()
+        return JSONResponse(result[1], status_code=result[0], headers=_NO_STORE)
 
     async def federation_timeline_item_get(request: Request) -> Response:
         account_id = _owner_account_id(request)

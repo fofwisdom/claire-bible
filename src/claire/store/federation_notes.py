@@ -257,7 +257,7 @@ def note_timeline_item(note: Note, *, object_iri: str, author: dict[str, Any], c
     return {
         "object_iri": object_iri, "url": object_iri, "type": "Question" if note.poll is not None else "Note", "author": author, "name": None, "summary": note.summary, "sensitive": note.sensitive, "content_html": note.content_html, "language": note.language,
         "attachments": note.attachments, "context": context_iri, "in_reply_to": note.in_reply_to_iri, "quote": note.quote_of_iri, "quote_authorized": None if note.quote_of_iri is None else (note.quote_state == "approved"), "published_at": note.published_at, "updated_at": note.edited_at, "poll": note.poll,
-        "visibility": note.visibility, "target_kb_iri": note.target_kb_iri, "direct_recipients": list(note.direct_recipients),
+        "visibility": note.visibility, "target_kb_iri": note.target_kb_iri, "direct_recipients": list(note.direct_recipients), "tags": list(note.tags),
     }
 
 

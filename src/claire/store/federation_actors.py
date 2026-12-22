@@ -17,6 +17,7 @@ __all__ = [
     "delete_remote_actor",
     "delete_remote_actors_by_host",
     "ensure_schema",
+    "find_remote_actor_by_target",
     "get_remote_actor",
     "get_remote_actors",
     "upsert_remote_actor",
@@ -339,6 +340,31 @@ def get_remote_actor(conn: sqlite3.Connection | None, actor_iri: str) -> RemoteA
     if conn is None or not actor_iri:
         return None
     row = conn.execute(f"SELECT {_COLUMNS} FROM federation_remote_actors WHERE actor_iri=?", (actor_iri,)).fetchone()
+    return None if row is None else _row_to_actor(row)
+
+
+def find_remote_actor_by_target(conn: sqlite3.Connection | None, target: str) -> RemoteActor | None:
+    """Find a cached remote actor by ``actor_iri`` or normalized ``handle``."""
+    text = _clean_text(target, max_length=2048)
+    if conn is None or text is None:
+        return None
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='federation_remote_actors'").fetchone() is None:
+        return None
+    found = get_remote_actor(conn, text)
+    if found is not None:
+        return found
+    norm = _clean_handle(text)
+    if norm is None:
+        return None
+    row = conn.execute(
+        f"SELECT {_COLUMNS} FROM federation_remote_actors WHERE handle=? ORDER BY fetched_at DESC, updated_at DESC LIMIT 1",
+        (norm,),
+    ).fetchone()
+    if row is None:
+        row = conn.execute(
+            f"SELECT {_COLUMNS} FROM federation_remote_actors WHERE LOWER(handle)=LOWER(?) ORDER BY fetched_at DESC, updated_at DESC LIMIT 1",
+            (norm,),
+        ).fetchone()
     return None if row is None else _row_to_actor(row)
 
 

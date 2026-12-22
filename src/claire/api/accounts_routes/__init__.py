@@ -37,6 +37,7 @@ from . import translation
 from . import graph_maintenance
 from . import plugins
 from . import federation_notes
+from . import federation_lists
 from . import federation_quotes
 from . import opinion_actions
 from . import post_interactions
@@ -90,6 +91,7 @@ def build_account_routes(
         *me.routes(ctx),
         *server.routes(ctx),
         *federation.routes(ctx),
+        *federation_lists.routes(ctx),
         *federation_notes.routes(ctx),
         *federation_quotes.routes(ctx),
         *rendition_marks.routes(ctx),

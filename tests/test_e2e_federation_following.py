@@ -120,3 +120,87 @@ def test_removal_of_a_follower_makes_a_reject_task(env):
     _db(env.settings, lambda conn: federation_store.upsert_follower(conn, account_id=env.alpha, actor_iri=CAROL, inbox_iri=f"{CAROL}/inbox", shared_inbox_iri=None, salt=accounts_store.AccountStore(conn).id_salt(), now=1.0))
     assert env.client.request("DELETE", "/api/federation/followers", session=env.alpha_session, json={"actor_iri": CAROL}).status_code == 200
     assert _client_rows(env.settings, "SELECT kind, target_iri FROM federation_client_outbox") == [("reject_follow", CAROL)]
+
+
+def test_follow_uses_cached_actor_iri_skips_unlocked_accept_notification_and_wakes_sidecar(env, monkeypatch):
+    import httpx
+    from claire.api import federation_internal
+    from claire.store import federation_actors as actors_store
+
+    c, sc = env.client, env.sidecar
+    # Verify sidecar_post signs POST /internal/wake with AUDIENCE_FEDIFY_INTERNAL.
+    posted: list[tuple[str, str, dict[str, str], bytes]] = []
+
+    class _WakeResp:
+        status_code = 202
+
+    class _WakeClient:
+        def __init__(self, **_kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def post(self, url, headers, content):
+            posted.append(("POST", url, headers, content))
+            return _WakeResp()
+
+    key_path = federation_internal.service_key_path(env.settings.data_dir)
+    key = federation_internal.load_service_key(key_path)
+    monkeypatch.setenv("CLAIRE_FEDIFY_URL", "http://fedify.internal:8790")
+    monkeypatch.setattr(httpx, "Client", _WakeClient)
+    assert federation_internal.wake_sidecar(env.settings.data_dir) is True
+    assert len(posted) == 1
+    method, url, hdrs, body = posted[0]
+    assert (method, url, body) == ("POST", "http://fedify.internal:8790/internal/wake", b"")
+    expected_sig = federation_internal.sign_request(key, "POST", "/internal/wake", hdrs[federation_internal.TIMESTAMP_HEADER], b"", audience=federation_internal.AUDIENCE_FEDIFY_INTERNAL, nonce=hdrs[federation_internal.NONCE_HEADER])
+    assert hdrs[federation_internal.SIGNATURE_HEADER] == expected_sig
+
+    # Seed one unlocked and one locked cached remote actor.
+    locked_iri = "https://remote.example/users/erin"
+    unlocked_iri = CAROL
+    cpath = client_db.client_db_path(env.settings.db_file)
+    conn = client_db.connect_client_db(cpath)
+    try:
+        actors_store.upsert_remote_actor(conn, unlocked_iri, handle="@carol@remote.example", name="Carol", locked=False, full_fetch=True, now=1.0)
+        actors_store.upsert_remote_actor(conn, locked_iri, handle="@erin@remote.example", name="Erin", locked=True, full_fetch=True, now=1.0)
+        conn.commit()
+    finally:
+        conn.close()
+
+    # Follow unlocked cached actor: response carries locked=False and client-tasks receives canonical actor IRI.
+    r1 = c.request("POST", FOLLOWING, session=env.alpha_session, json={"target": "@carol@remote.example"})
+    assert r1.status_code == 202
+    assert r1.json()["following"]["locked"] is False
+    f1_id = r1.json()["following"]["id"]
+    tasks = sc.call("GET", "/client-tasks?limit=10").json()["tasks"]
+    assert [(t["kind"], t["target"], t["following_id"]) for t in tasks] == [("follow", unlocked_iri, f1_id)]
+    sc.call("POST", f"/client-tasks/{tasks[0]['id']}/ack", {"result": "handed_off", "error_code": None, "actor": {"iri": unlocked_iri, "type": "Person", "inbox": f"{unlocked_iri}/inbox", "shared_inbox": None, "name": "Carol", "locked": False}})
+    # Accept from unlocked actor updates state without emitting ap_follow_answered.
+    ev_unlocked = {"event_id": f"{unlocked_iri}#accepts/1", "type": "Accept", "object_type": None, "recipient_public_id": str(ALPHA_PUBLIC_ID), "actor": {"iri": unlocked_iri, "inbox": f"{unlocked_iri}/inbox", "shared_inbox": None, "profile": {"locked": False}}, "object_iri": f"{ALPHA_URL}#follows/{f1_id}", "target_iri": None, "object_iris": [], "report_content": None, "verified_by": "http-signature"}
+    assert sc.call("POST", "/inbox-events", ev_unlocked).json()["decision"] == "accepted"
+    assert _client_rows(env.settings, "SELECT kind, params_json FROM notifications WHERE account_id=?", (env.alpha,)) == []
+
+    # Follow locked cached actor: response carries locked=True; Accept emits approved notification.
+    r2 = c.request("POST", FOLLOWING, session=env.alpha_session, json={"target": "@erin@remote.example"})
+    assert r2.status_code == 202
+    assert r2.json()["following"]["locked"] is True
+    f2_id = r2.json()["following"]["id"]
+    tasks2 = sc.call("GET", "/client-tasks?limit=10").json()["tasks"]
+    assert [(t["kind"], t["target"], t["following_id"]) for t in tasks2] == [("follow", locked_iri, f2_id)]
+    sc.call("POST", f"/client-tasks/{tasks2[0]['id']}/ack", {"result": "handed_off", "error_code": None, "actor": {"iri": locked_iri, "type": "Person", "inbox": f"{locked_iri}/inbox", "shared_inbox": None, "name": "Erin", "locked": True}})
+    ev_locked = {"event_id": f"{locked_iri}#accepts/1", "type": "Accept", "object_type": None, "recipient_public_id": str(ALPHA_PUBLIC_ID), "actor": {"iri": locked_iri, "inbox": f"{locked_iri}/inbox", "shared_inbox": None, "profile": {"locked": True}}, "object_iri": f"{ALPHA_URL}#follows/{f2_id}", "target_iri": None, "object_iris": [], "report_content": None, "verified_by": "http-signature"}
+    assert sc.call("POST", "/inbox-events", ev_locked).json()["decision"] == "accepted"
+    notes = _client_rows(env.settings, "SELECT kind, params_json FROM notifications WHERE account_id=?", (env.alpha,))
+    assert len(notes) == 1 and notes[0][0] == "ap_follow_answered"
+    assert json.loads(notes[0][1])["variant"] == "approved"
+
+    # Reject from unlocked actor still emits rejected notification.
+    ev_reject = {"event_id": f"{unlocked_iri}#rejects/1", "type": "Reject", "object_type": None, "recipient_public_id": str(ALPHA_PUBLIC_ID), "actor": {"iri": unlocked_iri, "inbox": f"{unlocked_iri}/inbox", "shared_inbox": None, "profile": {"locked": False}}, "object_iri": f"{ALPHA_URL}#follows/{f1_id}", "target_iri": None, "object_iris": [], "report_content": None, "verified_by": "http-signature"}
+    assert sc.call("POST", "/inbox-events", ev_reject).json()["decision"] == "accepted"
+    notes_after = _client_rows(env.settings, "SELECT kind, params_json FROM notifications WHERE account_id=? ORDER BY id", (env.alpha,))
+    assert [n[0] for n in notes_after] == ["ap_follow_answered", "ap_follow_answered"]
+    assert json.loads(notes_after[1][1])["variant"] == "rejected"

@@ -93,7 +93,22 @@ def test_e2e_timeline_list_thread_and_flags(env):
     page = _get(env, TIMELINE).json()
     # Newest first. The reply to a stranger and its parent are items of the thread only.
     assert [item["object_iri"] for item in page["items"]] == [f"{CAROL}/notes/2", f"{CAROL}/notes/1"]
-    assert page["counts"] == {"total": 2, "unread": 2, "starred": 0, "mentions": 0, "unread_mentions": 0, "ingested": 0, "private_messages": 0, "published": 0}
+    assert page["counts"] == {
+        "total": 2,
+        "unread": 2,
+        "starred": 0,
+        "mentions": 0,
+        "unread_mentions": 0,
+        "ingested": 0,
+        "private_messages": 0,
+        "published": 0,
+        "media": 1,
+        "polls": 0,
+        "articles": 0,
+        "favourited": 0,
+        "direct_unread": 0,
+        "pending_quotes": 0,
+    }
     plain, warned = page["items"][1], page["items"][0]
     # The list has plain text only: no tag of the remote HTML, and no text of an item with a content warning.
     assert plain["text"] == "Hello worlda linkbad" and "<" not in plain["text"]
@@ -183,8 +198,14 @@ def test_e2e_the_posts_of_one_actor_include_the_posts_of_the_fill(env):
     assert {(item["object_iri"], item["filled"]) for item in page["items"][:3]} == {(f"{CAROL}/notes/{n}", False) for n in (1, 2, 3)}
     assert (page["items"][3]["object_iri"], page["items"][3]["filled"]) == (f"{CAROL}/notes/0", True)
     assert page["next_max_id"] is None
-    for bad in (f"?author={CAROL}&starred=1", f"?author={CAROL}&max_id=1", "?author=ftp://x"):
-        assert _get(env, TIMELINE + bad).status_code == 400
+    # Composable filters and max_id cursor pagination work with ?author=, while invalid schemes fail with 400.
+    paged_1 = _get(env, f"{TIMELINE}?author={CAROL}&limit=2").json()
+    assert len(paged_1["items"]) == 2 and paged_1["next_max_id"] is not None
+    paged_2 = _get(env, f"{TIMELINE}?author={CAROL}&limit=2&max_id={paged_1['next_max_id']}").json()
+    assert len(paged_2["items"]) == 2 and paged_2["next_max_id"] is None
+    assert [item["object_iri"] for item in paged_1["items"] + paged_2["items"]] == [item["object_iri"] for item in page["items"]]
+    assert _get(env, f"{TIMELINE}?author={CAROL}&starred=1").status_code == 200
+    assert _get(env, f"{TIMELINE}?author=ftp://x").status_code == 400
 
 
 def test_e2e_body_renders_in_a_sandbox_and_no_script_runs(env):

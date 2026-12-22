@@ -399,16 +399,16 @@ def test_e2e_user_home_proposal_b_mobile_tabs_note_compose_and_private_visitor(t
                 assert owner_page.locator("#home-map-col-hubs").is_visible()
                 assert owner_page.locator("#home-map-col-bridges").is_visible()
 
-                # 3. Compose a public Note from User Home inline panel (#uh-new-note-btn -> #uh-inline-note-panel).
+                # 3. Compose a public Note from the User Home ActivityPub sidebar composer modal (#uh-new-note-btn -> #panel-note-compose).
                 owner_page.locator("#uh-new-note-btn").click()
-                owner_page.locator("#uh-inline-note-panel").wait_for(state="visible", timeout=5000)
-                owner_page.locator("#uh-note-content").fill("Fresh E2E User Home Note!")
+                owner_page.locator("#panel-note-compose").wait_for(state="visible", timeout=5000)
+                owner_page.locator("#note-compose-text").fill("Fresh E2E User Home Note!")
                 with owner_page.expect_response(lambda r: r.url.endswith("/api/federation/notes") and r.request.method == "POST") as note_post:
-                    owner_page.locator("#uh-note-submit").click()
+                    owner_page.locator("#btn-note-compose").click()
                 assert note_post.value.status in (200, 201)
                 owner_page.get_by_text("Fresh E2E User Home Note!").first.wait_for(state="visible", timeout=10000)
 
-                # 4. Mobile (< 820px) shows Profile + mobile-only tabs (Timeline | Knowledge Base).
+                # 4. Mobile (< 820px) shows Profile + mobile drawer trigger + mobile-only tabs (Timeline | Knowledge Base), without #home-flow.
                 mob_ctx = browser.new_context(viewport={"width": 390, "height": 844})
                 mob_ctx.add_cookies([{"name": "claire_session", "value": session, "url": base}])
                 mob_page = mob_ctx.new_page()
@@ -417,24 +417,9 @@ def test_e2e_user_home_proposal_b_mobile_tabs_note_compose_and_private_visitor(t
                 mob_page.locator("#botnav-home").wait_for(state="visible", timeout=10000)
                 mob_page.locator("#botnav-home").click()
                 mob_page.locator("#home-mobile-tabs").wait_for(state="visible", timeout=10000)
+                mob_page.locator("#uh-drawer-open-btn").wait_for(state="visible", timeout=10000)
+                assert mob_page.locator("#home-flow").count() == 0
                 mob_page.locator("#home-ap-timeline").wait_for(state="visible", timeout=10000)
-                mob_page.locator("#home-flow-mediate").wait_for(state="visible", timeout=10000)
-                flow_metrics = mob_page.evaluate(
-                    """(() => {
-                      const nav = document.getElementById('home-flow');
-                      const ids = ['home-flow-collect', 'home-flow-ingest', 'home-flow-mediate'];
-                      const rects = ids.map(id => {
-                        const r = document.getElementById(id).getBoundingClientRect();
-                        return { x: r.x, y: r.y, width: r.width, height: r.height };
-                      });
-                      return { overflow: nav.scrollWidth <= nav.clientWidth, rects };
-                    })()"""
-                )
-                b_collect, b_ingest, b_mediate = flow_metrics["rects"]
-                assert flow_metrics["overflow"] is True
-                assert b_collect["width"] > 0 and b_ingest["width"] > 0 and b_mediate["width"] > 0
-                assert abs(b_collect["y"] - b_ingest["y"]) <= 2 and abs(b_ingest["y"] - b_mediate["y"]) <= 2
-                assert b_collect["x"] < b_ingest["x"] < b_mediate["x"]
                 assert mob_page.locator("#home-ap-timeline").is_visible()
                 assert mob_page.locator("#home-facts").is_hidden()
                 mob_page.locator("#home-tab-kb").click()

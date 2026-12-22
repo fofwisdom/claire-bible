@@ -1822,7 +1822,19 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             _upsert_inbox_actor(client, event.actor, now_ts=now())
             client.commit()
             if found.state != answer_state:
-                notification_events.ap_follow_answered(settings.db_file, account_id=account.id, actor_iri=event.actor.iri, accepted=event.type == "Accept")
+                if event.type == "Accept":
+                    if event.actor.profile is not None and event.actor.profile.locked is not None:
+                        is_locked = bool(event.actor.profile.locked)
+                    elif _has_remote_actors_table(client):
+                        cached_actor = actors_store.get_remote_actor(client, event.actor.iri)
+                        is_locked = bool(cached_actor.locked) if cached_actor is not None else False
+                    else:
+                        is_locked = False
+                    # Only manual-approval accounts notify when they approve a follow request.
+                    if is_locked:
+                        notification_events.ap_follow_answered(settings.db_file, account_id=account.id, actor_iri=event.actor.iri, accepted=True, approved=True)
+                else:
+                    notification_events.ap_follow_answered(settings.db_file, account_id=account.id, actor_iri=event.actor.iri, accepted=False)
         finally:
             client.close()
         return InboxEventResponse(decision="accepted", reply=None, reason=None)
@@ -2543,7 +2555,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
                         # The owner removed the follow before the sidecar took the task.
                         client_store.ack_client_task(client, task.id, result="rejected", error_code="following_removed", now=now())
                         continue
-                    target = following.actor_iri or following.request
+                    target = following.actor_iri or task.target_iri or following.request
                 elif task.kind == "block":
                     block = blocks_store.get_block(client, task.account_id, task.ref_id) if task.ref_id is not None else None
                     if block is None:

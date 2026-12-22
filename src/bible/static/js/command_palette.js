@@ -302,16 +302,17 @@
     }
   }
 
-  function open(){
+  function open(prefill){
     if(!getElements()) return;
     if(dialogEl.open) return;
     // A page without a configuration (init) has the palette too: the events of the dialog are bound at the first open.
     bindDialogEvents();
-    inputEl.value = '';
+    inputEl.value = typeof prefill === 'string' ? prefill : '';
     lookupSeq++;
     lookup = {target: '', status: 'idle', data: null, error: ''};
     dialogEl.showModal();
     inputEl.focus();
+    if(inputEl.value) inputEl.setSelectionRange(inputEl.value.length, inputEl.value.length);
     refreshResults();
   }
 

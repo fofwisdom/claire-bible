@@ -1,6 +1,6 @@
 # Federation Implementation Reference
 
-Basis: `HEAD e4aa3d10` (`claire.db` v95, `client.db` v26, `auth.db` v12; prior phases FP1 to FP4, units GL1 to GL3, FS1 to FS7, FNU4 to FNU7, and contract 1.42). Readers: agents and operators who change or operate the Fedify sidecar federation.
+Basis: `claire.db` v98, `client.db` v27, `auth.db` v12 (prior phases FP1 to FP4, units GL1 to GL3, FS1 to FS7, FNU4 to FNU7, User Home ActivityPub lists/type-filtered timelines, and contract 1.42). Readers: agents and operators who change or operate the Fedify sidecar federation.
 
 Design principles: [`ACCOUNT_IDP_AND_FEDIFY_SIDECAR_INTEGRATION_DESIGN.md`](../design/ACCOUNT_IDP_AND_FEDIFY_SIDECAR_INTEGRATION_DESIGN.md) (phases FP1 to FP3), [`FEDERATION_REMOTE_READING_DESIGN.md`](../design/FEDERATION_REMOTE_READING_DESIGN.md) (phase FP4 and the work that waits), [`FEDERATION_GO_LIVE_DESIGN.md`](../design/FEDERATION_GO_LIVE_DESIGN.md) (units GL1 to GL4), [`FEDERATED_SERVER_MANAGEMENT_DESIGN.md`](../design/FEDERATED_SERVER_MANAGEMENT_DESIGN.md) (units FS1 to FS7), and [`PRIVATE_NETWORK_FEDERATION_DESIGN.md`](../design/PRIVATE_NETWORK_FEDERATION_DESIGN.md) (private network FQDN allowlist and contract 1.39). This document tells what the code does now. Section 13 lists choices that the code made in phases FP1 to FP3.
 
@@ -221,7 +221,7 @@ Answer of an inbox path, in this sequence:
 
 ### 4.4 Publishing: Task Poller, Objects, and the Outbox Collection (Unit FP3-3)
 
-**Task poller.** `sidecar/fedify/src/main.ts` calls `Sidecar.processOutboxTasks` each 5 seconds. One call takes 10 tasks at most from `GET /outbox-tasks`. When a call gets 10 tasks, the next call follows immediately. Only one poll runs at a time.
+**Task poller.** `sidecar/fedify/src/main.ts` calls `Sidecar.processOutboxTasks` each 5 seconds and immediately when Claire calls the HMAC-signed `POST /internal/wake` endpoint after committing an outbound task (concurrent wake signals coalesce into one follow-up pass). One call takes 10 tasks at most from `GET /outbox-tasks`. When a call gets 10 tasks, the next call follows immediately. Only one poll runs at a time.
 
 | Task | Activity | Activity ID |
 | :--- | :--- | :--- |
@@ -1153,8 +1153,8 @@ Design: [`FEDERATION_REMOTE_READING_DESIGN.md`](../design/FEDERATION_REMOTE_READ
 
 Flow:
 
-1. `POST /api/federation/following` with `{"target": "@name@host"}` or an actor IRI. Only an account that is an actor can follow (409 `not_actor`), regardless of `profile_public` (Section 3.1). A target on a blocked domain is 400 `blocked_domain`; a value that is not a handle or an IRI is 400 `invalid_target`; at `following_limit` the answer is 409 `following_limit`. A new follow is `pending` and gets a `follow` task in the same transaction (202). The same request again gives the same follow (200).
-2. The sidecar takes the task (`GET /client-tasks`), resolves the target with WebFinger or a fetch signed by the actor, refuses an actor on a blocked domain (`blocked_domain`) or an actor of an unknown type, sends `Follow` with the ID `{actor}#follows/{following_id}`, and acknowledges with the resolved actor. Claire checks the domain blocks and the availability again and stores the actor; a second follow of the same actor is rejected (`already_following`), and a follow of an actor on an `unavailable` server is rejected (`server_unavailable`, Section 29.4).
+1. `POST /api/federation/following` with `{"target": "@name@host"}` or an actor IRI. Only an account that is an actor can follow (409 `not_actor`), regardless of `profile_public` (Section 3.1). A target on a blocked domain is 400 `blocked_domain`; a value that is not a handle or an IRI is 400 `invalid_target`; at `following_limit` the answer is 409 `following_limit`. It resolves any local active actor or cached `federation_remote_actors` entry to return `locked` (`true`/`false`/`null`) and store the canonical actor IRI on `federation_client_outbox.target_iri` (keeping `federation_following.actor_iri` unset until ack). A new follow is `pending` and gets a `follow` task in the same transaction (202), followed by a non-blocking HMAC-signed `POST /internal/wake` to the sidecar. The same request again gives the same follow (200).
+2. The sidecar takes the task (`GET /client-tasks`, which returns `following.actor_iri or task.target_iri or following.request` so cached/local targets skip WebFinger), resolves the target with WebFinger or a fetch signed by the actor, refuses an actor on a blocked domain (`blocked_domain`) or an actor of an unknown type, sends `Follow` with the ID `{actor}#follows/{following_id}`, and acknowledges with the resolved actor. Claire checks the domain blocks and the availability again and stores the actor; a second follow of the same actor is rejected (`already_following`), and a follow of an actor on an `unavailable` server is rejected (`server_unavailable`, Section 29.4).
 3. An `Accept` or a `Reject` whose `object_iri` is that follow ID, from the same actor, changes the state to `accepted` or `rejected` (RT1: the sidecar does not fetch the object). An answer to another activity is ignored.
 4. `DELETE /api/federation/following/{id}` deletes the follow and makes an `undo_follow` task when the remote server got the `Follow`. The sidecar sends `Undo` with the ID `{actor}#follows/{id}/undo`. Received items stay.
 5. A new rule `suspend` deletes the follows of the domain and its subdomains and makes no `undo_follow` task (Section 29.5).
@@ -2500,7 +2500,10 @@ The paths, the parameters, and the entities are those of the documentation of th
 | `POST /api/v1/accounts/{id}/follow`, `.../unfollow` | `write:follows` | `POST /api/federation/following` with the actor address, or `DELETE /api/federation/following/{id}` (Section 17). A new follow is `requested` until the other server answers. |
 | `POST /api/v1/accounts/{id}/block`, `.../unblock` | `write:blocks` | `POST` / `DELETE /api/account/federation/blocks*` (`FNU7`), returning the updated `Relationship`. |
 | `GET /api/v1/blocks` | `read:blocks` | Paginated list of blocked `Account` entities (`FNU7`). |
-| `GET /api/v1/timelines/home` | `read:statuses` | The home stream (`in_timeline` = 1), with `limit` (20, 40 at most), `max_id`, `since_id`, `min_id`, and the `Link` header |
+| `GET /api/v1/timelines/home` | `read:statuses` | The home stream (`in_timeline` = 1), excluding authors in `exclusive` lists, with `limit` (20, 40 at most), `max_id`, `since_id`, `min_id`, and the `Link` header |
+| `GET /api/v1/timelines/list/{list_id}` | `read:lists` | One curated list timeline, enforcing the list `replies_policy` (`followed`, `list`, `none`) and excluding `visibility='kb'` |
+| `GET /api/v1/timelines/tag/{hashtag}` | `read:statuses` | Stored timeline items matching the normalized lowercase hashtag in `federation_timeline_items.tags_json`, excluding `visibility='kb'` |
+| `GET/POST /api/v1/lists`, `GET/PUT/DELETE /api/v1/lists/{list_id}`, `GET/POST/DELETE /api/v1/lists/{list_id}/accounts`, `GET /api/v1/accounts/{account_id}/lists` | `read:lists`, `write:lists` | Curated actor lists (`id`, `title`, `replies_policy`, `exclusive`) and list membership delegated through `/api/federation/lists*` (`client.db` v27) |
 | `GET /api/v1/conversations`, `POST /api/v1/conversations/{id}/read`, `DELETE /api/v1/conversations/{id}` | `read:statuses`, `write:statuses` | Direct-message conversations grouped from `visibility='direct'` timeline items (`FNU7`). |
 | `GET /api/v1/bookmarks`, `GET /api/v1/favourites` | `read:bookmarks`, `read:favourites` | The starred items; the items with a favourite of the caller |
 | `GET /api/v1/statuses/{id}` | `read:statuses` | One `Status` |
@@ -2518,7 +2521,7 @@ The paths, the parameters, and the entities are those of the documentation of th
 | `GET /api/v2/search` | `read:search` | For a text that is one full handle or one `https` address: the result of the fediverse lookup. For another text: the accounts of this server with a public profile whose USERNAME or name starts with the text. `hashtags` is empty. |
 | `GET /api/v1/preferences` | `read:accounts` | The defaults of a new post: public, the first preferred language |
 | `GET /api/v1/custom_emojis` | None | `[]` |
-| `GET /api/v1/filters`, `/api/v2/filters`, `/api/v1/lists`, `/api/v1/announcements`, `/api/v1/follow_requests`, `/api/v2/suggestions`, `/api/v1/trends/tags`, `/api/v1/trends/statuses`, `/api/v1/trends/links` | Each token | `[]`: Claire has none of these for each account |
+| `GET /api/v1/filters`, `/api/v2/filters`, `/api/v1/announcements`, `/api/v1/follow_requests`, `/api/v2/suggestions`, `/api/v1/trends/tags`, `/api/v1/trends/statuses`, `/api/v1/trends/links` | Each token | `[]`: Claire has none of these for each account |
 
 A refusal of a rule of Claire in a change keeps its status and has the error code of Claire as the text (for example 400 `{"error": "content_too_long"}`, 409 `{"error": "not_actor"}`, 400 `{"error": "blocked_domain"}`).
 
@@ -2546,7 +2549,7 @@ Code: `src/claire/api/mastodon_api/entities.py::Builder`. The builder reads stor
 
 ### 41.8 Limits
 
-- No streaming route (the server data name `wss://{host}`, the documented place; a connection gets 404), no push, no public timeline of the server (`GET /api/v1/timelines/public` gives 404), no lists, filters, mutes, or scheduled posts (`FNU7` added `unlisted`, `update_credentials`, `/api/v1/conversations*`, expanded `notifications`, `pin`/`unpin`/`?pinned=true`, and `block`/`unblock`/`blocks`).
+- No streaming route (the server data name `wss://{host}`, the documented place; a connection gets 404), no push, no public timeline of the server (`GET /api/v1/timelines/public` gives 404), no filters, mutes, or scheduled posts (`FNU7` added `unlisted`, `update_credentials`, `/api/v1/conversations*`, expanded `notifications`, `pin`/`unpin`/`?pinned=true`, and `block`/`unblock`/`blocks`; `client.db` v27 added `/api/v1/lists*`, `/api/v1/accounts/{id}/lists`, `/api/v1/timelines/list/{id}`, and `/api/v1/timelines/tag/{hashtag}`).
 - An author of another server falls back to the neutral avatar only when no `federation_remote_actors` avatar has been cached.
 - A client application in a browser on another origin cannot use the API (the CORS policy of [`API_HTTP_CONTRACT.md`](API_HTTP_CONTRACT.md)).
 - A note needs text (Section 25): a status with media files and no text gives 400 `empty_content`.
@@ -2619,3 +2622,25 @@ Design: [`FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`](../design/FEDIFY_NAT
   - `POST /api/v1/statuses/{id}/pin`, `POST /api/v1/statuses/{id}/unpin`, `Status.pinned`, `GET /api/v1/accounts/{id}/statuses?pinned=true`, and `/api/v2/instance` `configuration.accounts.max_pinned_statuses = 5`.
   - `POST /api/v1/accounts/{id}/block`, `POST /api/v1/accounts/{id}/unblock`, `GET /api/v1/blocks`, and `Relationship.blocking`.
 - **Tests**: `tests/test_schema_v94_fnu7.py`, `tests/test_client_db.py`, `tests/test_media_proxy.py`, `tests/test_federation_portable_migration.py`, `tests/test_mastodon_api.py`, `tests/test_federation_routes.py`, `tests/test_federation_note_routes.py`, `tests/test_syndication_audience_leaks.py`.
+
+## 44. User Home Type-Filtered Timelines, Curated Lists, and Social BFF Endpoints (`client.db` v27)
+
+Data: `client.db` v27 (`src/claire/store/client_db.py::_migrate_v27`, `src/claire/store/federation_lists.py::ensure_schema`). `claire.db` and Contract `1.42` do not change.
+
+- **Schema (`client.db` v27)**:
+  - `federation_lists` (`id`, `account_id`, `title`, `replies_policy` in `followed|list|none`, `exclusive` 0/1, `created_at`, `updated_at`; max 50 lists per account).
+  - `federation_list_members` (`list_id`, `account_id`, `actor_iri`, `added_at`; max 500 members per list).
+  - `federation_saved_views` (`id`, `account_id`, `title`, `view_kind` in `filter|tag|actor`, `config_json`, `position`, `created_at`, `updated_at`; max 30 social saved views per account).
+  - `federation_timeline_items.tags_json`: normalized lowercase hashtags copied from `federation_notes.tags` on own notes and extracted from `rel="tag"` / `class="hashtag"` anchor elements in inbound ActivityPub `content_html` (`src/claire/store/federation_client.py::extract_html_hashtags`, `src/claire/store/federation_client.py::normalize_tags`), backfilled on v26 to v27 upgrade.
+  - `src/claire/store/client_db.py::purge_account` removes all list, membership, and saved-view rows for a deleted account; `src/claire/federation/server_purge.py::suspend_cleanup` and `src/claire/federation/server_purge.py::purge_server` delete matching remote `federation_list_members` and actor `federation_saved_views`.
+- **Public User Home Outbox (`src/claire/accounts/user_home.py`)**:
+  - `GET /@{username}/home-profile` adds `actor.pinned_count` and public-only `actor.featured_tags` (`[{"name", "count"}]`).
+  - `GET /@{username}/home-timeline` serializes `media`, `poll` (with live tally; `own_votes` only when the signed-in reader is the account owner), `pinned`, `pinned_at`, and `visibility` (`public` or `unlisted` only), and accepts `kind` in `all|note|article|media|poll|reply|quote|pinned`, `exclude_replies=0|1`, and `tag=<hashtag>`. Non-public (`followers`, `direct`, `kb`) notes remain strictly excluded (`RD11`/`FNU6`).
+- **Owner Social BFF Endpoints (`src/claire/api/accounts_routes/federation.py`, `src/claire/api/accounts_routes/federation_lists.py`)**:
+  - `GET /api/federation/timeline` adds composable `kind` (`all|note|article|poll|media|reply|boost|quote`), `favourited=0|1`, `boosted=0|1`, `list_id=<id>`, `include_exclusive=0|1` (default `0` excludes `exclusive` list members from Home), `tag=<hashtag>`, `author=` cursor pagination (`max_id`) and filters, `tags` on item views, and `counts` keys `media`, `polls`, `articles`, `favourited`, `direct_unread`, and `pending_quotes`.
+  - Lists CRUD: `GET`/`POST /api/federation/lists` (optional `?member=<actor_iri>`), `GET`/`PATCH`/`DELETE /api/federation/lists/{list_id}`, `GET`/`POST`/`DELETE /api/federation/lists/{list_id}/members` (requires an accepted or pending follow; `422 actor_not_followed`).
+  - Saved social views CRUD: `GET`/`POST /api/federation/saved-views`, `PATCH`/`DELETE /api/federation/saved-views/{view_id}`.
+  - Thin BFF wrappers over existing client stores: `GET /api/federation/conversations`, `POST /api/federation/conversations/{conversation_id}/read`, `DELETE /api/federation/conversations/{conversation_id}`, `GET /api/federation/activity`, and `GET`/`POST /api/federation/markers`.
+- **Mastodon API Parity (`src/claire/api/mastodon_api/routes.py`, `src/claire/api/mastodon_api/entities.py`)**:
+  - Replaces the `GET /api/v1/lists` stub and adds `/api/v1/lists/{list_id}`, `/api/v1/lists/{list_id}/accounts`, `/api/v1/accounts/{account_id}/lists`, `/api/v1/timelines/list/{list_id}`, `/api/v1/timelines/tag/{hashtag}`, `exclusive` list exclusion on `/api/v1/timelines/home`, and `Status.tags`. All list writes delegate via `_internal` to `/api/federation/lists*`, and `visibility='kb'` stays excluded.
+- **Tests**: `tests/test_federation_lists.py`, `tests/test_route_surface_contract.py`, `tests/test_api_security.py`, `tests/test_mastodon_api.py`, `tests/test_e2e_federation_client.py`.

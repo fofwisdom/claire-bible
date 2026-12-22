@@ -19,23 +19,30 @@ import sqlite3
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from html.parser import HTMLParser
 from typing import Any, Literal
+
+from ..federation import notes as note_text
 
 __all__ = [
     "FOLLOWING_STATES",
     "READING_DEFAULTS",
     "READING_RANGES",
     "READING_SETTING_KEY",
+    "TIMELINE_KINDS",
     "Following",
     "ReadingSettingsError",
     "active_following_for_target",
     "add_following",
     "count_following",
     "expired_item_ids",
+    "extract_html_hashtags",
     "following_by_actor_iris",
     "get_following",
     "get_reading_settings",
+    "list_author_items",
     "list_following",
+    "normalize_tags",
     "stored_actor_profile",
     "stored_actor_profiles",
     "CONTRACT_CLIENT_KINDS",
@@ -466,6 +473,72 @@ def follows_on_domain(conn: sqlite3.Connection, domain: str) -> list[Following]:
 # Section 6.3: the limits of one object. A larger event is refused (``too_large``).
 TIMELINE_CONTENT_MAX_BYTES = 64 * 1024
 TIMELINE_MAX_ATTACHMENTS = 8
+TIMELINE_KINDS: tuple[str, ...] = ("all", "note", "article", "poll", "media", "reply", "boost", "quote")
+_TIMELINE_MAX_TAGS = 64
+
+
+class _HashtagHTMLParser(HTMLParser):
+    """Extract hashtag names from ActivityPub HTML anchor tags marked with ``rel="tag"`` or ``class="hashtag"``."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._stack: list[list[str]] = []
+        self.tags: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() != "a":
+            return
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+        rels = set(attr_map.get("rel", "").lower().split())
+        classes = set(attr_map.get("class", "").lower().split())
+        if "tag" in rels or "hashtag" in classes:
+            self._stack.append([])
+
+    def handle_data(self, data: str) -> None:
+        if self._stack:
+            self._stack[-1].append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() == "a" and self._stack:
+            text = "".join(self._stack.pop()).strip()
+            if text:
+                self.tags.append(text)
+
+
+def extract_html_hashtags(content_html: str) -> list[str]:
+    """Extract normalized lowercase hashtag names from ActivityPub ``content_html``."""
+    if not content_html or "<" not in content_html:
+        return []
+    parser = _HashtagHTMLParser()
+    try:
+        parser.feed(content_html)
+        parser.close()
+    except Exception:
+        return []
+    return normalize_tags(parser.tags)
+
+
+def normalize_tags(raw_tags: Sequence[Any] | None, content_html: str = "") -> list[str]:
+    """Normalize and deduplicate hashtag names from explicit tags and optional ActivityPub HTML."""
+    out: list[str] = []
+    seen: set[str] = set()
+    candidates: list[Any] = list(raw_tags) if raw_tags else []
+    if content_html:
+        candidates.extend(extract_html_hashtags(content_html))
+    for raw in candidates:
+        if not isinstance(raw, str):
+            continue
+        cleaned = raw.strip().lstrip("#\uff03")
+        if not cleaned or len(cleaned) > note_text.NOTE_HASHTAG_MAX_CHARS or any(ord(c) <= 32 for c in cleaned):
+            continue
+        norm = note_text.normalize_hashtag(cleaned)
+        if not norm or not any(ch.isalpha() for ch in norm) or norm in seen:
+            continue
+        seen.add(norm)
+        out.append(norm)
+        if len(out) >= _TIMELINE_MAX_TAGS:
+            break
+    return out
 
 
 def accepted_following_iris(conn: sqlite3.Connection, account_id: int) -> list[str]:
@@ -628,6 +701,7 @@ def _item_values(item: dict[str, Any]) -> dict[str, Any]:
         "visibility": item.get("visibility") if item.get("visibility") in ("public", "unlisted", "followers", "direct", "kb") else "public",
         "target_kb_iri": item.get("target_kb_iri"),
         "direct_recipients_json": json.dumps(list(item.get("direct_recipients") or []), ensure_ascii=False),
+        "tags_json": json.dumps(normalize_tags(item.get("tags"), item.get("content_html") or ""), ensure_ascii=False),
     }
 
 
@@ -739,7 +813,7 @@ def count_private_messages(conn: sqlite3.Connection, account_id: int) -> int:
 
 # --- Timeline of the owner (Sections 5.3 and 8, unit FP4-5) ----------------
 
-_TIMELINE_COLUMNS = "id, account_id, object_iri, url, object_type, author_iri, author_json, announced_by_iri, announced_by_json, name, summary, sensitive, content_html, language, attachments_json, context_iri, in_reply_to_iri, in_timeline, published_at, updated_at, received_at, unread, starred, linked_kb_id, linked_doc_id, mention, quote_of_iri, filled, quote_authorized, poll_json, visibility, target_kb_iri, direct_recipients_json"
+_TIMELINE_COLUMNS = "id, account_id, object_iri, url, object_type, author_iri, author_json, announced_by_iri, announced_by_json, name, summary, sensitive, content_html, language, attachments_json, context_iri, in_reply_to_iri, in_timeline, published_at, updated_at, received_at, unread, starred, linked_kb_id, linked_doc_id, mention, quote_of_iri, filled, quote_authorized, poll_json, visibility, target_kb_iri, direct_recipients_json, tags_json"
 TimelineFilter = Literal["unread", "starred", "mention"]
 # The thread view shows this number of items at most. The thread fetch of FP4-6 has its own limit (``context_max_items``).
 TIMELINE_THREAD_MAX = 200
@@ -784,6 +858,8 @@ class TimelineItem:
     visibility: str = "public"
     target_kb_iri: str | None = None
     direct_recipients: list[str] = field(default_factory=list)
+    # Normalized lowercase hashtags extracted from own notes or inbound ActivityPub HTML (client.db version 27).
+    tags: list[str] = field(default_factory=list)
 
 
 def _timeline_item(row: sqlite3.Row | tuple) -> TimelineItem:
@@ -792,6 +868,15 @@ def _timeline_item(row: sqlite3.Row | tuple) -> TimelineItem:
     vis = str(raw_vis) if raw_vis in ("public", "unlisted", "followers", "direct", "kb") else "public"
     raw_kb_iri = v[31] if len(v) > 31 else None
     raw_direct = v[32] if len(v) > 32 else None
+    raw_tags = v[33] if len(v) > 33 else None
+    parsed_tags: list[str] = []
+    if raw_tags:
+        try:
+            loaded_tags = json.loads(raw_tags)
+            if isinstance(loaded_tags, list):
+                parsed_tags = [str(t) for t in loaded_tags if isinstance(t, str)]
+        except ValueError:
+            parsed_tags = []
     return TimelineItem(
         id=int(v[0]), account_id=int(v[1]), object_iri=str(v[2]), url=v[3], object_type=str(v[4]), author_iri=str(v[5]), author=json.loads(v[6]), announced_by_iri=v[7], announced_by=None if v[8] is None else json.loads(v[8]),
         name=v[9], summary=v[10], sensitive=bool(v[11]), content_html=str(v[12]), language=v[13], attachments=json.loads(v[14]), context_iri=v[15], in_reply_to_iri=v[16], in_timeline=bool(v[17]),
@@ -800,6 +885,7 @@ def _timeline_item(row: sqlite3.Row | tuple) -> TimelineItem:
         visibility=vis,
         target_kb_iri=None if raw_kb_iri is None else str(raw_kb_iri),
         direct_recipients=json.loads(raw_direct) if raw_direct else [],
+        tags=parsed_tags,
     )
 
 
@@ -810,18 +896,63 @@ def _filter_sql(filters: tuple[str, ...]) -> str:
     return "".join(f" AND {name}=1" for name in filters)
 
 
-def list_timeline(conn: sqlite3.Connection, account_id: int, *, limit: int, max_id: int | None = None, filters: tuple[str, ...] = (), min_id: int | None = None, since_id: int | None = None, visibility: str | None = None, exclude_kb: bool = False, target_kb_iri: str | None = None) -> list[TimelineItem]:
+def _kind_sql(kind: str | None) -> str:
+    if kind is None or kind == "all":
+        return ""
+    mapping = {
+        "note": " AND object_type='Note' AND announced_by_iri IS NULL",
+        "article": " AND object_type='Article'",
+        "poll": " AND poll_json IS NOT NULL",
+        "media": " AND attachments_json != '[]' AND attachments_json != ''",
+        "reply": " AND in_reply_to_iri IS NOT NULL",
+        "boost": " AND announced_by_iri IS NOT NULL",
+        "quote": " AND quote_of_iri IS NOT NULL",
+    }
+    clause = mapping.get(kind)
+    if clause is None:
+        raise ValueError(f"unknown timeline kind: {kind!r}")
+    return clause
+
+
+def _normalize_tag_filter(tag: str) -> str:
+    cleaned = tag.strip().lstrip("#\uff03")
+    norm = note_text.normalize_hashtag(cleaned)
+    if not norm or len(norm) > note_text.NOTE_HASHTAG_MAX_CHARS:
+        raise ValueError(f"invalid tag filter: {tag!r}")
+    return norm
+
+
+def list_timeline(
+    conn: sqlite3.Connection,
+    account_id: int,
+    *,
+    limit: int,
+    max_id: int | None = None,
+    filters: tuple[str, ...] = (),
+    min_id: int | None = None,
+    since_id: int | None = None,
+    visibility: str | None = None,
+    exclude_kb: bool = False,
+    target_kb_iri: str | None = None,
+    kind: str | None = None,
+    favourited: bool | None = None,
+    boosted: bool | None = None,
+    tag: str | None = None,
+    list_id: int | None = None,
+    own_actor_iri: str | None = None,
+    exclude_exclusive_lists: bool = False,
+) -> list[TimelineItem]:
     """The items of the timeline of the account (``in_timeline`` = 1), newest first by ID. ``max_id`` gives the items with a lower ID (cursor, RD18).
 
     ``since_id`` gives only the items with a higher ID, the newest of them first. ``min_id`` gives the items with a higher ID that are nearest to it (the page directly above the cursor), also newest first in the result. These two are the cursors of the Mastodon-compatible client API (unit FNU5); the pages of Claire use ``max_id`` only.
 
-    The filter ``starred`` also gives the starred items outside the home stream: a bookmark of a post that a page showed by its address (USER_HOME_ACTIVITYPUB_DESIGN.md Section 5) is an item with ``in_timeline`` = 0.
+    The filters ``starred`` and ``favourited=True`` also give items outside the home stream: a bookmark or favourite of a post that a page showed by its address (USER_HOME_ACTIVITYPUB_DESIGN.md Section 5) is an item with ``in_timeline`` = 0.
     """
     if limit < 1:
         raise ValueError("limit must be more than 0")
     if visibility is not None and visibility not in ("public", "unlisted", "followers", "direct", "kb"):
         raise ValueError(f"unknown visibility filter: {visibility!r}")
-    cursor = ""
+    cursor = _kind_sql(kind)
     params: list[Any] = [account_id]
     if visibility is not None:
         cursor += " AND visibility=?"
@@ -831,34 +962,140 @@ def list_timeline(conn: sqlite3.Connection, account_id: int, *, limit: int, max_
     if target_kb_iri is not None:
         cursor += " AND target_kb_iri=?"
         params.append(target_kb_iri)
+    if favourited is not None:
+        cursor += " AND favourited=?"
+        params.append(1 if favourited else 0)
+    if boosted is not None:
+        cursor += " AND boosted=?"
+        params.append(1 if boosted else 0)
+    if tag is not None:
+        norm_tag = _normalize_tag_filter(tag)
+        cursor += " AND EXISTS (SELECT 1 FROM json_each(federation_timeline_items.tags_json) WHERE value=?)"
+        params.append(norm_tag)
+    if list_id is not None:
+        list_row = conn.execute("SELECT replies_policy FROM federation_lists WHERE id=? AND account_id=?", (list_id, account_id)).fetchone()
+        if list_row is None:
+            return []
+        policy = str(list_row[0])
+        cursor += " AND COALESCE(announced_by_iri, author_iri) IN (SELECT actor_iri FROM federation_list_members WHERE list_id=? AND account_id=?)"
+        params.extend([list_id, account_id])
+        if policy == "none":
+            cursor += " AND in_reply_to_iri IS NULL"
+        elif policy == "list":
+            if own_actor_iri:
+                cursor += (
+                    " AND (in_reply_to_iri IS NULL OR EXISTS ("
+                    "SELECT 1 FROM federation_timeline_items p WHERE p.account_id=? AND p.object_iri=federation_timeline_items.in_reply_to_iri "
+                    "AND (p.author_iri=federation_timeline_items.author_iri OR p.author_iri=? OR p.author_iri IN (SELECT actor_iri FROM federation_list_members WHERE list_id=? AND account_id=?))"
+                    "))"
+                )
+                params.extend([account_id, own_actor_iri, list_id, account_id])
+            else:
+                cursor += (
+                    " AND (in_reply_to_iri IS NULL OR EXISTS ("
+                    "SELECT 1 FROM federation_timeline_items p WHERE p.account_id=? AND p.object_iri=federation_timeline_items.in_reply_to_iri "
+                    "AND (p.author_iri=federation_timeline_items.author_iri OR p.author_iri IN (SELECT actor_iri FROM federation_list_members WHERE list_id=? AND account_id=?))"
+                    "))"
+                )
+                params.extend([account_id, list_id, account_id])
+    elif exclude_exclusive_lists:
+        cursor += " AND COALESCE(announced_by_iri, author_iri) NOT IN (SELECT m.actor_iri FROM federation_list_members m JOIN federation_lists l ON l.id = m.list_id WHERE l.account_id=? AND l.exclusive=1)"
+        params.append(account_id)
     for clause, value in ((" AND id<?", max_id), (" AND id>?", since_id), (" AND id>?", min_id)):
         if value is not None:
             cursor += clause
             params.append(value)
-    stream = "" if "starred" in filters else " AND in_timeline=1"
+    stream = "" if ("starred" in filters or favourited is True) else " AND in_timeline=1"
     order = "ASC" if min_id is not None else "DESC"
     rows = conn.execute(f"SELECT {_TIMELINE_COLUMNS} FROM federation_timeline_items WHERE account_id=?{stream}{_filter_sql(filters)}{cursor} ORDER BY id {order} LIMIT ?", (*params, limit)).fetchall()
     items = [_timeline_item(r) for r in rows]
     return items[::-1] if min_id is not None else items
 
 
-def list_author_items(conn: sqlite3.Connection, account_id: int, author_iri: str, *, limit: int, public_only: bool = False, exclude_kb: bool = False) -> list[TimelineItem]:
+def list_author_items(
+    conn: sqlite3.Connection,
+    account_id: int,
+    author_iri: str,
+    *,
+    limit: int,
+    max_id: int | None = None,
+    filters: tuple[str, ...] = (),
+    visibility: str | None = None,
+    kind: str | None = None,
+    favourited: bool | None = None,
+    boosted: bool | None = None,
+    tag: str | None = None,
+    public_only: bool = False,
+    exclude_kb: bool = False,
+) -> list[TimelineItem]:
     """The items of one author for the account, also the items outside the home stream (the posts of the fill after a follow, DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.13 rule 6), newest first by ``published``."""
     if limit < 1:
         raise ValueError("limit must be more than 0")
-    vis = " AND visibility IN ('public', 'unlisted')" if public_only else (" AND visibility!='kb'" if exclude_kb else "")
-    rows = conn.execute(f"SELECT {_TIMELINE_COLUMNS} FROM federation_timeline_items WHERE account_id=? AND author_iri=? AND announced_by_iri IS NULL{vis} ORDER BY COALESCE(published_at, received_at) DESC, id DESC LIMIT ?", (account_id, author_iri, limit)).fetchall()
+    if visibility is not None and visibility not in ("public", "unlisted", "followers", "direct", "kb"):
+        raise ValueError(f"unknown visibility filter: {visibility!r}")
+    clauses = _filter_sql(filters) + _kind_sql(kind)
+    params: list[Any] = [account_id, author_iri]
+    if public_only:
+        clauses += " AND visibility IN ('public', 'unlisted')"
+    elif visibility is not None:
+        clauses += " AND visibility=?"
+        params.append(visibility)
+    elif exclude_kb:
+        clauses += " AND visibility!='kb'"
+    if favourited is not None:
+        clauses += " AND favourited=?"
+        params.append(1 if favourited else 0)
+    if boosted is not None:
+        clauses += " AND boosted=?"
+        params.append(1 if boosted else 0)
+    if tag is not None:
+        norm_tag = _normalize_tag_filter(tag)
+        clauses += " AND EXISTS (SELECT 1 FROM json_each(federation_timeline_items.tags_json) WHERE value=?)"
+        params.append(norm_tag)
+    if max_id is not None:
+        cursor_row = conn.execute("SELECT COALESCE(published_at, received_at), id FROM federation_timeline_items WHERE account_id=? AND id=?", (account_id, max_id)).fetchone()
+        if cursor_row is not None:
+            clauses += " AND (COALESCE(published_at, received_at) < ? OR (COALESCE(published_at, received_at) = ? AND id < ?))"
+            params.extend([float(cursor_row[0]), float(cursor_row[0]), int(cursor_row[1])])
+        else:
+            clauses += " AND id < ?"
+            params.append(max_id)
+    rows = conn.execute(f"SELECT {_TIMELINE_COLUMNS} FROM federation_timeline_items WHERE account_id=? AND author_iri=? AND announced_by_iri IS NULL{clauses} ORDER BY COALESCE(published_at, received_at) DESC, id DESC LIMIT ?", (*params, limit)).fetchall()
     return [_timeline_item(r) for r in rows]
 
 
 def count_timeline(conn: sqlite3.Connection, account_id: int) -> dict[str, int]:
-    """The numbers of the stage bar: the items of the timeline, the unread ones, the starred ones (also those outside the home stream, as in ``list_timeline``), the mentions, the items that the owner took into a theme, and the non-public messages that got an automatic notice (FP4-8)."""
+    """The numbers of the stage bar and User Home sidebar counters."""
     row = conn.execute(
-        "SELECT COUNT(*), COALESCE(SUM(unread), 0), COALESCE(SUM(mention), 0), COALESCE(SUM(mention AND unread), 0), COALESCE(SUM(linked_doc_id IS NOT NULL), 0) FROM federation_timeline_items WHERE account_id=? AND in_timeline=1",
+        "SELECT COUNT(*), COALESCE(SUM(unread), 0), COALESCE(SUM(mention), 0), COALESCE(SUM(mention AND unread), 0), "
+        "COALESCE(SUM(linked_doc_id IS NOT NULL), 0), "
+        "COALESCE(SUM(attachments_json != '[]' AND attachments_json != ''), 0), "
+        "COALESCE(SUM(poll_json IS NOT NULL), 0), "
+        "COALESCE(SUM(object_type='Article'), 0) "
+        "FROM federation_timeline_items WHERE account_id=? AND in_timeline=1",
         (account_id,),
     ).fetchone()
     starred = conn.execute("SELECT COUNT(*) FROM federation_timeline_items WHERE account_id=? AND starred=1", (account_id,)).fetchone()
-    return {"total": int(row[0]), "unread": int(row[1]), "starred": int(starred[0]), "mentions": int(row[2]), "unread_mentions": int(row[3]), "ingested": int(row[4]), "private_messages": count_private_messages(conn, account_id)}
+    favourited = conn.execute("SELECT COUNT(*) FROM federation_timeline_items WHERE account_id=? AND favourited=1", (account_id,)).fetchone()
+    direct_unread = conn.execute("SELECT COUNT(*) FROM federation_timeline_items WHERE account_id=? AND visibility='direct' AND unread=1", (account_id,)).fetchone()
+    pending_quotes = 0
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='federation_quote_authorizations'").fetchone() is not None:
+        pending_quotes = int(conn.execute("SELECT COUNT(*) FROM federation_quote_authorizations WHERE account_id=? AND state='pending'", (account_id,)).fetchone()[0])
+    return {
+        "total": int(row[0]),
+        "unread": int(row[1]),
+        "starred": int(starred[0]),
+        "mentions": int(row[2]),
+        "unread_mentions": int(row[3]),
+        "ingested": int(row[4]),
+        "private_messages": count_private_messages(conn, account_id),
+        "media": int(row[5]),
+        "polls": int(row[6]),
+        "articles": int(row[7]),
+        "favourited": int(favourited[0]),
+        "direct_unread": int(direct_unread[0]),
+        "pending_quotes": pending_quotes,
+    }
 
 
 def get_timeline_item(conn: sqlite3.Connection, account_id: int, item_id: int) -> TimelineItem | None:

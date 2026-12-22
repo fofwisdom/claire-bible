@@ -761,3 +761,35 @@ Deno.test("Fedify debugger dashboard /__debug__ is disabled by default and enabl
     else Deno.env.set("CLAIRE_FEDIFY_DEBUG", prev);
   }
 });
+
+Deno.test("POST /internal/wake enforces method, HMAC signature, replay protection, and triggers onWake", async () => {
+  const fake = fakeClaire();
+  let woke = 0;
+  const api = new InternalApi({ key: KEY, transport: fake.transport, now: () => fake.now });
+  const sidecar = new Sidecar({ api, kv: new MemoryKvStore(), serviceKey: KEY, now: () => fake.now, onWake: () => { woke += 1; } });
+  try {
+    const wrongMethod = await sidecar.handle(new Request(`${LISTEN}/internal/wake`, { method: "GET" }));
+    assert.equal(wrongMethod.status, 405);
+
+    const unsigned = await sidecar.handle(new Request(`${LISTEN}/internal/wake`, { method: "POST" }));
+    assert.equal(unsigned.status, 401);
+    assert.equal(woke, 0);
+
+    const headers = await signedHeaders(KEY, AUDIENCE_SIDECAR, "POST", "/internal/wake", new Uint8Array(), fake.now);
+    const badAudience = await signedHeaders(KEY, AUDIENCE_FEDERATION_API, "POST", "/internal/wake", new Uint8Array(), fake.now);
+    const wrongAudRes = await sidecar.handle(new Request(`${LISTEN}/internal/wake`, { method: "POST", headers: badAudience }));
+    assert.equal(wrongAudRes.status, 401);
+    assert.equal(woke, 0);
+
+    const ok = await sidecar.handle(new Request(`${LISTEN}/internal/wake`, { method: "POST", headers }));
+    assert.equal(ok.status, 202);
+    assert.deepEqual(await ok.json(), { woke: true });
+    assert.equal(woke, 1);
+
+    const replay = await sidecar.handle(new Request(`${LISTEN}/internal/wake`, { method: "POST", headers }));
+    assert.equal(replay.status, 401);
+    assert.equal(woke, 1);
+  } finally {
+    sidecar.close();
+  }
+});

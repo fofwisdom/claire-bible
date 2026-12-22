@@ -37,11 +37,13 @@ from ...store import db as dbm
 from ...store import federation as federation_store
 from ...store import federation_blocks as blocks_store
 from ...store import federation_client as client_store
+from ...store import federation_lists as lists_store
 from ...store import federation_notes as notes_store
 from ...store import federation_polls as polls_store
 from ...store import mastodon_api as api_store
 from .. import federation_routes
 from ..accounts_routes import federation as federation_account_routes
+from ..accounts_routes import federation_lists as federation_list_routes
 from ..accounts_routes import federation_lookup, federation_moderation, federation_notes, federation_profile
 from ..accounts_routes.common import AccountsContext, open_client_db, open_db
 from ..accounts_routes.console_federation_panels import actor_state
@@ -165,11 +167,14 @@ ROUTE_KEYS: tuple[tuple[str, str], ...] = (
     ("GET", "/api/v1/accounts/{account_id}/statuses"),
     ("GET", "/api/v1/accounts/{account_id}/followers"),
     ("GET", "/api/v1/accounts/{account_id}/following"),
+    ("GET", "/api/v1/accounts/{account_id}/lists"),
     ("POST", "/api/v1/accounts/{account_id}/follow"),
     ("POST", "/api/v1/accounts/{account_id}/unfollow"),
     ("POST", "/api/v1/accounts/{account_id}/block"),
     ("POST", "/api/v1/accounts/{account_id}/unblock"),
     ("GET", "/api/v1/timelines/home"),
+    ("GET", "/api/v1/timelines/list/{list_id}"),
+    ("GET", "/api/v1/timelines/tag/{hashtag}"),
     ("GET", "/api/v1/conversations"),
     ("POST", "/api/v1/conversations/{conversation_id}/read"),
     ("DELETE", "/api/v1/conversations/{conversation_id}"),
@@ -181,6 +186,13 @@ ROUTE_KEYS: tuple[tuple[str, str], ...] = (
     ("GET", "/api/v1/filters"),
     ("GET", "/api/v2/filters"),
     ("GET", "/api/v1/lists"),
+    ("POST", "/api/v1/lists"),
+    ("GET", "/api/v1/lists/{list_id}"),
+    ("PUT", "/api/v1/lists/{list_id}"),
+    ("DELETE", "/api/v1/lists/{list_id}"),
+    ("GET", "/api/v1/lists/{list_id}/accounts"),
+    ("POST", "/api/v1/lists/{list_id}/accounts"),
+    ("DELETE", "/api/v1/lists/{list_id}/accounts"),
     ("GET", "/api/v1/announcements"),
     ("GET", "/api/v1/follow_requests"),
     ("GET", "/api/v2/suggestions"),
@@ -441,7 +453,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         }, headers={"Cache-Control": "public, max-age=300"})
 
     async def empty_list(request: Request) -> Response:
-        """A list that is empty for each account of this server: Claire has no custom emojis, no filters, no lists, no announcements, no follow requests (a follow of an account of this server needs no approval), no follow suggestions, and no trends."""
+        """A list that is empty for each account of this server: Claire has no custom emojis, no filters, no announcements, no follow requests (a follow of an account of this server needs no approval), no follow suggestions, and no trends."""
         if request.url.path != "/api/v1/custom_emojis":
             await _caller(request)
         return JSONResponse([], headers=_NO_STORE)
@@ -892,15 +904,218 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
     # --- Timelines and statuses --------------------------------------------------------------------
 
-    async def _timeline(request: Request, *, scope: str, filters: tuple[str, ...]) -> Response:
+    async def _timeline(request: Request, *, scope: str, filters: tuple[str, ...], exclude_exclusive_lists: bool = False) -> Response:
         caller = await _caller(request, scope)
         params = request.query_params
         limit, max_id, since_id, min_id = _limit(params.get("limit")), _cursor(params.get("max_id")), _cursor(params.get("since_id")), _cursor(params.get("min_id"))
-        entities = await _read(caller, lambda builder: builder.statuses(client_store.list_timeline(builder.client, builder.account.id, limit=limit, max_id=max_id, since_id=since_id, min_id=min_id, filters=filters, exclude_kb=True)))
+        entities = await _read(
+            caller,
+            lambda builder: builder.statuses(
+                client_store.list_timeline(
+                    builder.client,
+                    builder.account.id,
+                    limit=limit,
+                    max_id=max_id,
+                    since_id=since_id,
+                    min_id=min_id,
+                    filters=filters,
+                    exclude_kb=True,
+                    exclude_exclusive_lists=exclude_exclusive_lists,
+                )
+            ),
+        )
         return _page(request, entities)
 
     async def timeline_home(request: Request) -> Response:
-        return await _timeline(request, scope="read:statuses", filters=())
+        return await _timeline(request, scope="read:statuses", filters=(), exclude_exclusive_lists=True)
+
+    async def timeline_list(request: Request) -> Response:
+        caller = await _caller(request, "read:lists")
+        raw_id = request.path_params["list_id"]
+        if not (raw_id.isascii() and raw_id.isdigit() and raw_id[0] != "0" and len(raw_id) <= 18):
+            raise _Refused(404, "Record not found")
+        list_id = int(raw_id)
+        params = request.query_params
+        limit, max_id, since_id, min_id = _limit(params.get("limit")), _cursor(params.get("max_id")), _cursor(params.get("since_id")), _cursor(params.get("min_id"))
+
+        def _work(builder: Builder) -> list[dict[str, Any]]:
+            if lists_store.get_list(builder.client, builder.account.id, list_id) is None:
+                raise _Refused(404, "Record not found")
+            items = client_store.list_timeline(
+                builder.client,
+                builder.account.id,
+                limit=limit,
+                max_id=max_id,
+                since_id=since_id,
+                min_id=min_id,
+                exclude_kb=True,
+                list_id=list_id,
+                own_actor_iri=builder.own_actor,
+            )
+            return builder.statuses(items)
+
+        return _page(request, await _read(caller, _work))
+
+    async def timeline_tag(request: Request) -> Response:
+        caller = await _caller(request, "read:statuses")
+        raw_tag = str(request.path_params.get("hashtag") or "").strip().lstrip("#\uff03")
+        if not raw_tag or len(raw_tag) > note_text.NOTE_HASHTAG_MAX_CHARS or any(ord(c) <= 32 for c in raw_tag):
+            raise _Refused(400, "invalid_hashtag")
+        params = request.query_params
+        limit, max_id, since_id, min_id = _limit(params.get("limit")), _cursor(params.get("max_id")), _cursor(params.get("since_id")), _cursor(params.get("min_id"))
+        entities = await _read(
+            caller,
+            lambda builder: builder.statuses(
+                client_store.list_timeline(
+                    builder.client,
+                    builder.account.id,
+                    limit=limit,
+                    max_id=max_id,
+                    since_id=since_id,
+                    min_id=min_id,
+                    exclude_kb=True,
+                    tag=raw_tag,
+                )
+            ),
+        )
+        return _page(request, entities)
+
+    # --- Lists -------------------------------------------------------------------------------------
+
+    def _list_entity(row: lists_store.FederationList) -> dict[str, Any]:
+        return {"id": str(row.id), "title": row.title, "replies_policy": row.replies_policy, "exclusive": bool(row.exclusive)}
+
+    def _list_id_param(request: Request) -> int:
+        raw_id = request.path_params["list_id"]
+        if not (raw_id.isascii() and raw_id.isdigit() and raw_id[0] != "0" and len(raw_id) <= 18):
+            raise _Refused(404, "Record not found")
+        return int(raw_id)
+
+    async def lists_get(request: Request) -> Response:
+        caller = await _caller(request, "read:lists")
+        entities = await _read(caller, lambda builder: [_list_entity(row) for row in lists_store.list_lists(builder.client, builder.account.id)])
+        return JSONResponse(entities, headers=_NO_STORE)
+
+    async def list_get(request: Request) -> Response:
+        caller = await _caller(request, "read:lists")
+        list_id = _list_id_param(request)
+
+        def _work(builder: Builder) -> dict[str, Any]:
+            found = lists_store.get_list(builder.client, builder.account.id, list_id)
+            if found is None:
+                raise _Refused(404, "Record not found")
+            return _list_entity(found)
+
+        return JSONResponse(await _read(caller, _work), headers=_NO_STORE)
+
+    async def lists_post(request: Request) -> Response:
+        caller = await _caller(request, "write:lists")
+        params = await _params(request)
+        title = params.get("title")
+        if not isinstance(title, str) or not title.strip():
+            raise _Refused(422, "Validation failed: Title can't be blank")
+        body: dict[str, Any] = {"title": title}
+        if "replies_policy" in params and params["replies_policy"] is not None:
+            body["replies_policy"] = str(params["replies_policy"])
+        if "exclusive" in params and params["exclusive"] is not None:
+            body["exclusive"] = _flag(params["exclusive"])
+        created = _checked(await _internal(request, caller, "POST", federation_list_routes.FEDERATION_LISTS_API_PATH, body=body), 200, 201)
+        item = created.get("list") or {}
+        return JSONResponse({"id": str(item["id"]), "title": item["title"], "replies_policy": item["replies_policy"], "exclusive": bool(item["exclusive"])}, headers=_NO_STORE)
+
+    async def list_put(request: Request) -> Response:
+        caller = await _caller(request, "write:lists")
+        list_id = _list_id_param(request)
+        params = await _params(request)
+        body: dict[str, Any] = {}
+        if "title" in params and params["title"] is not None:
+            body["title"] = str(params["title"])
+        if "replies_policy" in params and params["replies_policy"] is not None:
+            body["replies_policy"] = str(params["replies_policy"])
+        if "exclusive" in params and params["exclusive"] is not None:
+            body["exclusive"] = _flag(params["exclusive"])
+        if not body:
+            raise _Refused(422, "Validation failed: At least one field is required")
+        updated = _checked(await _internal(request, caller, "PATCH", f"{federation_list_routes.FEDERATION_LISTS_API_PATH}/{list_id}", body=body))
+        item = updated.get("list") or {}
+        return JSONResponse({"id": str(item["id"]), "title": item["title"], "replies_policy": item["replies_policy"], "exclusive": bool(item["exclusive"])}, headers=_NO_STORE)
+
+    async def list_delete(request: Request) -> Response:
+        caller = await _caller(request, "write:lists")
+        list_id = _list_id_param(request)
+        _checked(await _internal(request, caller, "DELETE", f"{federation_list_routes.FEDERATION_LISTS_API_PATH}/{list_id}"))
+        return JSONResponse({}, headers=_NO_STORE)
+
+    async def list_accounts_get(request: Request) -> Response:
+        caller = await _caller(request, "read:lists")
+        list_id = _list_id_param(request)
+        raw_limit = request.query_params.get("limit")
+        if raw_limit == "0":
+            limit = lists_store.LIST_MAX_MEMBERS
+        else:
+            limit = _limit(raw_limit)
+        max_id = _cursor(request.query_params.get("max_id"))
+        since_id = _cursor(request.query_params.get("since_id"))
+        min_id = _cursor(request.query_params.get("min_id"))
+
+        def _work(builder: Builder) -> list[dict[str, Any]]:
+            if lists_store.get_list(builder.client, builder.account.id, list_id) is None:
+                raise _Refused(404, "Record not found")
+            member_iris = lists_store.list_member_iris(builder.client, builder.account.id, list_id)
+            if not member_iris:
+                return []
+            builder.actor_numbers(member_iris)
+            profiles = client_store.stored_actor_profiles(builder.client, builder.account.id, member_iris, include_follows=True)
+            entries = [(builder.actor_number(iri), iri) for iri in member_iris]
+            entries = [
+                (aid, iri)
+                for aid, iri in entries
+                if (max_id is None or aid < max_id) and (since_id is None or aid > since_id) and (min_id is None or aid > min_id)
+            ]
+            if min_id is not None:
+                entries.sort(key=lambda pair: pair[0])
+                selected = entries[:limit][::-1]
+            else:
+                entries.sort(key=lambda pair: pair[0], reverse=True)
+                selected = entries[:limit]
+            return [builder.account_entity(iri, profiles.get(iri)) for _aid, iri in selected]
+
+        return _page(request, await _read(caller, _work))
+
+    async def _list_accounts_change(request: Request, *, method: str) -> Response:
+        caller = await _caller(request, "write:lists")
+        list_id = _list_id_param(request)
+        params = await _params(request)
+        raw_ids = params.get("account_ids")
+        if isinstance(raw_ids, str):
+            raw_ids = [raw_ids]
+        if not isinstance(raw_ids, list) or not raw_ids:
+            raise _Refused(422, "Validation failed: account_ids can't be blank")
+
+        def _resolve(builder: Builder) -> list[str]:
+            if lists_store.get_list(builder.client, builder.account.id, list_id) is None:
+                raise _Refused(404, "Record not found")
+            return [_actor_of(builder, str(aid)) for aid in raw_ids]
+
+        iris = await _read(caller, _resolve)
+        _checked(await _internal(request, caller, method, f"{federation_list_routes.FEDERATION_LISTS_API_PATH}/{list_id}/members", body={"actor_iris": iris}))
+        return JSONResponse({}, headers=_NO_STORE)
+
+    async def list_accounts_post(request: Request) -> Response:
+        return await _list_accounts_change(request, method="POST")
+
+    async def list_accounts_delete(request: Request) -> Response:
+        return await _list_accounts_change(request, method="DELETE")
+
+    async def account_lists_get(request: Request) -> Response:
+        caller = await _caller(request, "read:lists")
+        raw_id = request.path_params["account_id"]
+
+        def _work(builder: Builder) -> list[dict[str, Any]]:
+            iri = _actor_of(builder, raw_id)
+            return [_list_entity(row) for row in lists_store.lists_for_member(builder.client, builder.account.id, builder.canonical_actor(iri))]
+
+        return JSONResponse(await _read(caller, _work), headers=_NO_STORE)
 
     async def bookmarks(request: Request) -> Response:
         return await _timeline(request, scope="read:bookmarks", filters=("starred",))
@@ -1430,11 +1645,14 @@ def routes(ctx: AccountsContext) -> list[Route]:
         ("GET", "/api/v1/accounts/{account_id}/statuses"): account_statuses,
         ("GET", "/api/v1/accounts/{account_id}/followers"): account_connections,
         ("GET", "/api/v1/accounts/{account_id}/following"): account_connections,
+        ("GET", "/api/v1/accounts/{account_id}/lists"): account_lists_get,
         ("POST", "/api/v1/accounts/{account_id}/follow"): account_follow,
         ("POST", "/api/v1/accounts/{account_id}/unfollow"): account_unfollow,
         ("POST", "/api/v1/accounts/{account_id}/block"): account_block,
         ("POST", "/api/v1/accounts/{account_id}/unblock"): account_unblock,
         ("GET", "/api/v1/timelines/home"): timeline_home,
+        ("GET", "/api/v1/timelines/list/{list_id}"): timeline_list,
+        ("GET", "/api/v1/timelines/tag/{hashtag}"): timeline_tag,
         ("GET", "/api/v1/conversations"): conversations_get,
         ("POST", "/api/v1/conversations/{conversation_id}/read"): conversation_read,
         ("DELETE", "/api/v1/conversations/{conversation_id}"): conversation_delete,
@@ -1445,7 +1663,14 @@ def routes(ctx: AccountsContext) -> list[Route]:
         ("GET", "/api/v1/favourites"): favourites,
         ("GET", "/api/v1/filters"): empty_list,
         ("GET", "/api/v2/filters"): empty_list,
-        ("GET", "/api/v1/lists"): empty_list,
+        ("GET", "/api/v1/lists"): lists_get,
+        ("POST", "/api/v1/lists"): lists_post,
+        ("GET", "/api/v1/lists/{list_id}"): list_get,
+        ("PUT", "/api/v1/lists/{list_id}"): list_put,
+        ("DELETE", "/api/v1/lists/{list_id}"): list_delete,
+        ("GET", "/api/v1/lists/{list_id}/accounts"): list_accounts_get,
+        ("POST", "/api/v1/lists/{list_id}/accounts"): list_accounts_post,
+        ("DELETE", "/api/v1/lists/{list_id}/accounts"): list_accounts_delete,
         ("GET", "/api/v1/announcements"): empty_list,
         ("GET", "/api/v1/follow_requests"): empty_list,
         ("GET", "/api/v2/suggestions"): empty_list,

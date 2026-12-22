@@ -87,27 +87,44 @@ test.describe('Fediverse lookup of the command palette (FNU1a)', () => {
     await expect(palette).toHaveAttribute('open', '');
     await expectNoRawKeys(page, '#cmdpalette');
 
-    // Enter on the result opens the profile in stage 1 of /syndication. The target leaves the address.
+    // Enter on the result opens the inline lookup panel in User Home Column 3 without navigating away.
     await page.keyboard.press('Enter');
-    await page.waitForURL(url => url.pathname === '/syndication' && !url.searchParams.has('lookup'));
-    const profile = page.locator('#client-profile');
-    await expect(profile).toBeVisible();
-    await expect(page.locator('#panel-client')).toBeVisible();
-    await expect(profile.locator('.synd-actor-bar-name')).toContainText(DAN.name);
-    await expect(profile.locator('.synd-profile-summary')).toHaveText(ACTOR_ANSWER.actor.summary);
-    await expect(profile.locator('.synd-profile-counts')).toContainText('1200');
-    await expect(profile.locator('a.tt-ext-link')).toHaveAttribute('href', 'https://remote.example/@dan');
-    // The posts of that actor that this server has show below the profile.
-    await expect(page.locator('#client-list')).toContainText('A post about a map');
-    await expectNoRawKeys(page, '#panel-client');
+    const lookupPanel = page.locator('#home-ap-lookup');
+    await expect(lookupPanel).toBeVisible();
+    await expect(lookupPanel).toContainText(DAN.name);
+    await expect(lookupPanel.locator('.uh-bio')).toHaveText(ACTOR_ANSWER.actor.summary);
+    await expect(lookupPanel).toContainText('1200');
+    await expect(lookupPanel.locator('a[href="https://remote.example/@dan"]')).toBeVisible();
+    await expectNoRawKeys(page, '#home-ap-lookup');
 
     // The follow uses the route of the follow list with the ID of the actor.
-    await profile.locator('[data-profile-follow]').click();
+    await lookupPanel.locator('[data-uh-lookup-follow]').click();
     await expect.poll(() => calls.follow).toEqual([DAN.iri]);
-    await expect(page.locator('#client-profile [data-profile-unfollow="7"]')).toBeVisible();
-    await expect(page.locator('#client-profile [data-profile-follow]')).toHaveCount(0);
+    await expect(lookupPanel.locator('[data-uh-lookup-unfollow="7"]')).toBeVisible();
+    await expect(lookupPanel.locator('[data-uh-lookup-follow]')).toHaveCount(0);
 
     expect(await page.evaluate(() => window.__pwned)).toBeUndefined();
+    expect(errors).toEqual([]);
+  });
+
+  test('following an unlocked profile updates immediately without request jargon', async ({ page }) => {
+    const errors = watchErrors(page);
+    const unlockedActor = { ...ACTOR_ANSWER, actor: { ...ACTOR_ANSWER.actor, locked: false } };
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await answerFederation(page, { lookup: [], follow: [] });
+    await page.route('**/api/federation/lookup', route => route.fulfill(json(unlockedActor)));
+    await page.route('**/api/federation/following', route => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      return route.fulfill(json({ following: { id: '8', request: DAN.iri, actor_iri: null, actor_type: null, display_name: null, state: 'pending', locked: false, created_at: NOW, updated_at: NOW }, created: true }, 202));
+    });
+    await authenticateOwner(page, 'fedlookup1');
+    await page.goto('/syndication?stage=collect&lookup=' + encodeURIComponent(DAN.iri), { waitUntil: 'domcontentloaded' });
+    const profile = page.locator('#client-profile');
+    await expect(profile.locator('[data-profile-follow]')).toBeVisible();
+    await profile.locator('[data-profile-follow]').click();
+    await expect(profile.locator('[data-profile-unfollow="8"]')).toHaveText('언팔로우', { timeout: 250 });
+    await expect(page.locator('#client-profile-msg')).toHaveText('팔로우했습니다.');
+    await expect(profile).not.toContainText('팔로우 요청함');
     expect(errors).toEqual([]);
   });
 

@@ -70,13 +70,18 @@ __all__ = [
     "open_federation_socket",
     "remote_body_translation",
     "service_key_path",
+    "SIDECAR_WAKE_PATH",
     "sidecar_endpoint",
     "sidecar_get",
+    "sidecar_post",
     "sign_request",
     "signed_headers",
+    "trigger_sidecar_wake",
+    "wake_sidecar",
 ]
 
 INTERNAL_PREFIX = "/internal/federation/v1"
+SIDECAR_WAKE_PATH = "/internal/wake"
 TIMESTAMP_HEADER = "x-claire-timestamp"
 SIGNATURE_HEADER = "x-claire-signature"
 NONCE_HEADER = "x-claire-nonce"
@@ -238,6 +243,68 @@ def sidecar_get(target: str, *, sidecar_url: str, service_key: bytes, timeout: f
                 return 200, body
     except httpx.HTTPError as exc:
         raise SidecarUnavailable(str(exc)) from exc
+
+
+def sidecar_post(target: str, body: bytes = b"", *, sidecar_url: str, service_key: bytes, timeout: float = 1.5, now: float | None = None) -> int:
+    """Send one signed ``POST`` to the Fedify sidecar and return the HTTP status code. Raise ``SidecarUnavailable`` on transport failure."""
+    import httpx
+
+    headers = signed_headers(service_key, "POST", target, body, audience=AUDIENCE_FEDIFY_INTERNAL, now=now)
+    try:
+        with httpx.Client(timeout=timeout, follow_redirects=False) as client:
+            response = client.post(f"{sidecar_url.rstrip('/')}{target}", headers=headers, content=body)
+            return response.status_code
+    except httpx.HTTPError as exc:
+        raise SidecarUnavailable(str(exc)) from exc
+
+
+def wake_sidecar(data_dir: str | Path | None, *, timeout: float = 1.5) -> bool:
+    """Ask the Fedify sidecar to poll outbound tasks immediately via signed ``POST /internal/wake``."""
+    if data_dir is None:
+        return False
+    try:
+        endpoint = sidecar_endpoint(data_dir)
+    except ServiceKeyError:
+        return False
+    if endpoint is None:
+        return False
+    try:
+        status = sidecar_post(SIDECAR_WAKE_PATH, b"", sidecar_url=endpoint[0], service_key=endpoint[1], timeout=timeout)
+        return 200 <= status < 300
+    except Exception as exc:  # noqa: BLE001 - best-effort wakeup must not disrupt callers or unrelated httpx mocks
+        _log.debug("sidecar wake skipped: %s: %s", type(exc).__name__, exc)
+        return False
+
+
+_wake_lock = threading.Lock()
+_wake_running = False
+_wake_pending_dir: Path | None = None
+
+
+def _run_wake_loop() -> None:
+    global _wake_running, _wake_pending_dir
+    while True:
+        with _wake_lock:
+            target_dir = _wake_pending_dir
+            _wake_pending_dir = None
+            if target_dir is None:
+                _wake_running = False
+                return
+        wake_sidecar(target_dir)
+
+
+def trigger_sidecar_wake(data_dir: str | Path | None) -> None:
+    """Schedule a non-blocking, coalesced ``POST /internal/wake`` call to the sidecar."""
+    global _wake_running, _wake_pending_dir
+    if data_dir is None or not os.environ.get("CLAIRE_FEDIFY_URL", "").strip():
+        return
+    resolved = Path(data_dir)
+    with _wake_lock:
+        _wake_pending_dir = resolved
+        if _wake_running:
+            return
+        _wake_running = True
+    threading.Thread(target=_run_wake_loop, name="claire-sidecar-wake", daemon=True).start()
 
 
 def remote_body_translation(

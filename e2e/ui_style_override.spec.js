@@ -477,6 +477,8 @@ test('Base theme.css serves 200 with ETag/304 and no override marker; warm-paper
 test('legacy localStorage claireTheme auto-migrates to claireColorScheme on load', async ({ page }) => {
   const errors = watchErrors(page);
   await page.addInitScript(() => {
+    // Run only in the top window so same-origin about:blank iframes do not clear claireColorScheme and trigger a storage reset after migration.
+    if (window !== window.top) return;
     window.localStorage.removeItem('claireColorScheme');
     window.localStorage.setItem('claireTheme', 'dark');
   });

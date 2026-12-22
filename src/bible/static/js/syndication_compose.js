@@ -23,7 +23,11 @@
   let mentionField = null;
   let directField = null;
 
-  const AVAILABLE = cfg.authScope === "owner";
+  function isAvailable() {
+    const c = window.__CLAIRE_CONFIG || cfg || {};
+    if (c.authScope === "owner") return true;
+    return Boolean(document.body && document.body.dataset && document.body.dataset.authScope === "owner");
+  }
   const MAX_MEDIA = 4;
   const KNOWN_ERRORS = ["not_actor", "account_moved", "empty_content", "content_too_long", "summary_too_long", "too_many_mentions", "too_many_tags", "invalid_language", "invalid_mention", "blocked_domain", "item_not_found", "note_not_found", "invalid_quote_policy", "invalid_visibility", "invalid_kb_target", "kb_access_denied", "visibility_ceiling", "non_member_mention", "direct_recipients_required", "invalid_recipient", "quote_not_public", "boost_not_public", "max_pinned_reached", "pin_not_public", "unsupported_media_type", "invalid_image", "invalid_media_file", "file_too_large", "invalid_alt_text", "too_many_attachments", "mixed_media_kinds", "media_not_ready", "media_not_found", "media_processor_unavailable", "transcode_failed", "media_processing_timeout", "media_processing_failed", "poll_with_media", "invalid_poll", "invalid_poll_options", "invalid_poll_expiry"];
   const QUOTE_ERRORS = ["quote_not_found", "invalid_state", "object_not_found", "quote_always_permitted"];
@@ -132,7 +136,7 @@
   }
 
   async function loadKbTargets(force) {
-    if (!AVAILABLE || S.kbLoading || (S.kbLoaded && !force)) return;
+    if (!isAvailable() || S.kbLoading || (S.kbLoaded && !force)) return;
     S.kbLoading = true;
     renderKbTargets();
     const result = await api("GET", "/api/federation/kb-targets").catch(() => ({ ok: false, data: {} }));
@@ -242,7 +246,7 @@
   // --- Controls of one own note ---------------------------------------------
   // The reply, the quote, the like, the boost, and the bookmark are in the interaction bar (ap_interactions.js). An own note has edit and delete too; the delete asks again in place.
   function ownControlsHtml(item) {
-    if (!AVAILABLE || !item || !item.note) return "";
+    if (!isAvailable() || !item || !item.note) return "";
     const button = (attr, icon, key, extra) => `<button type="button" class="synd-th-mod${extra || ""}" ${attr}="${esc(item.id)}">${ic(icon)} ${esc(tr(key))}</button>`;
     if (S.confirmDeleteId === String(item.id)) {
       return `<span class="synd-inline-confirm" role="group"><span class="synd-note">${esc(tr("synd.compose.delete_confirm"))}</span><button type="button" class="tt-btn synd-mini tt-btn-pri" data-note-delete-confirm="${esc(item.id)}">${esc(tr("common.action.confirm"))}</button><button type="button" class="tt-btn synd-mini" data-note-delete-cancel="${esc(item.id)}">${esc(tr("common.action.cancel"))}</button></span>`;
@@ -303,14 +307,14 @@
     const folder = $("client-quotes-folder");
     const list = $("client-quotes");
     if (!folder || !list) return;
-    folder.hidden = !AVAILABLE || (!Q.requests.length && !Q.authorizations.length);
+    folder.hidden = !isAvailable() || (!Q.requests.length && !Q.authorizations.length);
     const count = $("client-quotes-count");
     if (count) count.textContent = Q.pending ? String(Q.pending) : "";
     list.innerHTML = Q.requests.map((entry) => requestHtml(entry, false)).join("") + Q.authorizations.map((entry) => requestHtml(entry, true)).join("");
   }
 
   async function loadQuotes() {
-    if (!AVAILABLE || Q.busy) return;
+    if (!isAvailable() || Q.busy) return;
     Q.busy = true;
     const result = await api("GET", "/api/federation/quotes");
     Q.busy = false;
@@ -387,8 +391,15 @@
   function closePanel(restoreFocus) {
     stopMediaPolling();
     const panel = $("panel-note-compose");
-    if (!panel || panel.hidden) return;
-    panel.hidden = true;
+    if (!panel) return;
+    const isDialog = panel.tagName === "DIALOG";
+    if (isDialog) {
+      if (panel.open) panel.close();
+      panel.hidden = true;
+    } else {
+      if (panel.hidden) return;
+      panel.hidden = true;
+    }
     const opener = S.opener;
     S.opener = null;
     if (restoreFocus && opener && opener.isConnected && typeof opener.focus === "function") opener.focus();
@@ -405,10 +416,10 @@
     if (count) count.textContent = tr("synd.compose.count", { count: composedContent().length });
   }
 
-  // options: { mode, item, text, opener }. A reply starts with the author of the parent as a mention chip (or as the handle at the start of the text without the mention field), as a remote server shows a mention.
+  // options: { mode, item, text, opener, visibility, directRecipients }. A reply starts with the author of the parent as a mention chip (or as the handle at the start of the text without the mention field), as a remote server shows a mention.
   function open(options) {
     const panel = $("panel-note-compose");
-    if (!AVAILABLE || !panel) return false;
+    if (!isAvailable() || !panel) return false;
     const mode = (options && options.mode) || "new";
     const item = (options && options.item) || null;
     S.mode = mode;
@@ -436,6 +447,16 @@
     const policy = $("note-compose-quote-policy");
     if (policy) policy.value = note && note.quote_policy ? note.quote_policy : "public";
     applyAudienceDefaults(mode, item, note);
+    if (mode === "new" && options && options.visibility && VISIBILITIES.includes(options.visibility)) {
+      const visSelect = $("note-compose-visibility");
+      if (visSelect && !visSelect.disabled) {
+        visSelect.value = options.visibility;
+        syncVisibilityUi();
+      }
+      if (options.visibility === "direct" && directField && Array.isArray(options.directRecipients)) {
+        options.directRecipients.forEach((h) => { if (h && !isOwnActorHandle(h)) directField.add(h); });
+      }
+    }
     const sens = $("note-compose-sensitive");
     if (sens) sens.checked = Boolean(note && note.sensitive);
     stopMediaPolling();
@@ -462,6 +483,9 @@
     syncComposeSubmitState();
     updateCount();
     panel.hidden = false;
+    if (panel.tagName === "DIALOG") {
+      if (!panel.open && typeof panel.showModal === "function") panel.showModal();
+    }
     const readerPane = $("client-reader-pane");
     if (readerPane && typeof readerPane.scrollTo === "function") readerPane.scrollTo({ top: 0 });
     const area = $("note-compose-text");
@@ -907,7 +931,7 @@
 
   // A click in the client panel. Returns true when the click was a control of this file.
   function handleClick(e) {
-    if (!AVAILABLE) return false;
+    if (!isAvailable()) return false;
     const pick = (name) => { const el = e.target.closest(`[${name}]`); return el ? el.getAttribute(name) : null; };
     const quoted = pick("data-quote-open");
     if (quoted) { hooks.selectItem(quoted); return true; }
@@ -931,42 +955,75 @@
   function init(given) {
     hooks = Object.assign(hooks, given || {});
     ensureComposeMediaControls();
+    const avail = isAvailable();
     const mentionHost = $("note-compose-mentions");
-    if (MF && mentionHost && AVAILABLE && !mentionField) mentionField = MF.create({ host: mentionHost, t: tr, onChange: () => { updateCount(); $("note-compose-msg").textContent = ""; } });
+    if (MF && mentionHost && avail && (!mentionField || !mentionHost.contains(mentionField.element))) {
+      mentionField = MF.create({ host: mentionHost, t: tr, onChange: () => { updateCount(); const m = $("note-compose-msg"); if (m) m.textContent = ""; } });
+    }
     const directHost = $("note-compose-direct-mentions");
-    if (MF && directHost && AVAILABLE && !directField) {
-      directField = MF.create({ host: directHost, t: tr, onChange: () => { $("note-compose-msg").textContent = ""; } });
+    if (MF && directHost && avail && (!directField || !directHost.contains(directField.element))) {
+      directField = MF.create({ host: directHost, t: tr, onChange: () => { const m = $("note-compose-msg"); if (m) m.textContent = ""; } });
       directField.element.className = "synd-direct-field";
       const labelEl = directField.element.querySelector(".mention-field-label");
       if (labelEl) labelEl.textContent = tr("synd.compose.direct_recipients_label");
       directField.input.placeholder = tr("synd.compose.direct_recipients_placeholder");
     }
-    const visSelect = $("note-compose-visibility");
-    if (visSelect) visSelect.addEventListener("change", () => { $("note-compose-msg").textContent = ""; syncVisibilityUi(); });
-    const kbSelect = $("note-compose-kb");
-    if (kbSelect) kbSelect.addEventListener("change", () => { $("note-compose-msg").textContent = ""; renderSelectedKbMeta(); });
+    const panel = $("panel-note-compose");
+    if (panel && panel.dataset.composeBound !== "1") {
+      panel.dataset.composeBound = "1";
+      const visSelect = $("note-compose-visibility");
+      if (visSelect) visSelect.addEventListener("change", () => { const m = $("note-compose-msg"); if (m) m.textContent = ""; syncVisibilityUi(); });
+      const kbSelect = $("note-compose-kb");
+      if (kbSelect) kbSelect.addEventListener("change", () => { const m = $("note-compose-msg"); if (m) m.textContent = ""; renderSelectedKbMeta(); });
+      panel.querySelectorAll("[data-close-compose]").forEach((el) => el.addEventListener("click", () => closePanel(true)));
+      if (panel.tagName === "DIALOG") {
+        panel.addEventListener("close", () => {
+          stopMediaPolling();
+          panel.hidden = true;
+          const opener = S.opener;
+          S.opener = null;
+          if (opener && opener.isConnected && typeof opener.focus === "function") opener.focus();
+        });
+        // Fallback backdrop dismiss for browsers without native closedby="any".
+        panel.addEventListener("click", (e) => {
+          if (e.target !== panel) return;
+          const r = panel.getBoundingClientRect();
+          const inside = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+          if (!inside) closePanel(true);
+        });
+      } else {
+        panel.addEventListener("keydown", (e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            closePanel(true);
+          }
+        });
+      }
+      const form = $("form-note-compose");
+      if (form) form.addEventListener("submit", (e) => { e.preventDefault(); submit(); });
+      const area = $("note-compose-text");
+      // A change of the text removes the message of the last attempt.
+      if (area) area.addEventListener("input", () => { updateCount(); const m = $("note-compose-msg"); if (m) m.textContent = ""; });
+    }
     const button = $("btn-note-new");
     if (button) {
-      button.hidden = !AVAILABLE;
-      button.addEventListener("click", () => open({ mode: "new", opener: button }));
+      button.hidden = !avail;
+      if (button.dataset.composeNewBound !== "1") {
+        button.dataset.composeNewBound = "1";
+        button.addEventListener("click", () => open({ mode: "new", opener: button }));
+      }
     }
-    const panel = $("panel-note-compose");
-    if (panel) {
-      panel.querySelectorAll("[data-close-compose]").forEach((el) => el.addEventListener("click", () => closePanel(true)));
-      panel.addEventListener("keydown", (e) => {
-        if (e.key === "Escape") {
-          e.preventDefault();
-          closePanel(true);
-        }
-      });
-    }
-    const form = $("form-note-compose");
-    if (form) form.addEventListener("submit", (e) => { e.preventDefault(); submit(); });
-    const area = $("note-compose-text");
-    // A change of the text removes the message of the last attempt.
-    if (area) area.addEventListener("input", () => { updateCount(); $("note-compose-msg").textContent = ""; });
-    loadQuotes();
+    if ($("client-quotes-folder")) loadQuotes();
   }
 
-  window.ClaireSyndicationCompose = { available: AVAILABLE, init, ownControlsHtml, handleClick, open, quoteHtml, loadQuotes };
+  window.ClaireSyndicationCompose = {
+    get available() { return isAvailable(); },
+    init,
+    ownControlsHtml,
+    handleClick,
+    open,
+    close: closePanel,
+    quoteHtml,
+    loadQuotes
+  };
 })();

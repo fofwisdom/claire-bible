@@ -966,3 +966,13 @@ Basis: renaming the pluggable CSS override feature from "UI Theme Pack" to "UI S
 - **[code]** `src/claire/store/accounts.py::Account.ui_style` and `src/claire/store/accounts.py::AccountStore.update_ui_style` persist `accounts.ui_style`. `src/claire/accounts/ui_style_prefs.py::resolve_effective_ui_style` resolves the active UI style for signed-in and anonymous requests.
 - **[test]** `tests/test_ui_styles.py`, `tests/test_ui_style_web_routes.py`, `tests/test_sealed_prep_contracts.py`.
 
+## `client.db` v27 (Curated Lists, Saved Social Views, and Timeline Hashtags)
+
+Basis: User Home ActivityPub sidebar revamp ([`FEDERATION.md`](FEDERATION.md) §44). `claire.db` stays at v98; only `client.db` increments from v26 to v27.
+
+- **[code]** `src/claire/store/client_db.py::CLIENT_SCHEMA_VERSION` is `27`. `src/claire/store/client_db.py::_migrate_v27` runs idempotently at each `init_client_db` call (`PRINCIPLES.md` A3):
+  - Calls `src/claire/store/federation_lists.py::ensure_schema` to create `federation_lists`, `federation_list_members`, and `federation_saved_views` with account indexes.
+  - Adds `federation_timeline_items.tags_json TEXT NOT NULL DEFAULT '[]'` when absent and backfills existing rows from `federation_notes.tags_json` and `src/claire/store/federation_client.py::extract_html_hashtags`.
+- **[code]** `src/claire/store/client_db.py::purge_account` deletes rows from `federation_list_members`, `federation_lists`, and `federation_saved_views` for the purged account. `src/claire/federation/server_purge.py::suspend_cleanup` and `src/claire/federation/server_purge.py::purge_server` remove matching remote actor memberships and actor saved views.
+- **[test]** `tests/test_federation_lists.py`, `tests/test_client_db.py`, `tests/test_sealed_prep_contracts.py`.
+

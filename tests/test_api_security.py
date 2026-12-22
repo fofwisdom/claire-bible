@@ -554,6 +554,17 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         # Quotes (FP4-9Q)
         *((m, "/api/federation/quotes") for m in ("GET", "HEAD")),
         ("PATCH", "/api/federation/quotes/{quote_id}"),
+        # Lists, saved social views, direct conversations, social activity, and read markers
+        *((m, "/api/federation/lists") for m in ("GET", "HEAD", "POST")),
+        *((m, "/api/federation/lists/{list_id}") for m in ("GET", "HEAD", "PATCH", "DELETE")),
+        *((m, "/api/federation/lists/{list_id}/members") for m in ("GET", "HEAD", "POST", "DELETE")),
+        *((m, "/api/federation/saved-views") for m in ("GET", "HEAD", "POST")),
+        *((m, "/api/federation/saved-views/{view_id}") for m in ("PATCH", "DELETE")),
+        *((m, "/api/federation/conversations") for m in ("GET", "HEAD")),
+        ("POST", "/api/federation/conversations/{conversation_id}/read"),
+        ("DELETE", "/api/federation/conversations/{conversation_id}"),
+        *((m, "/api/federation/activity") for m in ("GET", "HEAD")),
+        *((m, "/api/federation/markers") for m in ("GET", "HEAD", "POST")),
         # 유저 단위 기능 (텔레그램 봇·서포트 번들·데이터 번들·백업)
         *((method, "/api/me/telegram") for method in ("GET", "HEAD", "PUT", "PATCH", "DELETE")),
         # Notifications and Web Push of the account (PWA_NOTIFICATION_DESIGN.md PN5)

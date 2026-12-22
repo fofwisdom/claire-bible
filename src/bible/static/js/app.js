@@ -210,6 +210,7 @@ function shouldDefaultToDocuments(stats) {
   if (urlView === 'documents') return true;
   if (urlView === 'entities' || urlView === 'home' || urlView === 'presentation') return false;
   if (/^\/@[^/]+\/(followers|following)\/?$/.test(window.location.pathname || '')) return false;
+  if (/[?&](?:post|view)=/.test(window.location.search || '')) return false;
   if (OPEN_ITEM.kind === 'entity') return false;
   var hasActiveIngest = false;
   if (stats && Array.isArray(stats.jobs)) {
@@ -5388,6 +5389,9 @@ async function enterHome({reason = 'brand'} = {}){
   if (window.ClaireUserHome && typeof window.ClaireUserHome.closeThread === 'function') {
     window.ClaireUserHome.closeThread({ history: 'none', restoreFocus: false });
   }
+  if (window.ClaireUserHome && typeof window.ClaireUserHome.closeLookup === 'function') {
+    window.ClaireUserHome.closeLookup(false);
+  }
   replaceAppHistory({ centerView: 'home', pane: 'entities', modal: null, docId: null, nodeId: null, keepUrl: true });
   if(!isThemeWorkspace() && typeof window !== 'undefined' && window.history && typeof window.history.replaceState === 'function'){
     const homePath = kbHomePath(activeThemeId);
@@ -6949,72 +6953,14 @@ function renderHome(){
   renderHomeMap();
   renderHomeThemes();
   renderHomeMaintenance();
-  renderHomeFlow();
   renderSharedKbHomeCards();
   if(window.ClaireUserHome && typeof window.ClaireUserHome.refreshWorkspaceHome === 'function'){
     window.ClaireUserHome.refreshWorkspaceHome(theme);
   }
 }
-// --- Stage strip (design Section 5.6, unit HW-8): collection, ingestion, publication ---
-// The strip is for the owner. Each count comes from a route that exists; a route that gives 404 (the federation routes while federation is off) or fails gives no count, and the stage shows its link only.
-let homeFlowData = null, homeFlowKey = '', homeFlowSeq = 0;
-function paintHomeFlow(){
-  const nav = document.getElementById('home-flow'); if(!nav) return;
-  if(isSharedWorkspace() || isThemeWorkspace() || AUTH_SCOPE !== 'owner'){ nav.hidden = true; return; }
-  nav.hidden = false;
-  const d = homeFlowData || {};
-  const set = (id, parts) => { const el = document.getElementById(id); if(el) el.textContent = parts.filter(Boolean).join(' · '); };
-  // FP4-5: the counts of the stage bar of /syndication (timeline items, mentions, published documents) come first.
-  const tl = d.timeline;
-  set('home-flow-collect-counts', [
-    tl ? tr('home.flow.timeline', {count: tl.total}) : '',
-    tl ? tr('home.flow.unread', {count: tl.unread}) : '',
-    tl ? tr('home.flow.mentions', {count: tl.unread_mentions}) : '',
-    d.feeds ? tr('home.flow.feeds', {count: d.feeds.count}) : '',
-    // Without a timeline (federation off) the unread count is that of the feeds.
-    d.feeds && !tl ? tr('home.flow.unread', {count: d.feeds.unread}) : '',
-    d.following != null ? tr('home.flow.following', {count: d.following}) : ''
-  ]);
-  const jobs = (homeStats && Array.isArray(homeStats.active_jobs)) ? homeStats.active_jobs.filter(j => j && j.active).length : null;
-  set('home-flow-ingest-counts', [
-    (homeStats && homeStats.documents != null) ? tr('home.flow.documents', {count: homeStats.documents}) : '',
-    tl && tl.published ? tr('home.flow.published', {count: tl.published}) : '',
-    jobs != null ? tr('home.flow.active_jobs', {count: jobs}) : ''
-  ]);
-  const medTotal = d.mediation && d.mediation.counts ? Number(d.mediation.counts.total || 0) : null;
-  set('home-flow-mediate-counts', [
-    medTotal !== null ? (medTotal > 0 ? tr('synd.stage.mediate_pending', {count: medTotal}) : tr('synd.stage.mediate_clear')) : '',
-    d.pending != null && d.pending > 0 ? tr('home.flow.pending', {count: d.pending}) : ''
-  ]);
-}
-function renderHomeFlow(){
-  const nav = document.getElementById('home-flow'); if(!nav) return;
-  if(isSharedWorkspace() || isThemeWorkspace() || AUTH_SCOPE !== 'owner'){ nav.hidden = true; return; }
-  paintHomeFlow();
-  const key = String(activeThemeId || '0');
-  if(homeFlowKey === key) return;
-  homeFlowKey = key;
-  const seq = ++homeFlowSeq;
-  const getJson = url => fetch(url, {cache: 'no-store', credentials: 'same-origin'}).then(r => r.ok ? r.json() : null).catch(() => null);
-  Promise.all([getJson('/api/feeds'), getJson('/api/federation/following?limit=1&state=accepted'), getJson('/api/federation/status'), getJson('/api/federation/timeline?limit=1'), getJson('/api/syndication/mediation')]).then(([feeds, following, status, timeline, mediation]) => {
-    if(seq !== homeFlowSeq) return;
-    const data = {};
-    if(feeds && Array.isArray(feeds.feeds)) data.feeds = {count: feeds.feeds.length, unread: feeds.feeds.reduce((n, f) => n + (Number(f.unread) || 0), 0)};
-    if(following && typeof following.total === 'number') data.following = following.total;
-    if(status && status.followers && typeof status.followers.total === 'number') data.followers = status.followers.total;
-    if(status && typeof status.pending_tasks === 'number') data.pending = status.pending_tasks;
-    if(timeline && timeline.counts && typeof timeline.counts.total === 'number') data.timeline = timeline.counts;
-    if(mediation && mediation.counts) data.mediation = mediation;
-    homeFlowData = data;
-    if(centerView === 'home') paintHomeFlow();
-  });
-}
-document.addEventListener('claire:following-count-changed', e => {
-  const count = e && e.detail && typeof e.detail.count === 'number' ? e.detail.count : null;
-  if(count === null || !homeFlowData) return;
-  homeFlowData.following = count;
-  if(centerView === 'home') paintHomeFlow();
-});
+// Retired #home-flow stage strip: User Home now serves ActivityPub social interaction directly via the left sidebar.
+function paintHomeFlow(){}
+function renderHomeFlow(){}
 function loadHomeStats(){
   const seq = ++homeStatsSeq;
   // homeStatsRequest: the request while it is in flight. enterHome() reads it when its own change of the view started this load.
@@ -7803,7 +7749,19 @@ if(window.ClaireCommandPalette){
       if(canRemove()){
         cmds.push({id: 'purge', icon: '!', iconName: isSharedWorkspace() ? 'trash' : 'flame', label: tr(isSharedWorkspace() ? 'ws.kb.remove_contrib' : 'ws.purge.title'), keywords: 'purge delete remove contribution 소각 삭제 제거', run: () => openPurge()});
       }
+      if(window.ClaireUserHome && typeof window.ClaireUserHome.getPaletteCommands === 'function'){
+        const homeCmds = window.ClaireUserHome.getPaletteCommands();
+        if(Array.isArray(homeCmds) && homeCmds.length) cmds.push(...homeCmds);
+      }
       return cmds;
+    },
+    onLookupResult: (target, data) => {
+      if(window.ClaireUserHome && typeof window.ClaireUserHome.openLookupResult === 'function'){
+        if(centerView !== 'home') enterHome({reason: 'nav'});
+        const handled = window.ClaireUserHome.openLookupResult(target, data);
+        if(handled) return;
+      }
+      window.location.assign('/syndication?stage=collect&lookup=' + encodeURIComponent(target));
     },
     getQueryActions: q => [{id: 'fulltext', icon: '›', iconName: 'search', label: tr('nav.palette.cmd_fulltext', {query: q}), run: () => runFullTextSearch(q)}],
     getListFilter: () => {

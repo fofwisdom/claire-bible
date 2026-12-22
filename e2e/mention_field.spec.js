@@ -244,17 +244,16 @@ test.describe('mention field and mention row', () => {
     await warned.locator('details.uh-cw summary').click();
     await expect(warned.locator('.uh-post-body')).toHaveText('the secret');
 
-    // The new note inline panel of the User Home has the mention field above the text.
+    // The new note modal dialog of the User Home has the mention field above the text.
     await page.locator('#uh-new-note-btn').click();
-    const panel = page.locator('#uh-inline-note-panel');
+    const panel = page.locator('dialog#panel-note-compose[open]');
     await expect(panel).toBeVisible();
-    await expect(page.locator('dialog[open]')).toHaveCount(0);
     const input = panel.getByRole('combobox', { name: '멘션' });
     await input.fill('@dan@other.example');
     await input.press('Enter');
     await expect(panel.locator('.mention-chip-label')).toHaveText(['@dan@other.example']);
-    await panel.locator('#uh-note-content').fill('Hi Dan');
-    await panel.locator('#uh-note-submit').click();
+    await panel.locator('#note-compose-text').fill('Hi Dan');
+    await panel.locator('#btn-note-compose').click();
     await expect(panel).toBeHidden();
     expect(sent.at(-1).content).toBe('@dan@other.example\n\nHi Dan');
     expect(errors).toEqual([]);

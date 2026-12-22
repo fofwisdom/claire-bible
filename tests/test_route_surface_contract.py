@@ -52,6 +52,11 @@ ANY = {"/providers", "/providers/test", "/providers/check", "/limits",
        "/api/translations", "/api/translations/state", "/api/translations/preference",
        # Quotes (FP4-9Q)
        "/api/federation/quotes", "/api/federation/quotes/{quote_id}",
+       # Lists, saved social views, direct conversations, social activity, and read markers
+       "/api/federation/lists", "/api/federation/lists/{list_id}", "/api/federation/lists/{list_id}/members",
+       "/api/federation/saved-views", "/api/federation/saved-views/{view_id}",
+       "/api/federation/conversations", "/api/federation/conversations/{conversation_id}/read", "/api/federation/conversations/{conversation_id}",
+       "/api/federation/activity", "/api/federation/markers",
        # Account feeds (FP4-F1, FP4-F2)
        "/api/feeds", "/api/feeds/poll", "/api/feeds/opml", "/api/feeds/items",
        # Feed view (FP4-F3)

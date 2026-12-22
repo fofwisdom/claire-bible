@@ -695,6 +695,7 @@
 
 /* --- Home view, list switch, and context panel on demand (docs/design/HOME_OVERVIEW_AND_CONTEXT_PANEL_DESIGN.md, unit HW-1) --- */
   /* Workspace tools visibility inside the unified hamburger menu */
+  body[data-center-view="home"] #pop-hamburger-menu #graph-section,
   body:not([data-auth-scope="owner"]):not([data-center-view="entities"]) #pop-hamburger-menu #graph-section{display:none}
   #pop-hamburger-menu #graph-section:not(:has(button:not([hidden]))){display:none}
   #docs[data-list="docs"] #listtitle,#docs[data-list="entities"] #listtitle{margin-right:auto}

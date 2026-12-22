@@ -68,7 +68,7 @@ KINDS: Final[dict[str, Kind]] = {
         Kind("agent_extraction_done", "agent", "answer"),
         Kind("agent_write_grant", "agent", "notice"),
         Kind("ap_follower", "activitypub", "notice"),
-        Kind("ap_follow_answered", "activitypub", "answer", ("accepted", "rejected")),
+        Kind("ap_follow_answered", "activitypub", "answer", ("accepted", "approved", "rejected")),
         Kind("ap_mention", "activitypub", "request"),
         Kind("ap_quote_request", "activitypub", "request"),
         Kind("ap_quote_answered", "activitypub", "answer", ("approved", "refused")),

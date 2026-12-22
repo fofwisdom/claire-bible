@@ -240,12 +240,12 @@ test.describe('User Home connections, posts summary, and visibility controls', (
     await expect(stats.nth(1)).toContainText('팔로잉');
     await expect(stats.nth(2)).toContainText('팔로워');
 
-    // Open followers -> right column replaces KB while timeline stays visible
+    // Open followers -> center canvas swaps timeline for connections while right KB column stays visible on wide screens
     await stats.nth(2).click();
     await expect(page.locator('.home-b-scope')).toHaveAttribute('data-connections-open', '1');
     await expect(page.locator('#home-ap-connections')).toBeVisible();
-    await expect(page.locator('#home-ap-timeline')).toBeVisible();
-    await expect(page.locator('.home-b-kb')).toBeHidden();
+    await expect(page.locator('#home-ap-timeline')).toBeHidden();
+    await expect(page.locator('.home-b-kb')).toBeVisible();
     await expect(page.locator('#uh-cx-title')).toBeFocused();
     await expect.poll(() => new URL(page.url()).pathname.endsWith('/followers')).toBe(true);
 
@@ -257,10 +257,14 @@ test.describe('User Home connections, posts summary, and visibility controls', (
     await expect(rows.nth(1)).toContainText('그룹');
     await expect(rows.nth(0).locator('a[href*="/syndication?stage=collect&lookup="]')).toBeVisible();
 
-    // Follow back transitions asynchronously to pending ("팔로우 요청함") without incrementing following_count
+    // Follow back on unlocked follower updates immediately within 250ms to "맞팔로우" and increments following_count
+    const followStart = Date.now();
     await rows.nth(1).locator('[data-uh-cx-follow]').click();
-    await expect(rows.nth(1)).toContainText('팔로우 요청함');
-    await expect(stats.nth(1).locator('strong')).toHaveText('1');
+    await expect(rows.nth(1)).toContainText('맞팔로우', { timeout: 250 });
+    expect(Date.now() - followStart).toBeLessThan(250);
+    await expect(page.locator('#home-ap-connections .uh-cx-status-msg')).toContainText('맞팔로우했습니다.');
+    await expect(rows.nth(1)).not.toContainText('팔로우 요청함');
+    await expect(stats.nth(1).locator('strong')).toHaveText('2');
 
     // Search filters client-side while preserving input focus
     const search = page.locator('#uh-cx-search');
@@ -306,12 +310,13 @@ test.describe('User Home connections, posts summary, and visibility controls', (
     await expect(page.locator('#home-ap-connections .uh-px-bars .uh-px-bar-item')).toHaveCount(12);
     await expect(page.locator('#home-ap-connections .uh-px-last')).toContainText('마지막 발행');
 
-    // Wide screen keeps posts summary open while filtering timeline
+    // Clicking a kind cell inside posts summary returns to the filtered timeline in the center canvas
     await page.locator('#home-ap-connections [data-uh-px-kind="note"]').click();
-    await expect(page.locator('#home-ap-connections')).toBeVisible();
+    await expect(page.locator('#home-ap-connections')).toBeHidden();
+    await expect(page.locator('#home-ap-timeline')).toBeVisible();
     await expect(page.locator('#home-ap-timeline .uh-post')).toHaveCount(1);
 
-    // Opening thread closes connections panel
+    // Opening thread opens in right column while connections remain closed
     await page.locator('#home-ap-timeline .uh-post').first().click();
     await expect(page.locator('.home-b-scope')).toHaveAttribute('data-thread-open', '1');
     await expect(page.locator('.home-b-scope')).toHaveAttribute('data-connections-open', '0');
@@ -407,11 +412,12 @@ test.describe('User Home connections, posts summary, and visibility controls', (
     expect(errors).toEqual([]);
   });
 
-  test('follow-back polls pending state to auto-accept, syncing counter and 1 · 교류 strip', async ({ page }) => {
+  test('unlocked follow-back updates within 250ms without double-counting and locked follow-back polls pending to approval', async ({ page }) => {
     const errors = watchErrors(page);
     await page.setViewportSize({ width: 1400, height: 900 });
-    let pendingTarget = null;
-    let followerPollCount = 0;
+    let unlockedAccepted = false;
+    let lockedApproved = false;
+    let unlockedRejected = false;
     const followerList = [
       {
         id: '11',
@@ -422,6 +428,7 @@ test.describe('User Home connections, posts summary, and visibility controls', (
         type: 'Person',
         host: 'mastodon.example',
         software: 'Mastodon',
+        locked: false,
         mutual: true,
         following_state: 'accepted',
       },
@@ -434,53 +441,121 @@ test.describe('User Home connections, posts summary, and visibility controls', (
         type: 'Person',
         host: 'netsphere.one',
         software: 'Mastodon',
+        locked: false,
+        mutual: false,
+        following_state: null,
+      },
+      {
+        id: '13',
+        actor_iri: 'https://locked.example/users/min',
+        created_at: NOW - 1500,
+        name: 'Min',
+        handle: '@min@locked.example',
+        type: 'Person',
+        host: 'locked.example',
+        software: 'Mastodon',
+        locked: true,
+        mutual: false,
+        following_state: null,
+      },
+      {
+        id: '14',
+        actor_iri: 'https://reject.example/users/kim',
+        created_at: NOW - 1000,
+        name: 'Kim',
+        handle: '@kim@reject.example',
+        type: 'Person',
+        host: 'reject.example',
+        software: 'Mastodon',
+        locked: false,
         mutual: false,
         following_state: null,
       },
     ];
-    const actor = makeActor({ followers_count: 2, following_count: 1 });
+    let unlockedPolls = 0;
+    let lockedPolls = 0;
+    let rejectPolls = 0;
+    const actor = makeActor({ followers_count: 4, following_count: 1 });
     await page.route('**/api/feeds', route => route.fulfill(json({ feeds: [], folders: [], limit: 1000 })));
-    await page.route('**/api/federation/status', route => route.fulfill(json({ handle: actor.handle, actor_id: actor.actor_url, is_actor: true, actor_state: 'active', discoverable: true, followers: { total: 2 }, pending_tasks: 0 })));
+    await page.route('**/api/federation/status', route => route.fulfill(json({ handle: actor.handle, actor_id: actor.actor_url, is_actor: true, actor_state: 'active', discoverable: true, followers: { total: 4 }, pending_tasks: 0 })));
     await page.route('**/api/federation/timeline?limit=1', route => route.fulfill(json({ items: [], next_max_id: null, counts: { total: 0, unread: 0, unread_mentions: 0, published: 0 } })));
     await page.route('**/api/syndication/mediation', route => route.fulfill(json({ contributions: [], bridges: [], counts: { total: 0, contributions: 0, bridges: 0 }, routable_kbs: [] })));
     await page.route('**/home-profile', route => route.fulfill(json({ actor, viewer: { account: true }, kb_summary: { label: 'KB', is_public: true, documents: 1, entities: 2, relations: 1, last_ingest_at: NOW - 100 } })));
     await page.route('**/home-timeline?**', route => route.fulfill(json({ items: [POST_1], total: 1, next_max_id: null })));
     await page.route('**/api/federation/posts/states', route => route.fulfill(json({ actor: true, states: {} })));
     await page.route('**/api/federation/followers**', route => {
-      followerPollCount += 1;
-      if (pendingTarget && followerPollCount >= 2) {
-        followerList[1].mutual = true;
-        followerList[1].following_state = 'accepted';
+      if (followerList[1].following_state === 'pending') {
+        unlockedPolls += 1;
+        if (unlockedPolls >= 2) {
+          unlockedAccepted = true;
+          followerList[1].mutual = true;
+          followerList[1].following_state = 'accepted';
+        }
+      }
+      if (followerList[2].following_state === 'pending') {
+        lockedPolls += 1;
+        if (lockedPolls >= 2) {
+          lockedApproved = true;
+          followerList[2].mutual = true;
+          followerList[2].following_state = 'accepted';
+        }
+      }
+      if (followerList[3].following_state === 'pending') {
+        rejectPolls += 1;
+        if (rejectPolls >= 2) {
+          unlockedRejected = true;
+          followerList[3].following_state = 'rejected';
+        }
       }
       return route.fulfill(json({ total: followerList.length, items: followerList, next_max_id: null, hydrating: false }));
     });
     await page.route('**/api/federation/following**', route => {
       if (route.request().method() === 'POST') {
         const body = route.request().postDataJSON();
-        pendingTarget = body.target;
-        followerList[1].following_state = 'pending';
-        return route.fulfill(json({ following: { id: '99', request: body.target, actor_iri: null, actor_type: null, display_name: null, state: 'pending', created_at: NOW, updated_at: NOW }, created: true }, 202));
+        const match = followerList.find(f => f.handle === body.target || f.actor_iri === body.target);
+        if (match) match.following_state = 'pending';
+        return route.fulfill(json({ following: { id: '99', request: body.target, actor_iri: null, actor_type: null, display_name: null, state: 'pending', locked: Boolean(match && match.locked), created_at: NOW, updated_at: NOW }, created: true }, 202));
       }
       return route.fulfill(json({ total: 1, limit: 1, items: [], next_max_id: null }));
     });
 
     await authenticateOwner(page, 'homeconn03');
-    await expect(page.locator('#home-flow-collect-counts')).toContainText('팔로잉 1');
+    const sidebarFollowingBadge = page.locator('#uh-ap-sidebar [data-uh-nav-view="following"] .uh-sb-badge');
+    await expect(sidebarFollowingBadge).toHaveText('1');
 
     const followingStat = page.locator('#home-ap-profile [data-uh-stat="following"] strong');
     await expect(followingStat).toHaveText('1');
     await page.locator('#home-ap-profile [data-uh-stat="followers"]').click();
 
     const rows = page.locator('#home-ap-connections .cx-row');
-    await expect(rows).toHaveCount(2);
-    await rows.nth(1).locator('[data-uh-cx-follow]').click();
-    expect(pendingTarget).toBe('@FoW@netsphere.one');
-    await expect(rows.nth(1)).toContainText('팔로우 요청함');
+    await expect(rows).toHaveCount(4);
 
-    // Polling detects accepted auto-follow, transitions to 맞팔로우, and increments both counters
-    await expect(rows.nth(1)).toContainText('맞팔로우', { timeout: 8000 });
+    // 1. Unlocked follow-back updates immediately (<250ms) to 맞팔로우 and increments counter once.
+    const t0 = Date.now();
+    await rows.nth(1).locator('[data-uh-cx-follow]').click();
+    await expect(rows.nth(1)).toContainText('맞팔로우', { timeout: 250 });
+    expect(Date.now() - t0).toBeLessThan(250);
     await expect(followingStat).toHaveText('2');
-    await expect(page.locator('#home-flow-collect-counts')).toContainText('팔로잉 2');
+    await expect(sidebarFollowingBadge).toHaveText('2');
+    await expect.poll(() => unlockedAccepted, { timeout: 5000 }).toBe(true);
+    await expect(followingStat).toHaveText('2');
+
+    // 2. Locked follow-back shows 팔로우 요청함 and waits until approval before incrementing.
+    await rows.nth(2).locator('[data-uh-cx-follow]').click();
+    await expect(rows.nth(2)).toContainText('팔로우 요청함');
+    await expect(followingStat).toHaveText('2');
+    await expect.poll(() => lockedApproved, { timeout: 5000 }).toBe(true);
+    await expect(rows.nth(2)).toContainText('맞팔로우', { timeout: 5000 });
+    await expect(followingStat).toHaveText('3');
+    await expect(sidebarFollowingBadge).toHaveText('3');
+
+    // 3. Optimistic unlocked follow-back rolls back counter and shows error if later rejected.
+    await rows.nth(3).locator('[data-uh-cx-follow]').click();
+    await expect(rows.nth(3)).toContainText('맞팔로우', { timeout: 250 });
+    await expect(followingStat).toHaveText('4');
+    await expect.poll(() => unlockedRejected, { timeout: 5000 }).toBe(true);
+    await expect(followingStat).toHaveText('3', { timeout: 5000 });
+    await expect(page.locator('#home-ap-connections .uh-cx-status-msg')).toContainText('팔로우할 수 없습니다.');
     await expectNoRawKeys(page);
     expect(errors).toEqual([]);
   });

@@ -158,7 +158,7 @@ def test_client_db_v26_fresh_and_v25_upgrade_and_remote_actor_gateways(tmp_path:
     for _ in range(2):
         c_new = client_db.connect_client_db(cpath)
         try:
-            assert client_db.stored_client_version(c_new) == client_db.CLIENT_SCHEMA_VERSION == 26
+            assert client_db.stored_client_version(c_new) == client_db.CLIENT_SCHEMA_VERSION >= 26
             note_cols = {r[1] for r in c_new.execute("PRAGMA table_info(federation_notes)")}
             assert {"visibility", "pinned_at"} <= note_cols
             media_cols = {r[1] for r in c_new.execute("PRAGMA table_info(federation_media_cache)")}

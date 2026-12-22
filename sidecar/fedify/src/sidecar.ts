@@ -127,6 +127,8 @@ export interface SidecarOptions {
   discoveryFetch?: typeof fetch;
   discoveryResolve?: DnsResolver;
   discoveryScheme?: "https" | "http";
+  // Optional callback that triggers an immediate task poll when Claire sends POST /internal/wake.
+  onWake?: () => void;
   // Unix time in seconds.
   now?: () => number;
 }
@@ -298,6 +300,7 @@ export class Sidecar {
   readonly #discoveryFetch: typeof fetch | undefined;
   readonly #discoveryResolve: DnsResolver | undefined;
   readonly #discoveryScheme: "https" | "http" | undefined;
+  readonly #onWake: (() => void) | null;
   readonly #now: () => number;
   #config: { value: ServerConfig; expires: number } | null = null;
   #federation: { origin: string; handleHost: string; allowPrivate: boolean; version: string; value: Federation<void> } | null = null;
@@ -351,6 +354,7 @@ export class Sidecar {
     this.#discoveryFetch = options.discoveryFetch;
     this.#discoveryResolve = options.discoveryResolve;
     this.#discoveryScheme = options.discoveryScheme;
+    this.#onWake = options.onWake ?? null;
     this.#now = options.now ?? (() => Date.now() / 1000);
   }
 
@@ -614,6 +618,16 @@ export class Sidecar {
     }
   }
 
+  // Immediate poll trigger from Claire after it commits an outbound task.
+  async #handleInternalWake(request: Request): Promise<Response> {
+    if (request.method !== "POST") return text(405, "Method Not Allowed", { allow: "POST" });
+    if (this.#serviceKey === null || !(await verifyInternalRequest(request, this.#serviceKey, this.#now(), this.#internalNonces))) {
+      return text(401, "Unauthorized");
+    }
+    this.#onWake?.();
+    return new Response(JSON.stringify({ woke: true }), { status: 202, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
+  }
+
   async #respond(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname;
     if (path === SELF_CHECK_PATH) return await this.#handleSelfCheck(request);
@@ -621,6 +635,7 @@ export class Sidecar {
     if (path === "/internal/lookup") return await this.#handleInternalLookup(request);
     if (path === "/internal/discover-hosts") return await this.#handleInternalDiscoverHosts(request);
     if (path === "/internal/remote-body-translation") return await this.#handleInternalRemoteBodyTranslation(request);
+    if (path === "/internal/wake") return await this.#handleInternalWake(request);
     const isDebugRequest = this.#debug && (path === DEBUG_PATH_PREFIX || path.startsWith(`${DEBUG_PATH_PREFIX}/`));
     if (!isDebugRequest && !FEDERATION_PATHS.test(path)) return notFound();
     const inbox = !isDebugRequest && INBOX_PATHS.test(path);

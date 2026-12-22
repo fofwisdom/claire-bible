@@ -66,7 +66,8 @@ if (import.meta.main) {
   const realFetch = globalThis.fetch;
   const api = new InternalApi({ key, transport: (request) => realFetch(request, { client }) });
   const sidecarQueues = createSidecarQueues(db);
-  const sidecar = new Sidecar({ api, kv: new SqliteKvStore(db), queue: sidecarQueues.queues, serviceKey: key, debug: isFedifyDebugEnabled(), ssrfGuardInstalled: true, discoveryFetch: realFetch });
+  let onWakeImpl: (() => void) | null = null;
+  const sidecar = new Sidecar({ api, kv: new SqliteKvStore(db), queue: sidecarQueues.queues, serviceKey: key, debug: isFedifyDebugEnabled(), ssrfGuardInstalled: true, discoveryFetch: realFetch, onWake: () => { onWakeImpl?.(); } });
   // Private network SSRF guard (PRIVATE_NETWORK_FEDERATION_DESIGN.md Section 7.1): wraps realFetch below loopbackFetch so every outbound request and redirect hop enforces the 3-way IP classifier and FQDN allowlist.
   const guardedFetch = ssrfGuardFetch(realFetch, {
     policy: () => sidecar.privateNetworkPolicy(),
@@ -101,23 +102,33 @@ if (import.meta.main) {
     }
   };
 
-  // One poll at a time. An error (for example: Claire is not available) stops this poll only.
+  // One poll at a time, coalescing wake signals that arrive during an active run. An error stops this poll only.
   let polling = false;
+  let pollAgain = false;
   const poll = async () => {
-    if (polling) return;
+    if (polling) {
+      pollAgain = true;
+      return;
+    }
     polling = true;
     try {
-      // A full batch can mean that more tasks are ready.
-      while ((await sidecar.processOutboxTasks()) >= OUTBOX_TASK_BATCH);
-      // The client tasks (contract 1.3): follows, unfollows, and removed followers.
-      while ((await sidecar.processClientTasks()) >= OUTBOX_TASK_BATCH);
-      // The outbound interactions (contract 1.6): notes, favourites, and boosts.
-      while ((await sidecar.processInteractionTasks()) >= OUTBOX_TASK_BATCH);
+      do {
+        pollAgain = false;
+        // A full batch can mean that more tasks are ready.
+        while ((await sidecar.processOutboxTasks()) >= OUTBOX_TASK_BATCH);
+        // The client tasks (contract 1.3): follows, unfollows, and removed followers.
+        while ((await sidecar.processClientTasks()) >= OUTBOX_TASK_BATCH);
+        // The outbound interactions (contract 1.6): notes, favourites, and boosts.
+        while ((await sidecar.processInteractionTasks()) >= OUTBOX_TASK_BATCH);
+      } while (pollAgain);
     } catch (error) {
       logError(`outbox poll failed: ${(error as Error).name}: ${(error as Error).message}`);
     } finally {
       polling = false;
     }
+  };
+  onWakeImpl = () => {
+    void poll();
   };
   poll();
   setInterval(poll, OUTBOX_POLL_SECONDS * 1000);

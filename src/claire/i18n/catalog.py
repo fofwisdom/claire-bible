@@ -51,8 +51,8 @@ CONSOLE_ADMIN_SCRIPT_KEY_PREFIX = "console.js.admin."
 
 # The public share page (/p, share.html) has no workspace and no console: it gets only the keys of the document view, the keys of the mention field of its compose dialog (static/js/mention_field.js), and the keys of the translation control (static/js/translation.js).
 SHARE_KEY_PREFIXES = ("reader.", "share.", "rendition.", "post.mention.", "post.translate.", "worldview.unit.", "worldview.statement.")
-# ``post.`` is the text of the controls of a post of an ActivityPub timeline (static/js/ap_interactions.js).
-PRIVATE_PROFILE_KEY_PREFIXES = ("home.", "post.")
+# ``post.`` is the text of the controls of a post of an ActivityPub timeline (static/js/ap_interactions.js), and ``nav.palette.`` is the unified Command Palette (static/js/command_palette.js).
+PRIVATE_PROFILE_KEY_PREFIXES = ("home.", "post.", "nav.palette.")
 
 BrowserCatalogScope = Literal["page", "console", "console_admin", "share", "private_profile"]
 
