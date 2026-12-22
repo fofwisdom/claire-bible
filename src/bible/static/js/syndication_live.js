@@ -1704,6 +1704,10 @@
     return String(text || "").split("\n\n").filter(Boolean).map((paragraph) => `<p>${paragraph.split("\n").map(esc).join("<br>")}</p>`).join("");
   }
 
+  function previewCutCaptionHtml(p) {
+    return p.summary && p.summary.endsWith("…") ? `<p class="synd-pv-caption" data-preview-cut>${esc(tr("synd.kb.publish.preview.cut"))}</p>` : "";
+  }
+
   function previewOtherHtml(p) {
     const link = webUrl(p.url) ? `<p><a href="${esc(webUrl(p.url))}" target="_blank" rel="noopener noreferrer">${esc(webUrl(p.url).replace(/^https?:\/\//, ""))}</a></p>` : `<p class="synd-pv-muted">${esc(tr("synd.kb.publish.preview.url_pending"))}</p>`;
     const host = p.url ? new URL(p.url).host : window.location.host;
@@ -1712,11 +1716,11 @@
         <div class="synd-pv-post-body"><p><strong data-preview-name>${esc(p.name)}</strong></p>${p.summary ? `<div class="synd-pv-abstract" data-preview-summary>${previewParagraphsHtml(p.summary)}</div>` : ""}${link}</div>
         <div class="synd-pv-card ${p.card.large ? "" : "is-small"}">${cardImageHtml(p.card.image, p.card.large)}<span class="synd-pv-card-text"><span class="synd-pv-muted">${esc(host)}</span><b>${esc(p.card.title)}</b><span class="synd-pv-muted">${esc(p.card.description)}</span></span></div>
       </article>
+      ${previewCutCaptionHtml(p)}
       <p class="synd-pv-caption">${esc(tr("synd.kb.publish.preview.other_caption"))}</p>`;
   }
 
   function previewClaireHtml(p) {
-    const cut = p.summary && p.summary.endsWith("…") ? `<p class="synd-pv-caption">${esc(tr("synd.kb.publish.preview.cut"))}</p>` : "";
     // The list of the client view shows the plain text of the content in one block of three lines at most (usercontent.remote_item_text): the preview has the same form.
     const link = webUrl(p.url) ? ` <a href="${esc(webUrl(p.url))}" target="_blank" rel="noopener noreferrer">${esc(webUrl(p.url))}</a>` : "";
     return `      <article class="synd-post synd-pv-post" data-preview-post="claire">
@@ -1724,7 +1728,7 @@
         <div class="synd-post-title" data-preview-name>${esc(p.name)}</div>
         <div class="synd-post-text">${esc(String(p.text || "").replace(/\s*\n+\s*/g, " "))}${link}</div>
       </article>
-      ${cut}
+      ${previewCutCaptionHtml(p)}
       <div class="synd-pv-hint"><span>${esc(tr("synd.kb.publish.preview.claire_open"))}</span><span class="synd-publish-rendition-chips">${renditionChipsHtml(p.renditions || [])}</span></div>`;
   }
 

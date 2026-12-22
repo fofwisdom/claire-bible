@@ -25,13 +25,14 @@ function json(route, body, status) {
   return route.fulfill({ status: status || 200, contentType: 'application/json', body: JSON.stringify(body) });
 }
 
-async function mockFederation(page, published, publishRequests, publishStatus, withdrawRequests) {
+async function mockFederation(page, published, publishRequests, publishStatus, withdrawRequests, previewOverrides) {
   await page.route('**/api/federation/status', route => json(route, STATUS));
   // A document of the published list gets the preview of a published object.
   await page.route('**/api/federation/publish-preview?**', route => {
     const id = new URL(route.request().url()).searchParams.get('document_id');
     const item = published.items.find(x => x.document_id === id);
-    return json(route, item ? Object.assign({}, PREVIEW, { published: true, object_id: item.id }) : PREVIEW);
+    const base = Object.assign({}, PREVIEW, (previewOverrides && previewOverrides[id]) || {});
+    return json(route, item ? Object.assign({}, base, { published: true, object_id: item.id }) : base);
   });
   // A withdraw (PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV7) is an edit: the object stays on the server, the task is an update, and the lists of published documents do not have the object.
   await page.route('**/api/federation/withdraw', route => {
@@ -302,6 +303,57 @@ test.describe('publication and cross-theme dispatch of /syndication', () => {
     await page.locator('#btn-toggle-layout').click();
 
     expect(publishRequests.length).toBe(1);
+    expect(errors).toEqual([]);
+  });
+
+  test('the default Mastodon publish preview tab shows the 500-character cut caption only when the preview summary ends with an ellipsis', async ({ page }) => {
+    const errors = watchErrors(page);
+    const previewOverrides = {};
+    const cutCaption = '초록이 500자를 넘어 낱말 끝에서 잘리고 「…」가 붙습니다.';
+    const cutSummary = `${'이 문서는 지식베이스 발행 미리보기에서 500자를 넘는 초록이 낱말 끝에서 잘릴 때 안내 문구가 표시되는지 확인하기 위한 예시 초록입니다. '.repeat(6).slice(0, 499).trimEnd()}…`;
+    await page.setViewportSize({ width: 1500, height: 900 });
+    await mockFederation(page, { items: [] }, [], null, null, previewOverrides);
+    await authenticateOwner(page, 'syndpub003');
+
+    await page.goto('/syndication?stage=ingest', { waitUntil: 'domcontentloaded' });
+    const rows = page.locator('#headlines-container [data-row-id]');
+    await expect(rows.nth(1)).toBeVisible();
+    const first = await rows.nth(0).getAttribute('data-row-id');
+    const second = await rows.nth(1).getAttribute('data-row-id');
+    previewOverrides[second] = { summary: cutSummary, text: cutSummary };
+
+    // A document whose abstract is within 500 characters does not render the cut caption on the default Mastodon tab.
+    await page.locator(`#headlines-container [data-row-id="${first}"] [data-click-row]`).click();
+    await page.locator('#reader-content [data-open-publish]').click();
+    const firstView = page.locator(`#headlines-container [data-publish-view="${first}"]`);
+    const firstPane = firstView.locator('[role="tabpanel"]');
+    await expect(firstView.locator('#synd-pv-tab-other')).toHaveAttribute('aria-selected', 'true');
+    await expect(firstPane.locator('[data-preview-post="other"]')).toBeVisible();
+    await expect(firstPane.locator('[data-preview-cut]')).toHaveCount(0);
+    await expect(firstPane).not.toContainText(cutCaption);
+    await firstView.locator('#synd-pv-tab-claire').click();
+    await expect(firstPane.locator('[data-preview-post="claire"]')).toBeVisible();
+    await expect(firstPane.locator('[data-preview-cut]')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(firstView).toBeHidden();
+
+    // A document whose preview summary ends with an ellipsis shows the cut caption on the default Mastodon tab and the Claire server tab.
+    await page.locator(`#headlines-container [data-row-id="${second}"] [data-click-row]`).click();
+    await page.locator('#reader-content [data-open-publish]').click();
+    const secondView = page.locator(`#headlines-container [data-publish-view="${second}"]`);
+    const secondPane = secondView.locator('[role="tabpanel"]');
+    await expect(secondView.locator('#synd-pv-tab-other')).toHaveAttribute('aria-selected', 'true');
+    await expect(secondPane.locator('[data-preview-post="other"]')).toBeVisible();
+    await expect(secondPane.locator('[data-preview-summary]')).toHaveText(cutSummary);
+    await expect(secondPane.locator('[data-preview-cut]')).toBeVisible();
+    await expect(secondPane.locator('[data-preview-cut]')).toHaveText(cutCaption);
+    await secondView.locator('#synd-pv-tab-claire').click();
+    await expect(secondPane.locator('[data-preview-post="claire"]')).toBeVisible();
+    await expect(secondPane.locator('[data-preview-cut]')).toHaveText(cutCaption);
+    await secondView.locator('#synd-pv-tab-public').click();
+    await expect(secondPane.locator('[data-preview-post="public"]')).toBeVisible();
+    await expect(secondPane.locator('[data-preview-cut]')).toHaveCount(0);
+
     expect(errors).toEqual([]);
   });
 });
