@@ -42,6 +42,7 @@ from .extraction_mode import available_extraction_modes, parse_extraction_mode
 from .fetchers.base import bound_fetch_settings
 from .pipeline import (
     IngestReport,
+    _condense_overlong_summary,
     _effective_provider_effort,
     _fetch_settings_for_staging,
     _guess_kind,
@@ -1680,6 +1681,7 @@ class IngestService:
         import json as _json
         import re as _re
         from ..extract.prompts import (
+            ABSTRACT_MAX_CHARS,
             PROMPT_VERSION,
             clean_plain_summary,
             is_corrupted_summary,
@@ -2354,6 +2356,14 @@ class IngestService:
                                                 extract_res = self.provider.extract(doc)
                                         sum_ms = (time.perf_counter() - sum_started) * 1000.0
                                         new_summary = _clean_summary(extract_res.summary)
+                                        if len(new_summary) > ABSTRACT_MAX_CHARS:
+                                            new_summary, _ = _condense_overlong_summary(
+                                                self.provider,
+                                                new_summary,
+                                                max_chars=ABSTRACT_MAX_CHARS,
+                                                effort=effort,
+                                            )
+                                            sum_ms = (time.perf_counter() - sum_started) * 1000.0
                                         info["new_summary"] = new_summary
 
                                         # extractions 테이블 in-place 갱신

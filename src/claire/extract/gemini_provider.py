@@ -25,11 +25,13 @@ from .document_merge_engine import (
 )
 from .prompts import (
     _MERGED_DETAIL_MIN_CHARS,
+    ABSTRACT_MAX_CHARS,
     PROMPT_VERSION,
     WORLDVIEW_JUDGE_PROMPT_VERSION,
     Worldview,
     classify_watch_prompt,
     clean_plain_summary,
+    condense_summary_prompt,
     extract_fallback_prompt,
     extract_system_prompt,
     is_preface_summary,
@@ -643,6 +645,25 @@ class GeminiProvider:
     def summarize_document(self, doc: Document, *, effort: str | None = None) -> str:
         """Generate a concise plain-text Korean executive summary for a document."""
         prompt = summarize_document_prompt(doc)
+        interaction = self._call(lambda: self.client.interactions.create(
+            model=self._api_model(),
+            input=prompt,
+            generation_config=self._build_generation_config(effort=effort),
+            store=False,
+        ))
+        return clean_plain_summary(_extract_output_text(interaction).strip()).strip()
+
+    def condense_summary(
+        self,
+        summary: str,
+        *,
+        max_chars: int = ABSTRACT_MAX_CHARS,
+        effort: str | None = None,
+    ) -> str:
+        """Condense an overlong Korean abstract to plain text within max_chars."""
+        if not (summary or "").strip():
+            return ""
+        prompt = condense_summary_prompt(summary, max_chars=max_chars)
         interaction = self._call(lambda: self.client.interactions.create(
             model=self._api_model(),
             input=prompt,

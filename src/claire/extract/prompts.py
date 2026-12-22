@@ -36,7 +36,8 @@ def _validate_worldview(worldview: str) -> Worldview:
 # v15: one extraction prompt for a personal knowledge base that extracts real and in-universe knowledge together and judges each unit: `worldview` of each entity and relation, `observations` (real) and `fictional_observations`. No `worldview_hint` and no fictional prompt variant (docs/design/KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 5).
 # v16: clarify referential/diegetic worldview framing (real-world assertions/claims/hypotheses/reports/metadata vs in-universe narrative statements) and illustrative placeholders (Alice & Bob, synthetic architecture examples -> real).
 # v17: add explicit relation selection rules for authored_by, part_of, member_of, and appears_in to prevent domain/range and disjointness conflicts.
-PROMPT_VERSION = "extract-v17"
+# v18: set a 500-character maximum length (250-400 characters recommended) for the document abstract (summary) and align summarize_document_prompt to 1-3 factual sentences.
+PROMPT_VERSION = "extract-v18"
 # 프레젠테이션 저작 프롬프트 버전
 PRESENTATION_PROMPT_VERSION = "pres-v2"
 
@@ -52,6 +53,8 @@ PARENTHESES_RULE_KO = "괄호 표기: 앞말을 설명하는 소괄호는 문장
 PARENTHESES_RULE_EN = "In Korean text, put one space before an opening parenthesis that explains the preceding word (e.g. '고주파 제어 (high-frequency control)', '512 스텝 (10.24초)'), and attach a particle directly to the closing parenthesis (e.g. '오도미터 (odometer)는'). Leave the parentheses of formulas, code, markup syntax, and source-specific notations (e.g. 'f(x)', 'Poly(A)') as they are."
 PARENTHESES_RULE_SHORT_KO = "설명 괄호는 앞말과 한 칸 띄어 쓴다"
 PARENTHESES_RULE_SHORT_EN = "one space before an explanatory parenthesis"
+# Maximum character length of a document abstract (summary). Matches ARTICLE_SUMMARY_MAX_CHARS in federation_routes.py.
+ABSTRACT_MAX_CHARS = 500
 ABSTRACT_NO_PARENTHESES_EN = "Do NOT use parenthetical expressions '( )' in the summary. Do not put an original-language term, an abbreviation, an example, or a number in parentheses; write it as a part of the sentence or leave it out."
 
 # The worldview rules of a knowledge unit (rules U3 and U4 of docs/design/KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md). The extraction prompt (`extract-v16`) and the worldview judgement prompt (`worldview-judge-v2`) use the same text. A change here changes both prompts and needs a new version of both.
@@ -78,7 +81,8 @@ personal knowledge base. The document can state real-world knowledge (tools, res
 Rules:
 - LANGUAGE & STYLE: write `summary`, every `observations` and `fictional_observations` item, and `key_claims` in Korean
   (한국어) using formal/declarative written style (문어체 / 서술체: e.g. '~한다', '~이다', '~함' without conversational honorifics like '~합니다', '~해요'), REGARDLESS of the source document's language. Keep proper nouns, product/tool/model names, org names, character/work/faction/place names, canon terms, and technical terms in their original form — do NOT transliterate (e.g. "OpenSkill", "arXiv", "LLM agent" stay as-is). Entity `name` and `aliases` stay in their canonical original form (usually the original language).
-- summary: 1-3 factual sentences in Korean written style (문어체: ~한다/~이다) providing a comprehensive executive summary (초록) in pure plain text ONLY (평문).
+- summary: 1-3 factual sentences in Korean written style (문어체: ~한다/~이다) providing a comprehensive executive summary (초록) in pure plain text ONLY (평문), at most {abstract_max_chars} characters (recommended 250-400 characters).
+  * Length: Keep the summary concise and at most {abstract_max_chars} characters total (recommended 250-400 characters).
   * Scope: You MUST summarize the entire document across its core problem or subject, specific technical solution/architecture/mechanisms or events/settings, and key outcomes/conclusions.
   * NO Preface/Prologue: NEVER write an introductory preface (서문/머리말), teaser, or outline of what the document will discuss. Do NOT merely summarize the opening paragraphs, motivation, or background.
   * NO Meta-phrasing: NEVER use introductory meta-phrases such as '이 글은/본 문서는 ~를 다룬다', '~에 대해 소개한다', '~의 배경을 살펴본다', or '~를 설명한다'. Write direct, substantive factual statements of what was built, how it works, what occurs, and what was achieved or established.
@@ -546,6 +550,7 @@ def extract_system_prompt(ontology_block: str, *, reference_lexicon: str = "") -
     return _SYS.format(
         ontology=ontology_block,
         reference_lexicon_block=_reference_lexicon_block(reference_lexicon),
+        abstract_max_chars=ABSTRACT_MAX_CHARS,
         abstract_no_parentheses=ABSTRACT_NO_PARENTHESES_EN,
         parentheses_rule=PARENTHESES_RULE_EN,
         worldview_entity_rules=WORLDVIEW_ENTITY_RULES,
@@ -614,7 +619,7 @@ def extract_fallback_prompt(sys: str, body: str) -> str:
         '"entities":[{"name":str,"type":str,"worldview":"real"|"fictional","aliases":[str],'
         '"observations":[str],"fictional_observations":[str],"proposed_type":str|null}],'
         '"relations":[{"source":str,"target":str,"type":str,"worldview":"real"|"fictional","proposed_type":str|null}]}'
-        + "\n(Note: 'summary' must be 1-3 factual plain text sentences in Korean written style providing an executive summary across the entire document without writing an introductory preface, teaser, markup, or parentheses)\n"
+        + f"\n(Note: 'summary' must be 1-3 factual plain text sentences in Korean written style, at most {ABSTRACT_MAX_CHARS} characters (recommended 250-400 characters), providing an executive summary across the entire document without writing an introductory preface, teaser, markup, or parentheses)\n"
         + "\n\nDOCUMENT:\n"
         + body
     )
@@ -624,12 +629,31 @@ def summarize_document_prompt(doc: Document) -> str:
     """Build a prompt that generates a concise Korean plain-text executive summary for a document."""
     body = doc_to_prompt(doc)
     return (
-        "Summarize the entire document below into a cohesive 3 to 5 sentence executive summary in Korean (한국어) written style (문어체: ~한다/~이다, no conversational honorifics). "
+        f"Summarize the entire document below into a cohesive 1 to 3 sentence factual executive summary in Korean (한국어) written style (문어체: ~한다/~이다, no conversational honorifics), at most {ABSTRACT_MAX_CHARS} characters (recommended 250-400 characters). "
         "Summarize ONLY the main substantive content and ignore bibliography/reference lists, acknowledgements/funding notices, author biographies, boilerplate, and raw appendix dumps. "
         "Keep proper nouns, product names, and technical terms in their original form without transliteration. "
         "Output ONLY pure plain text without Markdown, AsciiDoc, prefaces, or bullet lists. "
         f"{ABSTRACT_NO_PARENTHESES_EN}\n\n"
         f"{body}\n\nSUMMARY:"
+    )
+
+
+def condense_summary_prompt(summary: str, *, max_chars: int = ABSTRACT_MAX_CHARS) -> str:
+    """Build a prompt that condenses an overlong Korean abstract to at most max_chars plain-text characters."""
+    limit = max(1, int(max_chars))
+    text = (summary or "").strip()
+    nonce = content_nonce(text)
+    target_note = " (recommended 250-400 characters)" if limit >= 400 else ""
+    return (
+        f"Condense the Korean document abstract below into 1 to 3 factual sentences of at most {limit} characters{target_note}. "
+        "Preserve all core facts (subject or problem, key solution/mechanism or events, and main outcomes/conclusions) without adding or inventing new facts. "
+        "Write in Korean (한국어) written style (문어체: ~한다/~이다, no conversational honorifics). "
+        "Keep proper nouns, product/tool names, and technical terms in their original form without transliteration. "
+        "Output ONLY pure plain text without AsciiDoc, Markdown, prefaces, meta-phrasing, or bullet lists. "
+        f"{ABSTRACT_NO_PARENTHESES_EN}\n\n"
+        f"{UNTRUSTED_DATA_WARNING} Prompt nonce: {nonce}.\n\n"
+        f"ORIGINAL_SUMMARY:\n{frame_untrusted_data(text, label='summary', nonce=nonce)}\n\n"
+        "CONDENSED_SUMMARY:"
     )
 
 

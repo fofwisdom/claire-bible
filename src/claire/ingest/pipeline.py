@@ -21,6 +21,7 @@ from typing import Any
 
 from ..accounts.provider_policy import ProviderPolicyError, context_of, split_gemini_model_and_effort
 from ..collaboration import layer_lexicon
+from ..extract.prompts import ABSTRACT_MAX_CHARS, clean_plain_summary
 from ..extract.provider import LineageCollector, Provider, RelationJudgement, WatchClassification, _accepts_kwarg, emit_progress
 from ..extract.rendition_templates import ADDITIONAL_RENDITION_TEMPLATES, PRIMARY_RENDITION_TEMPLATE
 from ..extract.resolver import _call_provider_embed
@@ -77,6 +78,40 @@ def _effective_provider_effort(provider: Any, requested_effort: str | None, *, s
         if fixed_eff is not None:
             return fixed_eff
     return requested_effort or provider_effort(provider)
+
+
+def _condense_overlong_summary(
+    provider: Any,
+    summary: str,
+    *,
+    max_chars: int = ABSTRACT_MAX_CHARS,
+    effort: str | None = None,
+) -> tuple[str, bool]:
+    """Run one fail-open condense_summary pass when summary exceeds max_chars.
+
+    Returns ``(final_summary, changed)``.
+    """
+    current = (summary or "").strip()
+    if len(current) <= max_chars:
+        return summary, False
+    condense_fn = getattr(provider, "condense_summary", None)
+    if not callable(condense_fn):
+        return summary, False
+    call_kwargs: dict[str, Any] = {}
+    if _accepts_kwarg(condense_fn, "max_chars"):
+        call_kwargs["max_chars"] = max_chars
+    if effort is not None and _accepts_kwarg(condense_fn, "effort"):
+        call_kwargs["effort"] = effort
+    try:
+        condensed_raw = condense_fn(current, **call_kwargs)
+    except Exception:  # noqa: BLE001 — fail open to the existing summary
+        return summary, False
+    condensed = clean_plain_summary(condensed_raw).strip() if isinstance(condensed_raw, str) else ""
+    if not condensed:
+        return summary, False
+    if len(condensed) <= max_chars or len(condensed) < len(current):
+        return condensed, True
+    return summary, False
 
 
 def _record_classify_watch_stage(lineage: LineageCollector, provider: Any, *, duration_ms: float) -> None:
@@ -1679,6 +1714,17 @@ def _extract_resolve_store_impl(
         p_model = str((raw_res_model if isinstance(raw_res_model, str) and raw_res_model else "") or (raw_p_model if isinstance(raw_p_model, str) and raw_p_model else "") or p_name)
         lineage.record_stage(stage="summarize", requested_provider=p_name, requested_model=p_model, requested_effort=eff, final_provider=p_name, final_model=p_model, status="ok" if (result.summary and result.summary.strip()) else "empty", duration_ms=extract_ms)
 
+    summary_condensed = False
+    if not graph_only and result.summary and len(result.summary) > ABSTRACT_MAX_CHARS:
+        condensed_summary, summary_condensed = _condense_overlong_summary(
+            provider,
+            result.summary,
+            max_chars=ABSTRACT_MAX_CHARS,
+            effort=sum_effort,
+        )
+        if summary_condensed:
+            result.summary = condensed_summary
+
     if cancel_check is not None and cancel_check() is not None:
         return False, "__cancelled__"
 
@@ -1696,13 +1742,16 @@ def _extract_resolve_store_impl(
     ext_id: int | None = None
     if result.raw_response:
         raw_to_log = result.raw_response
-        if graph_only:
+        if graph_only or separate_summarize or summary_condensed:
+            raw_candidate = raw_to_log.strip()
+            if raw_candidate.startswith("```"):
+                raw_candidate = re.sub(r"^```(?:json)?", "", raw_candidate).strip().rstrip("`").strip()
             try:
-                raw_payload = json.loads(raw_to_log)
+                raw_payload = json.loads(raw_candidate)
             except (TypeError, ValueError):
                 raw_payload = None
             if isinstance(raw_payload, dict):
-                raw_payload["summary"] = prior_summary if (prior_summary is not None and prior_summary.strip()) else ""
+                raw_payload["summary"] = result.summary
                 raw_to_log = json.dumps(raw_payload, ensure_ascii=False)
         dbm.log_extraction(
             conn, document_id=doc.id, provider=getattr(provider, "name", "?"),

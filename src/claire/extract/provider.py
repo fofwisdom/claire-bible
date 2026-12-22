@@ -42,7 +42,7 @@ from .document_merge_engine import (
     normalize_for_quote_match,
     sanitize_title,
 )
-from .prompts import WORLDVIEW_JUDGE_PROMPT_VERSION, Worldview
+from .prompts import ABSTRACT_MAX_CHARS, WORLDVIEW_JUDGE_PROMPT_VERSION, Worldview
 from .rendition_templates import rendition_template
 
 
@@ -103,12 +103,7 @@ class ExtractionContent(BaseModel):
 
     summary: str = Field(
         default="",
-        description=(
-            "1-3 factual sentences in Korean written style (문어체: ~한다/~이다) providing an executive summary "
-            "of the entire document (core problem, specific technical solution/mechanism, and outcomes/conclusions) "
-            "in pure plain text (평문, no AsciiDoc or Markdown markup). Do NOT write an introductory preface, foreword, "
-            "or background-only outline. Do NOT use parenthetical expressions."
-        ),
+        description=f"1-3 factual sentences in Korean written style (문어체: ~한다/~이다), at most {ABSTRACT_MAX_CHARS} characters (recommended 250-400 characters), providing an executive summary of the entire document (core problem, specific technical solution/mechanism, and outcomes/conclusions) in pure plain text (평문, no AsciiDoc or Markdown markup). Do NOT write an introductory preface, foreword, or background-only outline. Do NOT use parenthetical expressions.",
     )
     key_claims: list[str] = Field(default_factory=list)
     entities: list[ExtractedEntity] = Field(default_factory=list)
@@ -367,6 +362,8 @@ class Provider(Protocol):
 
     def summarize_document(self, doc: Document, *, effort: str | None = None) -> str: ...
 
+    def condense_summary(self, summary: str, *, max_chars: int = ABSTRACT_MAX_CHARS, effort: str | None = None) -> str: ...
+
     def classify_paper(
         self, doc: Document, *, effort: str | None = None
     ) -> tuple[bool, str]: ...
@@ -577,6 +574,19 @@ class MockProvider:
     def summarize_document(self, doc: Document, *, effort: str | None = None) -> str:
         """Return a deterministic plain-text executive summary for a document."""
         return self.extract(doc).summary
+
+    def condense_summary(self, summary: str, *, max_chars: int = ABSTRACT_MAX_CHARS, effort: str | None = None) -> str:
+        """Return a deterministic plain-text summary within max_chars."""
+        del effort
+        text = " ".join((summary or "").split())
+        limit = max(1, int(max_chars))
+        if len(text) <= limit:
+            return text
+        if limit == 1:
+            return text[:1]
+        cut = text[: limit - 1].rsplit(" ", 1)[0].strip()
+        base = cut if len(cut) >= limit // 2 else text[: limit - 1].rstrip()
+        return f"{base}…"
 
     def render_detail(
         self, doc: Document, format: str = "adoc", focus: str | None = None, *, template: str
@@ -1421,6 +1431,23 @@ class FeatureRoutedProvider:
                     return p.summarize_document(doc, effort=effort)
                 return p.summarize_document(doc)
             return p.extract(doc, "").summary
+
+        return self._call_stage("summarize", _invoke, effort_override=effort)
+
+    def condense_summary(self, summary: str, *, max_chars: int = ABSTRACT_MAX_CHARS, effort: str | None = None) -> str:
+        if not callable(getattr(self.slot_provider("summarize"), "condense_summary", None)):
+            return ""
+
+        def _invoke(p: Provider) -> str:
+            fn = getattr(p, "condense_summary", None)
+            if not callable(fn):
+                return ""
+            call_kwargs: dict[str, Any] = {}
+            if _accepts_kwarg(fn, "max_chars"):
+                call_kwargs["max_chars"] = max_chars
+            if effort is not None and _accepts_kwarg(fn, "effort"):
+                call_kwargs["effort"] = effort
+            return fn(summary, **call_kwargs)
 
         return self._call_stage("summarize", _invoke, effort_override=effort)
 

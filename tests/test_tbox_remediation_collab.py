@@ -107,7 +107,7 @@ def test_start_revisions_force_if_extraction_changed(tmp_path: Path) -> None:
 
         # New extraction with unchanged content_hash (as after --graph-only regeneration).
         raw_v2 = _extraction_json("초록 버전 1이다.", "ToolA", "part_of")
-        dbm.log_extraction(conn, document_id=doc_id, provider="mock", model="m2", prompt_version="extract-v17", raw_response=raw_v2, kb_id=personal_kb_id)
+        dbm.log_extraction(conn, document_id=doc_id, provider="mock", model="m2", prompt_version="extract-v18", raw_response=raw_v2, kb_id=personal_kb_id)
         conn.commit()
 
         # Default stays strictly bound to content_hash (Section 9.5 rule 1).
@@ -140,7 +140,7 @@ def _seed_doc_with_extraction(conn: Any, kb_id: int, doc_id: str, url: str, summ
         document_id=doc_id,
         provider="mock",
         model="m1",
-        prompt_version="extract-v17",
+        prompt_version="extract-v18",
         raw_response=_extraction_json(summary, f"Tool_{doc_id}"),
         kb_id=kb_id,
     )

@@ -27,6 +27,9 @@ def test_the_abstract_prompts_forbid_parentheses_and_have_no_spacing_rule() -> N
     summary = prompts.summarize_document_prompt(_doc())
     assert prompts.ABSTRACT_NO_PARENTHESES_EN in summary
     assert prompts.PARENTHESES_RULE_EN not in summary
+    condensed = prompts.condense_summary_prompt("초록 원문이다.")
+    assert prompts.ABSTRACT_NO_PARENTHESES_EN in condensed
+    assert prompts.PARENTHESES_RULE_EN not in condensed
     assert "or parentheses)" in prompts.extract_fallback_prompt("SYS", "BODY")
     assert "Do NOT use parenthetical expressions." in (ExtractionResult.model_fields["summary"].description or "")
 
