@@ -485,6 +485,57 @@ def test_document_trail_provenance_and_incomplete_source_read(env):
     assert "INCOMPLETE_SOURCE_READ" in {f["code"] for f in trail["findings"]}
 
 
+def test_support_bundle_document_trail_emits_stuck_extraction_findings(env):
+    from claire.ops.support_bundle_target import document_trail
+    from claire.store import permalinks
+    from claire.store.telemetry import record_mcp_telemetry
+
+    now = time.time()
+    conn = dbm.connect_existing(env.settings.db_file)
+    try:
+        conn.execute(
+            "UPDATE documents SET extraction_status='pending', claimed_by_client_id='oauth:client_one', lease_expires_at=? WHERE id='alpha-d1' AND kb_id=?",
+            (now - 120.0, env.theme_a),
+        )
+        token = permalinks.ensure_document(conn, "alpha-d1", env.theme_a)
+        conn.commit()
+    finally:
+        conn.close()
+
+    record_mcp_telemetry(env.settings.data_dir, client_id="oauth:codex_stage", tool_name="extract_stage", kb_id=env.theme_a, document_id="alpha-d1", detail={"mode": "file"})
+    record_mcp_telemetry(env.settings.data_dir, client_id="oauth:client_one", tool_name="extract_claim", kb_id=env.theme_a, document_id="alpha-d1", detail={"renew": False, "force": False, "ok": True})
+    record_mcp_telemetry(
+        env.settings.data_dir,
+        client_id="oauth:client_one",
+        tool_name="extract_submit",
+        kb_id=env.theme_a,
+        document_id="alpha-d1",
+        status="ERROR",
+        error_message="validation_failed",
+        detail={"dry_run": True, "ok": False, "error": "validation_failed", "errors": ["schema_validation_error"], "errors_total": 1, "error_summary": [{"code": "schema_validation_error", "field": "entities.*.worldview", "count": 1, "reason": "missing"}]},
+    )
+    record_mcp_telemetry(
+        env.settings.data_dir,
+        client_id="oauth:client_one",
+        tool_name="extract_claim",
+        kb_id=env.theme_a,
+        document_id="alpha-d1",
+        status="ERROR",
+        error_message="claim_conflict",
+        detail={"renew": False, "force": False, "ok": False, "error": "claim_conflict", "claimed_by_client_id": "oauth:client_one", "lease_remaining_seconds": 570.0},
+    )
+
+    conn_ro = dbm.connect_existing(env.settings.db_file, readonly=True)
+    try:
+        trail = document_trail(env.settings, conn_ro, kb_id=env.theme_a, document_id="alpha-d1", now=now)
+    finally:
+        conn_ro.close()
+    codes = {f["code"] for f in trail["findings"]}
+    assert {"PENDING_WITH_EXPIRED_CLAIM", "CLAIM_CONFLICT_OBSERVED", "SCHEMA_VALIDATION_FAILED", "MULTI_CLIENT_EXTRACTION_TRAIL"} <= codes
+    assert "PENDING_WITHOUT_CLAIM" not in codes
+    assert token
+
+
 # --- 데이터 번들 -----------------------------------------------------------------------------------
 
 

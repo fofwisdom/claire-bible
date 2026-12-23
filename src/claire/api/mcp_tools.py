@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 from contextvars import ContextVar
+import math
 from pathlib import Path
 import re
 import sqlite3
@@ -995,6 +996,76 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
             return "http_error"
         return "other"
 
+    _SAFE_FIELD_SEGMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,47}$")
+    _SAFE_RENDITION_NAMES = frozenset({"standard", "concise", "academic"})
+
+    def _normalize_error_field(raw_field: Any) -> str:
+        """Normalize a validation error field path without leaking dynamic keys, request IDs, or arbitrary text."""
+        text = str(raw_field or "").strip()
+        if not text:
+            return "payload"
+        parts = [p for p in re.sub(r"\[(\d+)\]", r".\1", text).split(".") if p]
+        if not parts:
+            return "payload"
+        out: list[str] = []
+        prev: str | None = None
+        for seg in parts:
+            if seg.isdigit():
+                norm = "*"
+            elif prev == "judgements":
+                norm = "*"
+            elif prev == "renditions":
+                norm = seg if seg in _SAFE_RENDITION_NAMES else "*"
+            elif _SAFE_FIELD_SEGMENT_RE.fullmatch(seg):
+                norm = seg
+            else:
+                norm = "*"
+            out.append(norm)
+            prev = norm
+        joined = ".".join(out)[:100]
+        return joined or "payload"
+
+    def _classify_schema_error_reason(message: Any) -> str:
+        """Classify a Pydantic schema validation message into a closed enum without storing raw text."""
+        text = str(message or "").lower()
+        if "field required" in text:
+            return "missing"
+        if "extra inputs are not permitted" in text:
+            return "extra_forbidden"
+        if "input should be '" in text or 'input should be "' in text:
+            return "literal_error"
+        if "input should be a valid" in text:
+            return "type_error"
+        if "string should have" in text or "string should match" in text:
+            return "string_constraint"
+        if "list should have" in text:
+            return "list_constraint"
+        if "greater than" in text or "less than" in text:
+            return "numeric_constraint"
+        if "value error" in text:
+            return "value_error"
+        return "other"
+
+    def _summarize_validation_items(items: list[Any], *, max_groups: int = 15) -> list[dict[str, Any]]:
+        """Group validation errors by safe `(code, normalized_field, reason)` tuples."""
+        counts: Counter[tuple[str, str, str | None]] = Counter()
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            raw_code = item.get("code")
+            code = str(raw_code).strip()[:64] if raw_code else "unknown"
+            field = _normalize_error_field(item.get("field"))
+            reason = _classify_schema_error_reason(item.get("message")) if code == "schema_validation_error" else None
+            counts[(code, field, reason)] += 1
+        ranked = sorted(counts.items(), key=lambda entry: (-entry[1], entry[0][0], entry[0][1], entry[0][2] or ""))
+        summary: list[dict[str, Any]] = []
+        for (code, field, reason), count in ranked[:max_groups]:
+            row: dict[str, Any] = {"code": code, "field": field, "count": count}
+            if reason is not None:
+                row["reason"] = reason
+            summary.append(row)
+        return summary
+
     def _submitted_payload_facts(payload: Any) -> dict[str, Any]:
         """Safe structural counts and model metadata from ``extract_submit`` payload."""
         facts = _submitted_model_facts(payload)
@@ -1003,6 +1074,12 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
         schema_version = payload.get("schema_version")
         if isinstance(schema_version, str) and schema_version.strip():
             facts["schema_version"] = schema_version.strip()[:40]
+        if "summary" in payload:
+            summary_text = payload.get("summary")
+            facts["has_summary"] = bool(isinstance(summary_text, str) and summary_text.strip())
+        key_claims = payload.get("key_claims")
+        if isinstance(key_claims, list):
+            facts["key_claims_submitted"] = len(key_claims)
         entities = payload.get("entities")
         if isinstance(entities, list):
             facts["entities_submitted"] = len(entities)
@@ -1014,7 +1091,7 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
             facts["detail_chars"] = len(detail_text)
         renditions_map = payload.get("renditions")
         if isinstance(renditions_map, dict) and renditions_map:
-            facts["renditions_submitted"] = sorted(str(k) for k in renditions_map.keys())[:10]
+            facts["renditions_submitted"] = sorted({str(k) if str(k) in _SAFE_RENDITION_NAMES else "*" for k in renditions_map.keys()})[:10]
         judgements_map = payload.get("judgements")
         if isinstance(judgements_map, dict) and judgements_map:
             facts["judgements_submitted"] = len(judgements_map)
@@ -1055,9 +1132,23 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
                 document_id = res["document_id"]
             if "ok" in res:
                 detail["ok"] = bool(res.get("ok"))
-            for key in ("error", "extraction_status", "committed", "duplicate", "source_type", "updated", "has_more"):
+            for key in ("error", "extraction_status", "committed", "duplicate", "source_type", "updated", "has_more", "released", "was_claimed"):
                 if key in res and isinstance(res[key], (str, bool)):
                     detail[key] = res[key]
+            for key in ("claimed_by_client_id", "previous_claimed_by_client_id"):
+                val = res.get(key)
+                if isinstance(val, str) and val.strip():
+                    detail[key] = val.strip()[:200]
+            lease_exp = res.get("lease_expires_at")
+            if isinstance(lease_exp, (int, float)) and not isinstance(lease_exp, bool) and math.isfinite(float(lease_exp)):
+                detail["lease_remaining_seconds"] = round(max(0.0, float(lease_exp) - time.time()), 1)
+            if "schema_version" in res and "prompts" in res:
+                spec_schema = res.get("schema_version")
+                if isinstance(spec_schema, str) and spec_schema.strip():
+                    detail["schema_version"] = spec_schema.strip()[:40]
+                spec_prompt = res.get("prompt_version")
+                if isinstance(spec_prompt, str) and spec_prompt.strip():
+                    detail["prompt_version"] = spec_prompt.strip()[:40]
             for key in ("raw_chars", "returned_chars", "total_chars", "entities_created", "entities_linked", "relations_added", "count"):
                 val = res.get(key)
                 if isinstance(val, int) and not isinstance(val, bool):
@@ -1072,9 +1163,17 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
             jreqs = res.get("judgement_requests")
             if isinstance(jreqs, list):
                 detail["judgement_requests_total"] = len(jreqs)
-                detail["judgement_requests_open"] = sum(
-                    1 for item in jreqs if isinstance(item, dict) and item.get("status") == "open"
-                )
+                open_by_kind: dict[str, int] = {}
+                open_total = 0
+                for item in jreqs:
+                    if isinstance(item, dict) and item.get("status") == "open":
+                        open_total += 1
+                        kind = item.get("kind")
+                        if kind in ("same_entity", "relationship", "watch"):
+                            open_by_kind[kind] = open_by_kind.get(kind, 0) + 1
+                detail["judgement_requests_open"] = open_total
+                if open_by_kind:
+                    detail["judgement_requests_open_by_kind"] = open_by_kind
             judgements_res = res.get("judgements")
             if isinstance(judgements_res, dict):
                 if isinstance(judgements_res.get("answered"), list):
@@ -1087,6 +1186,12 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
                     codes = [str(item.get("code")) for item in items if isinstance(item, dict) and item.get("code")]
                     if codes:
                         detail[key] = codes[:20]
+                    if items:
+                        detail[f"{key}_total"] = len(items)
+                        if key == "errors":
+                            summary_items = _summarize_validation_items(items)
+                            if summary_items:
+                                detail["error_summary"] = summary_items
             if "model" in res and (res.get("model") is None or isinstance(res.get("model"), str)):
                 detail["recorded_model"] = res.get("model")
         return kb_id, document_id, detail
@@ -1621,14 +1726,20 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
             return {"error": "account_required"}
         from ..ingest import client_extraction as ce
 
+        resolved_kb_id: int | None = None
         if kb is not None and bool(str(kb).strip()):
             raw = str(kb).strip()
             if raw.lower() != "personal" and (not raw.isascii() or not raw.isdigit() or raw[0] == "0"):
                 return {"error": "invalid_kb", "message": "kb must be 'personal' or an external knowledge base number."}
-            _, err = _resolve_read_kb(raw)
+            resolved_kb_id, err = _resolve_read_kb(raw)
             if err is not None:
                 return err
-        return _timed_call("extract_spec", ce.get_extraction_spec)
+        else:
+            who = _personal_kb_of_principal()
+            if who is not None:
+                resolved_kb_id = int(who[1])
+        spec_trail = (resolved_kb_id, None, {}) if resolved_kb_id is not None else None
+        return _timed_call("extract_spec", ce.get_extraction_spec, trail=spec_trail)
 
     @mcp.tool(**_tool_kwargs("extract_stage"))
     async def extract_stage(
@@ -1829,28 +1940,32 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
         resolved = _resolve_personal_kb_for_extraction(kb)
         if isinstance(resolved, dict):
             return resolved
-        if claim_token is not None and str(claim_token).strip() and force is True:
-            return {
-                "ok": False,
-                "error": "invalid_request",
-                "message": "Provide either claim_token to renew an existing lease or force=True to acquire/take over a lease, not both.",
-            }
         account_id, personal_id = resolved
         principal = current_principal.get()
+        renew = claim_token is not None and bool(str(claim_token).strip())
+        claim_facts: dict[str, Any] = {"renew": renew, "force": force}
+        if not isinstance(lease_seconds, bool) and isinstance(lease_seconds, (int, float)) and math.isfinite(float(lease_seconds)):
+            claim_facts["lease_seconds"] = float(lease_seconds)
         from ..ingest import client_extraction as ce
 
         def _work() -> dict[str, Any]:
+            if renew and force is True:
+                return {
+                    "ok": False,
+                    "error": "invalid_request",
+                    "message": "Provide either claim_token to renew an existing lease or force=True to acquire/take over a lease, not both.",
+                }
             kb_settings = theme_mgr.get_settings_for_kb(personal_id, s) if theme_mgr is not None else s
             db_file = kb_settings.db_file if (theme_mgr is not None and personal_id != 0) else s.db_file
             conn = dbm.connect_existing(db_file)
             try:
-                if claim_token is not None and str(claim_token).strip():
+                if renew:
                     return ce.renew_staged_claim(
                         conn,
                         kb_id=personal_id,
                         account_id=account_id,
                         document_id=document_id,
-                        claim_token=claim_token,
+                        claim_token=str(claim_token),
                         lease_seconds=lease_seconds,
                     )
                 inferred_client = str(client_id).strip() if client_id is not None and str(client_id).strip() else None
@@ -1875,8 +1990,7 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
             finally:
                 conn.close()
 
-        renew = claim_token is not None and bool(str(claim_token).strip())
-        return _timed_call("extract_claim", _work, trail=(personal_id, _trail_document_id(document_id), {"renew": renew, "force": force}))
+        return _timed_call("extract_claim", _work, trail=(personal_id, _trail_document_id(document_id), claim_facts))
 
     @mcp.tool(**_tool_kwargs("extract_release"))
     async def extract_release(
@@ -1911,7 +2025,8 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
             finally:
                 conn.close()
 
-        return _timed_call("extract_release", _work)
+        has_claim_token = bool(claim_token and str(claim_token).strip())
+        return _timed_call("extract_release", _work, trail=(personal_id, _trail_document_id(document_id), {"has_claim_token": has_claim_token}))
 
     @mcp.tool(**_tool_kwargs("extract_read"))
     async def extract_read(

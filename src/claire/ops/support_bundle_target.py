@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ..core.timefmt import utc_text
+from ..core.timefmt import parse_instant, utc_text
 from ..core import ids
 from ..store import db as dbm
 from ..store import permalinks
@@ -276,7 +276,10 @@ def _document_federation(conn: sqlite3.Connection, *, kb_id: int, document_id: s
     return {"published": row[3] is None, "object": ids.format_public_id(int(row[0])), "published_at": _iso(row[1]), "updated_at": _iso(row[2]), "withdrawn_at": _iso(row[3]), "outbox_tasks": tasks}
 
 
-def _document_findings(document: dict[str, Any], extractions: list[dict[str, Any]], calls: list[dict[str, Any]]) -> list[dict[str, str]]:
+_EXTRACTION_TRAIL_TOOLS = frozenset({"extract_stage", "extract_claim", "extract_release", "extract_read", "extract_submit"})
+
+
+def _document_findings(document: dict[str, Any], extractions: list[dict[str, Any]], calls: list[dict[str, Any]], *, now: float | None = None) -> list[dict[str, str]]:
     findings: list[dict[str, str]] = []
     latest = extractions[0] if extractions else None
     if latest is None:
@@ -291,8 +294,27 @@ def _document_findings(document: dict[str, Any], extractions: list[dict[str, Any
         findings.append(_finding("MODEL_WARNING_NOT_ADDRESSED", "A dry run gave the warning model_missing and the client committed without a model."))
     if latest is not None and latest.get("provider") == "agent_client" and not calls:
         findings.append(_finding("MCP_TRAIL_ABSENT", "No MCP call of this document is recorded (the calls are older than the trail columns, or older than the telemetry retention)."))
-    if document.get("extraction_status") == "pending" and document.get("lease_expires_at") is None:
-        findings.append(_finding("PENDING_WITHOUT_CLAIM", "The document waits for extraction and no client holds a claim."))
+    if document.get("extraction_status") == "pending":
+        lease_raw = document.get("lease_expires_at")
+        if lease_raw is None:
+            findings.append(_finding("PENDING_WITHOUT_CLAIM", "The document waits for extraction and no client holds a claim."))
+        else:
+            try:
+                lease_ts = parse_instant(lease_raw)
+            except ValueError:
+                lease_ts = None
+            if lease_ts is not None and lease_ts <= (time.time() if now is None else now):
+                findings.append(_finding("PENDING_WITH_EXPIRED_CLAIM", "The document is still pending and its claim lease has expired without committing."))
+    if any(c.get("tool") == "extract_claim" and c["detail"].get("error") == "claim_conflict" for c in calls):
+        findings.append(_finding("CLAIM_CONFLICT_OBSERVED", "At least one extract_claim call failed with claim_conflict while another lease was active."))
+    if any(
+        c.get("tool") == "extract_submit" and any(code in ("schema_validation_error", "unsupported_schema_version") for code in (c["detail"].get("errors") or []))
+        for c in calls
+    ):
+        findings.append(_finding("SCHEMA_VALIDATION_FAILED", "At least one extract_submit call failed schema validation."))
+    extraction_clients = {str(c.get("client_id")).strip() for c in calls if c.get("tool") in _EXTRACTION_TRAIL_TOOLS and isinstance(c.get("client_id"), str) and c.get("client_id").strip()}
+    if len(extraction_clients) > 1:
+        findings.append(_finding("MULTI_CLIENT_EXTRACTION_TRAIL", "Multiple distinct MCP client IDs participated in staging or extracting this document."))
     commit_indices = [
         i
         for i, c in enumerate(calls)
@@ -310,7 +332,7 @@ def _document_findings(document: dict[str, Any], extractions: list[dict[str, Any
     return findings
 
 
-def document_trail(settings: Any, conn: sqlite3.Connection, *, kb_id: int, document_id: str) -> dict[str, Any]:
+def document_trail(settings: Any, conn: sqlite3.Connection, *, kb_id: int, document_id: str, now: float | None = None) -> dict[str, Any]:
     """The extraction trail of one document (see the module text). ``conn`` is a read connection of ``claire.db``."""
     row = conn.execute(
         "SELECT id, kb_id, extraction_status, claimed_by_client_id, lease_expires_at, raw_chars, fetched_at, hidden, meta, url, source_type FROM documents WHERE id=? AND kb_id=?",
@@ -364,7 +386,7 @@ def document_trail(settings: Any, conn: sqlite3.Connection, *, kb_id: int, docum
         "extractions": extractions,
         "mcp_calls": calls,
         "federation": _with_deliveries(settings, _document_federation(conn, kb_id=int(kb_id), document_id=str(row[0]))),
-        "findings": _document_findings(document, extractions, calls),
+        "findings": _document_findings(document, extractions, calls, now=now),
     }
 
 

@@ -703,3 +703,21 @@ def test_e2e_mcp_and_legacy_bff_lease_recovery_cases_a_b_c_d(claire_factory) -> 
     r_leg_idle = env.client.post(f"/api/client-extraction/sources/{doc_b}/release", json={}, headers=alice_hdr)
     assert r_leg_idle.status_code == 200 and r_leg_idle.json()["released"] is False and r_leg_idle.json()["was_claimed"] is False
     assert c3_b["claim_token"]
+
+    # --- Telemetry & support bundle extraction_trail.json verification for doc_a ---
+    from claire.ops.support_bundle_target import document_trail
+
+    ro_conn = dbm.connect_existing(env.db_path, readonly=True)
+    try:
+        trail_a = document_trail(env.settings, ro_conn, kb_id=env.alice.personal_kb_id, document_id=doc_a)
+    finally:
+        ro_conn.close()
+    finding_codes_a = {f["code"] for f in trail_a["findings"]}
+    assert "CLAIM_CONFLICT_OBSERVED" in finding_codes_a
+    assert "SCHEMA_VALIDATION_FAILED" in finding_codes_a
+    bad_sub_calls = [c for c in trail_a["mcp_calls"] if c["tool"] == "extract_submit" and c["detail"].get("error") == "validation_failed"]
+    assert bad_sub_calls and bad_sub_calls[0]["detail"]["error_summary"]
+    assert any(g["field"] == "extra_field" and g["reason"] == "extra_forbidden" for g in bad_sub_calls[0]["detail"]["error_summary"])
+    assert tok1_a not in json.dumps(trail_a)
+    assert tok2_a not in json.dumps(trail_a)
+    assert any(c["tool"] == "extract_release" for c in trail_a["mcp_calls"])
