@@ -71,6 +71,7 @@ from ..store.media import MediaStoreError, RangeParseError, get_media_store
 from ..store.secrets import get_secret_service
 from ..translation import published as published_translations
 from ..translation import scripts as translation_scripts
+from ..translation.detect import detect_language, normalize_bcp47
 from ..i18n import catalog as i18n_catalog
 from ..i18n.resolver import resolve_bot_locale
 from ..i18n.locales import LocaleCode
@@ -1344,29 +1345,53 @@ def _document_language(document: Any) -> str | None:
     return None
 
 
+def resolve_inbound_ap_language(item: dict[str, Any]) -> dict[str, Any]:
+    """Run deterministic language detection only when an inbound AP object omits language (or uses ``und``)."""
+    raw_lang = item.get("language")
+    if isinstance(raw_lang, str) and raw_lang.strip() and raw_lang.strip().lower() != "und":
+        return item
+    text_source = str(item.get("content_html") or "") or str(item.get("summary") or "")
+    detected = detect_language(text_source, format="html")
+    if detected is None:
+        return {**item, "language": None} if raw_lang else item
+    return {**item, "language": detected}
+
+
+def _row_lang(document: Any, column: str) -> str | None:
+    if document is None or column not in document.keys():
+        return None
+    raw = document[column]
+    return normalize_bcp47(raw) if isinstance(raw, str) and raw.strip() else None
+
+
 def _verified_text_language(text: str | None, doc_lang: str | None) -> str | None:
-    """Verify ``doc_lang`` (or Korean fallback) against ``text`` using ``translation.scripts``; return ``None`` when uncertain."""
+    """Verify ``doc_lang`` (or Korean cross-lingual fallback when ``doc_lang`` is already non-empty) against ``text``; return ``None`` when ``doc_lang`` is empty or uncertain."""
+    if not doc_lang:
+        return None
     plain = re.sub(r"<[^>]+>", " ", text or "").strip()
     if not plain or not translation_scripts.has_letters(plain):
         return doc_lang
-    candidates = ([doc_lang] if doc_lang else []) + ["ko"]
-    return translation_scripts.first_possible(plain, candidates)
+    return translation_scripts.first_possible(plain, [doc_lang, "ko"])
 
 
-def published_text_languages(document: Any, *, body: str | None, summary: str | None) -> tuple[str | None, str | None]:
+def published_text_languages(document: Any, *, body: str | None, summary: str | None, rendition_language: str | None = None) -> tuple[str | None, str | None]:
     """Return ``(name_language, content_language)`` for the text of a published object that is not withdrawn (contract 1.27). ``body`` is the rendition body that gives the title, and ``summary`` is the summary of the object, or ``None`` when the document has none. The function has no I/O: the cards of User Home call it with the document row that they have."""
     doc_lang = _document_language(document)
+    summary_lang = _row_lang(document, "summary_lang")
+    detail_lang = _row_lang(document, "detail_lang")
+    rend_lang = normalize_bcp47(rendition_language) if isinstance(rendition_language, str) and rendition_language.strip() else None
+    body_lang = rend_lang or detail_lang
     body_title = renditions_store.body_title(body)
-    name_language = _verified_text_language(body_title, doc_lang) if body_title else doc_lang
-    content_language = _verified_text_language(summary, doc_lang) if summary is not None else name_language
+    name_language = body_lang or (_verified_text_language(body_title, doc_lang) if body_title else doc_lang)
+    content_language = (summary_lang or _verified_text_language(summary, doc_lang)) if summary is not None else name_language
     return name_language, content_language
 
 
-def _published_object_languages(conn: Any, obj: Any, *, document: Any, body: str, summary: str | None, settings_lang: str | None) -> tuple[str | None, str | None]:
+def _published_object_languages(conn: Any, obj: Any, *, document: Any, body: str, summary: str | None, settings_lang: str | None, rendition_language: str | None = None) -> tuple[str | None, str | None]:
     """Return ``(name_language, content_language)`` for a published or withdrawn object (contract 1.27)."""
     if obj.withdrawn_at is not None:
         return _withdrawn_locale(conn, obj, settings_lang=settings_lang), None
-    return published_text_languages(document, body=body, summary=summary)
+    return published_text_languages(document, body=body, summary=summary, rendition_language=rendition_language)
 
 
 def published_object_content_language(conn: Any, obj: Any, *, template: str, summary: str | None, settings_lang: str | None) -> str | None:
@@ -1374,7 +1399,8 @@ def published_object_content_language(conn: Any, obj: Any, *, template: str, sum
     document = dbm.get_document_row(conn, obj.document_id, kb_id=obj.kb_id)
     rendition = renditions_store.get_rendition(conn, obj.document_id, obj.kb_id, template)
     body = "" if document is None else rendition_body_text(document, rendition)
-    return _published_object_languages(conn, obj, document=document, body=body, summary=summary, settings_lang=settings_lang)[1]
+    rend_lang = rendition.language if rendition is not None else None
+    return _published_object_languages(conn, obj, document=document, body=body, summary=summary, settings_lang=settings_lang, rendition_language=rend_lang)[1]
 
 
 def published_object_text(conn: Any, obj: Any, *, template: str, share_url: str | None, settings_lang: str | None) -> tuple[str, str | None, str]:
@@ -2164,7 +2190,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         if refusal is not None:
             return answer("rejected", refusal)
 
-        item = obj.model_dump(mode="json")
+        item = resolve_inbound_ap_language(obj.model_dump(mode="json"))
         actor_ids = _actor_account_ids(store)
         blocked_accounts = blocks_store.blocked_account_ids(client, [actor_iri, obj.author.iri], actor_ids)
         is_public = obj.visibility in ("public", "unlisted")
@@ -2296,7 +2322,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
                 # The chain of this account stops at the first parent that the severity ``limit`` or a personal block hides from it.
                 if moderation.limit_hides(conn, client, account_id=account_id, author_iri=parent.author.iri) or blocks_store.is_actor_blocked(client, account_id, parent.author.iri):
                     break
-                client_store.upsert_timeline_item(client, account_id=account_id, item=parent.model_dump(mode="json"), announced_by=None, in_timeline=False, now=when)
+                client_store.upsert_timeline_item(client, account_id=account_id, item=resolve_inbound_ap_language(parent.model_dump(mode="json")), announced_by=None, in_timeline=False, now=when)
                 _upsert_timeline_actor(client, parent.author, now_ts=when)
                 _register_hashlink_gateways(client, _object_hashlink_urls(parent), parent.author.gateways, now_ts=when)
                 if parent.translations:
@@ -2850,7 +2876,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             body = rendition_body_text(document, rendition)
             settings_lang = getattr(settings, "ui_lang", None)
             name, summary, html = published_object_text(conn, obj, template=template, share_url=share_url, settings_lang=settings_lang)
-            name_language, content_language = _published_object_languages(conn, obj, document=document, body=body, summary=summary, settings_lang=settings_lang)
+            name_language, content_language = _published_object_languages(conn, obj, document=document, body=body, summary=summary, settings_lang=settings_lang, rendition_language=None if rendition is None else rendition.language)
             account = _ensure_portable_identity(account)
             withdrawn = obj.withdrawn_at is not None
             client = _client()
@@ -3397,7 +3423,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
                 obj_refusal = _object_refusal(store.conn, origin, obj)
                 if obj_refusal is not None:
                     return KbInboxEventResponse(accepted=False, reason=obj_refusal)
-                item = obj.model_dump(mode="json")
+                item = resolve_inbound_ap_language(obj.model_dump(mode="json"))
                 blocked_members = blocks_store.blocked_account_ids(client, [body.signer_actor_iri, obj.author.iri], local_members)
                 target_accounts = [aid for aid in local_members if aid not in blocked_members]
                 if body.activity_type == "Update":

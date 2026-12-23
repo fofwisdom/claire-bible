@@ -249,8 +249,13 @@
     }).filter(Boolean).join(" ");
   }
 
+  function langAttrValue(tag) {
+    var clean = tag && LANG_RE.test(String(tag)) ? String(tag) : "";
+    return ' lang="' + esc(clean) + '"';
+  }
+
   function segmentsHtml(entry) {
-    var langAttr = entry.language && LANG_RE.test(String(entry.language)) ? ' lang="' + esc(String(entry.language)) + '"' : "";
+    var langAttr = langAttrValue(entry && entry.language);
     var paras = Array.isArray(entry.text) ? entry.text : [];
     var html = paras.map(function (para) {
       if (!Array.isArray(para)) return "";
@@ -265,7 +270,7 @@
       }).join("");
       return "<p>" + inner + "</p>";
     }).join("");
-    return '<div class="uh-post-body"' + langAttr + ">" + html + "</div>";
+    return '<div class="uh-post-body cb-prose"' + langAttr + ">" + html + "</div>";
   }
 
   function leadMentionsRowHtml(entry) {
@@ -297,13 +302,14 @@
   }
 
   // A post whose first paragraph starts with mentions shows them as a row of chips above the text (mention_field.js, owner request 2026-12-02). The HTML is sanitized before. Gives {row, body}: the caller puts the row above a content warning too (owner decision 2026-12-02).
-  function postBodyHtml(safeHtml) {
+  function postBodyHtml(safeHtml, lang) {
+    var attr = langAttrValue(lang);
     var MF = window.ClaireMentionField;
-    if (!MF) return { row: "", body: '<div class="uh-post-body">' + safeHtml + "</div>" };
+    if (!MF) return { row: "", body: '<div class="uh-post-body cb-prose"' + attr + ">" + safeHtml + "</div>" };
     var holder = document.createElement("template");
     holder.innerHTML = safeHtml;
     var lead = MF.splitHtml(holder.content);
-    return { row: lead.length ? MF.rowHtml(lead, tr) : "", body: '<div class="uh-post-body">' + holder.innerHTML + "</div>" };
+    return { row: lead.length ? MF.rowHtml(lead, tr) : "", body: '<div class="uh-post-body cb-prose"' + attr + ">" + holder.innerHTML + "</div>" };
   }
 
   // --- Translation of a post (static/js/translation.js) ---
@@ -1038,22 +1044,24 @@
     // The translation of the post, while it shows: its fields replace the original ones.
     var shown = translatedFields(item.object_url);
     var langAttr = translatedLangAttr(shown);
+    var itemLangAttr = langAttrValue(item.language);
     if (item.kind === "Article") {
       var title = shown && shown.name ? shown.name : item.title;
       var summaryText = shown && shown.plain_text ? shown.plain_text : item.summary_text;
+      var summaryLang = summaryText !== item.summary_text && shown ? langAttrValue(shown.target_language) : itemLangAttr;
       return (
         '<div class="uh-article-card">'
         + '<h3 class="uh-article-title"' + (title !== item.title ? langAttr : "") + ">" + esc(title || "") + "</h3>"
-        + (summaryText ? '<p class="uh-article-summary"' + (summaryText !== item.summary_text ? langAttr : "") + ">" + esc(summaryText) + "</p>" : "")
+        + (summaryText ? '<p class="uh-article-summary cb-prose cb-prose-clamp"' + summaryLang + ">" + esc(summaryText) + "</p>" : "")
         + '<div class="uh-article-links">'
         + (item.source_type ? '<span class="uh-chip">' + esc(item.source_type) + "</span>" : "")
         + "</div>"
         + "</div>"
       );
     }
-    var safeContent = postBodyHtml(sanitizeHtml(item.content_html));
+    var safeContent = postBodyHtml(sanitizeHtml(item.content_html), item.language);
     // The translated text comes without the mentions at its start: the mention row of the original stays, and the translated text gets no second split.
-    var body = shown && shown.content_html ? '<div class="uh-post-body"' + langAttr + ">" + sanitizeHtml(shown.content_html) + "</div>" : safeContent.body;
+    var body = shown && shown.content_html ? '<div class="uh-post-body cb-prose"' + langAttrValue(shown.target_language) + ">" + sanitizeHtml(shown.content_html) + "</div>" : safeContent.body;
     if (item.sensitive) {
       var warning = shown && shown.summary ? shown.summary : item.cw_summary;
       return (
@@ -1078,7 +1086,7 @@
       var marker = "\u0000";
       var linkHtml = '<a href="?post=' + esc(encodeURIComponent(String(item.id))) + '" data-uh-open-thread="' + esc(item.id) + '">' + esc(handle) + "</a>";
       var labelHtml = esc(tr("home.timeline.reply_to", { handle: marker })).split(marker).join(linkHtml);
-      var excerpt = replyTo.text ? '<div class="uh-rp-parent">' + esc(replyTo.text) + "</div>" : "";
+      var excerpt = replyTo.text ? '<div class="uh-rp-parent cb-prose cb-prose-clamp"' + langAttrValue(replyTo.language) + ">" + esc(replyTo.text) + "</div>" : "";
       return '<div class="uh-rp-context"><span class="uh-rp-context-line">↩ ' + labelHtml + "</span>" + excerpt + "</div>";
     }
     return '<div class="uh-rp-context"><span class="uh-rp-context-line">↩ ' + esc(tr("home.timeline.reply_plain")) + '</span><div class="uh-rp-parent is-gone">' + esc(tr("home.timeline.parent_unavailable")) + "</div></div>";
@@ -1098,7 +1106,7 @@
         + '<div class="uh-rp-mini-body">'
         + "<b>" + esc(author.name || author.handle || "") + "</b>"
         + (author.handle || timeHtml ? " <span>" + esc(author.handle || "") + (author.handle && timeHtml ? " · " : "") + timeHtml + "</span>" : "")
-        + "<p>" + esc(previewText) + "</p>"
+        + (r.sensitive ? "<p>" : '<p class="cb-prose cb-prose-clamp"' + langAttrValue(r.language) + ">") + esc(previewText) + "</p>"
         + "</div>"
         + "</div>"
       );
@@ -1259,18 +1267,25 @@
     var bodyInner = "";
     if (isFed) {
       var leadRow = leadMentionsRowHtml(item);
-      var fedHtml = Array.isArray(item.segments) && item.segments.length
-        ? segmentsHtml({ text: item.segments })
-        : (item.content_html ? sanitizeHtml(item.content_html) : (item.text ? "<p>" + esc(item.text).replace(/\n/g, "<br/>") + "</p>" : ""));
+      var itemLang = langAttrValue(item.language);
+      var fedBodyBlock = "";
+      if (Array.isArray(item.segments) && item.segments.length) {
+        fedBodyBlock = segmentsHtml({ text: item.segments, language: item.language });
+      } else {
+        var fedHtml = item.content_html
+          ? sanitizeHtml(item.content_html)
+          : (item.text ? String(item.text).split(/\n{2,}/).filter(Boolean).map(function (para) { return "<p>" + esc(para).replace(/\n/g, "<br/>") + "</p>"; }).join("") : "");
+        if (fedHtml) fedBodyBlock = '<div class="uh-post-body cb-prose"' + itemLang + ">" + fedHtml + "</div>";
+      }
       if (isArticle && item.name) {
         bodyInner = '<div class="uh-article-card"><h3 class="uh-article-title">' + esc(item.name) + "</h3>"
-          + (item.summary ? '<p class="uh-article-summary">' + esc(item.summary) + "</p>" : "")
-          + (fedHtml ? '<div class="uh-post-body">' + fedHtml + "</div>" : "")
+          + (item.summary ? '<p class="uh-article-summary cb-prose cb-prose-clamp"' + itemLang + ">" + esc(item.summary) + "</p>" : "")
+          + fedBodyBlock
           + "</div>";
       } else if (item.sensitive || (item.summary && !isArticle)) {
-        bodyInner = leadRow + '<details class="uh-cw"><summary>' + esc(tr("home.timeline.cw_prefix", { summary: item.summary || "" })) + '</summary><div class="uh-post-body">' + fedHtml + "</div></details>";
+        bodyInner = leadRow + '<details class="uh-cw"><summary>' + esc(tr("home.timeline.cw_prefix", { summary: item.summary || "" })) + "</summary>" + (fedBodyBlock || ('<div class="uh-post-body cb-prose"' + itemLang + "></div>")) + "</details>";
       } else {
-        bodyInner = leadRow + '<div class="uh-post-body">' + fedHtml + "</div>";
+        bodyInner = leadRow + (fedBodyBlock || ('<div class="uh-post-body cb-prose"' + itemLang + "></div>"));
       }
       if (objIri) bodyInner = translationBodySlotHtml("card", objIri, bodyInner);
     } else {

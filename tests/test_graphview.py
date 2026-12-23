@@ -648,17 +648,20 @@ def test_code_block_css_resets():
 
 
 def test_rendered_document_uses_format_neutral_class_and_justifies_top_level_paragraphs():
-    """Markdown와 AsciiDoc 공통 컨테이너가 중립 명칭과 제한된 문단 양끝 정렬을 사용한다."""
+    """Markdown와 AsciiDoc 공통 컨테이너가 통합 .cb-prose 규칙, 언어별 들여쓰기 프로필, lang=\"\" 격리를 사용한다."""
     from claire_bible.web.pages import _SHARED_HTML, render_workspace_html
 
     main_html = bible_pages.inline_bundles(render_workspace_html())
-    expected_rule = ".doc-content > p{text-align:justify;text-align-last:start;text-justify:auto;text-indent:1em}"
-    img_reset_rule = ".doc-content > p:has(> img:only-child),.doc-content > p:has(> a:only-child > img:only-child){text-indent:0}"
 
     for html in (main_html, _SHARED_HTML):
-        assert 'class="doc-content"' in html
-        assert expected_rule in html
-        assert img_reset_rule in html
+        assert 'class="doc-content' in html
+        assert ".cb-prose,\n.cb-prose [lang] {\n  --cb-prose-indent: 0;\n  --cb-prose-hyphens: none;\n  --cb-prose-justify: inter-word;\n}" in html
+        assert ".cb-prose:is(:lang(ko), :lang(ja)),\n.cb-prose :is(:lang(ko), :lang(ja)) {\n  --cb-prose-indent: 1em;\n  --cb-prose-hyphens: none;\n}" in html
+        assert ".cb-prose:is(:lang(zh), :lang(zh-Hans), :lang(zh-Hant)),\n.cb-prose :is(:lang(zh), :lang(zh-Hans), :lang(zh-Hant)) {\n  --cb-prose-indent: 2em;\n  --cb-prose-hyphens: none;\n}" in html
+        assert '.cb-prose[lang=""] {\n  --cb-prose-indent: 0;\n  --cb-prose-hyphens: none;\n  --cb-prose-justify: inter-word;\n}' in html
+        assert ".cb-prose p {\n  text-align: justify;\n  text-align-last: start;\n  text-justify: var(--cb-prose-justify);\n  text-indent: var(--cb-prose-indent);\n  hyphens: var(--cb-prose-hyphens);\n}" in html
+        assert ".cb-prose p:has(> img:only-child),\n.cb-prose p:has(> a:only-child > img:only-child)," in html
+        assert ".doc-content > p{text-align:justify" not in html
         assert 'class="md"' not in html
         assert ".md{" not in html
 
@@ -1225,7 +1228,12 @@ def test_node_detail_panel_markup_has_closed_source_rows_and_no_observation_sect
     assert "🔬 더 알아보기" not in WORKSPACE_HTML
     assert "'<h3>' + tr(\"ws.research.more\") + '</h3>'" in WORKSPACE_HTML
     assert "ws.node.show_in_list" in WORKSPACE_HTML
-    assert "#panel .srcsum{margin:.35em 0 .2em;text-align:justify;text-align-last:start;text-justify:inter-character;word-break:normal;overflow-wrap:anywhere;line-height:1.6}" in WORKSPACE_HTML
+    assert "#panel .srcsum{margin:.35em 0 .2em;line-height:1.6}" in WORKSPACE_HTML
+    assert "srcsum cb-prose cb-prose-clamp" in WORKSPACE_HTML
+    assert "text-justify: var(--cb-prose-justify);" in WORKSPACE_HTML
+    assert "overflow-wrap: break-word;" in WORKSPACE_HTML
+    assert "line-break: strict;" in WORKSPACE_HTML
+    assert "text-indent: 0;" in WORKSPACE_HTML
     assert "#panel .nodehead{position:sticky;top:calc(-1 * var(--drawer-pad-y));" in WORKSPACE_HTML
     assert "ws.node.no_summary" in WORKSPACE_HTML
 
@@ -1239,8 +1247,8 @@ def test_node_detail_docs_brief_omits_detail_text():
 
     full = node_detail(conn, "e1")
     brief = node_detail(conn, "e1", docs_brief=True)
-    assert set(full["documents"][0]) == {"id", "title", "url", "summary", "detail", "detail_format", "detail_html", "fetched_at"}
-    assert set(brief["documents"][0]) == {"id", "title", "url", "summary", "fetched_at", "has_detail", "source_type", "has_raw_file"}
+    assert set(full["documents"][0]) == {"id", "title", "url", "summary", "detail", "detail_format", "detail_html", "fetched_at", "lang", "summary_language", "content_language"}
+    assert set(brief["documents"][0]) == {"id", "title", "url", "summary", "fetched_at", "has_detail", "source_type", "has_raw_file", "lang", "summary_language", "content_language"}
     doc = brief["documents"][0]
     assert doc["summary"] == "MCP는 표준 프로토콜" and doc["has_detail"] is False and doc["has_raw_file"] is False and doc["source_type"] == "web"
     assert {k: v for k, v in brief.items() if k != "documents"} == {k: v for k, v in full.items() if k != "documents"}

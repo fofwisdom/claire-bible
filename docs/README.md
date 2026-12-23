@@ -35,6 +35,7 @@ docs/
 │   ├── PUBLIC_DOMAIN_BLOCK_LIST_DESIGN.md  # [폐기/대체됨] 구 `federation_domain_blocks` 기반 공개 차단 목록 제안 — `FEDERATED_SERVER_MANAGEMENT_DESIGN.md`(`SD6`) 및 `FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md`(`FN7b`)로 대체됨
 │   ├── RAUTHY_AUTH_CUTOVER_DESIGN.md      # [폐기/대체됨] 구 Rauthy 사이드카 전환 설계 — `BUILTIN_MCP_OAUTH21_AND_RAUTHY_RETIREMENT_DESIGN.md` (`BO1`–`BO9`)로 완전 대체 및 퇴역
 │   ├── SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md  # 공유 지식베이스·컬렉션 테마 초안 (CT 결정), 작업 기준 시각 프로토타입은 design/prototypes/console_modern_prototype.html (지식 연합·콘솔 배치 설계와 공용)
+│   ├── UNIFIED_PROSE_PRESENTATION_AND_LANG_DETECTION_DESIGN.md  # 통합 산문 조판(`.cb-prose`·Card B 한글 줄바꿈/양끝 정렬)·언어별 들여쓰기/하이픈·콘텐츠 `lang` 격리/전파·결정론적 비-LLM 언어 자동 판별(`py3langid`) 및 Swarm 구현 인수인계(`M1`–`M4`), 미구현
 │   │   # 구현 완료: 설계 원칙만 (상태 줄의 링크가 현재 동작)
 │   ├── API_V1_AND_REFERENCE_DESIGN.md     # AR1–AR10 (버전드 공개 REST API /api/v1/*, 권한별 /reference Scalar 탭, /openapi/{v1,account,admin}.json, BFF 모듈화·레거시 별칭 Deprecation) → API_AND_MCP_GUIDE.md, API_HTTP_CONTRACT.md, openapi.yaml
 │   ├── ACCOUNT_IDP_AND_FEDIFY_SIDECAR_INTEGRATION_DESIGN.md  # FP1–FP3(결정 GD4–GD7 반영, `FN1`–`FN10` 개정) → implementation/FEDERATION.md

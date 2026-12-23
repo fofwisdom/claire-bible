@@ -33,7 +33,8 @@ from ..store import federation_client as client_store
 from ..store import federation_notes as notes_store
 from ..translation import published as published_translations
 from .federation_quote_routes import quoted_object
-from .federation_routes import _document_language, _error, _json, _not_found, _remote_host, _Sealed, _verified_text_language, rendition_body_text
+from .federation_routes import _document_language, _error, _json, _not_found, _remote_host, _row_lang, _Sealed, _verified_text_language, rendition_body_text
+from ..translation.detect import normalize_bcp47
 
 __all__ = ["ObjectCollectionResponse", "StructuredObjectCollectionResponse", "collection_internal_routes", "known_replies"]
 
@@ -235,7 +236,8 @@ def collection_internal_routes(
             if document is None or not source:
                 return _not_found()
             compiled = (document["detail_html"] if rendition is None or rendition.primary else rendition.detail_html) or ""
-            body_lang = _verified_text_language(source, _document_language(document))
+            rend_lang = normalize_bcp47(rendition.language) if rendition is not None and rendition.language else None
+            body_lang = rend_lang or _row_lang(document, "detail_lang") or _verified_text_language(source, _document_language(document))
             body_translations = published_translations.published_object_translations(store.conn, client, origin=canonical, public_id=public_id, part="body")
             manifest = [
                 {

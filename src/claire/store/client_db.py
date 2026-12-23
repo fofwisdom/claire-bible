@@ -47,7 +47,7 @@ __all__ = [
 logger = logging.getLogger(__name__)
 
 CLIENT_DB_FILENAME = "client.db"
-CLIENT_SCHEMA_VERSION = 27
+CLIENT_SCHEMA_VERSION = 28
 CLIENT_SCHEMA_LINEAGE = "claire-client"
 # FEDERATION_REMOTE_READING_DESIGN.md Section 5.2: the kinds of the client outbox. The publish kinds (create, update, delete, update_actor, delete_actor) stay in the publish outbox of claire.db.
 CLIENT_OUTBOX_KINDS: tuple[str, ...] = (
@@ -138,6 +138,7 @@ def init_client_db(conn: sqlite3.Connection) -> None:
     _migrate_v25(conn)
     _migrate_v26(conn)
     _migrate_v27(conn)
+    _migrate_v28(conn)
     conn.execute("INSERT INTO client_meta (key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(CLIENT_SCHEMA_VERSION),))
     conn.execute("INSERT INTO client_meta (key, value) VALUES ('schema_lineage', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (CLIENT_SCHEMA_LINEAGE,))
     conn.commit()
@@ -210,6 +211,7 @@ def _migrate_v1(conn: sqlite3.Connection) -> None:
             summary TEXT,
             content TEXT,
             categories TEXT NOT NULL DEFAULT '[]',
+            language TEXT,
             published_at REAL,
             modified_at REAL,
             fetched_at REAL NOT NULL,
@@ -818,6 +820,14 @@ def _migrate_v27(conn: sqlite3.Connection) -> None:
                 extracted = client_store.normalize_tags(explicit, str(content_html or ""))
                 if extracted:
                     conn.execute("UPDATE federation_timeline_items SET tags_json=? WHERE id=?", (json.dumps(extracted, ensure_ascii=False), int(item_id)))
+
+
+def _migrate_v28(conn: sqlite3.Connection) -> None:
+    """v28: add nullable ``feed_items.language`` with strict zero backfill. Idempotent."""
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='feed_items'").fetchone() is not None:
+        cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(feed_items)")}
+        if "language" not in cols:
+            conn.execute("ALTER TABLE feed_items ADD COLUMN language TEXT")
 
 
 def _migrate_v14(conn: sqlite3.Connection) -> None:

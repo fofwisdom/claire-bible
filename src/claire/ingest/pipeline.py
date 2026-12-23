@@ -80,6 +80,12 @@ def _effective_provider_effort(provider: Any, requested_effort: str | None, *, s
     return requested_effort or provider_effort(provider)
 
 
+def _resolve_doc_lang(doc: Document) -> str | None:
+    from ..translation.detect import resolve_content_language
+
+    return resolve_content_language(doc.lang, f"{doc.title or ''}\n{doc.raw_text or ''}", format="plain")
+
+
 def _condense_overlong_summary(
     provider: Any,
     summary: str,
@@ -973,6 +979,7 @@ def _ingest_core(
                         if not _store_doc_attachments_or_report(conn, inbox_id, doc, bundled_id, data_dir, report, kb_id=tid):
                             return report
                         doc.meta["renditions_stale"] = True
+                        doc.lang = _resolve_doc_lang(doc)
                         dbm.update_document_content(
                             conn, bundled_id, title=doc.title, raw_text=doc.raw_text,
                             content_hash=doc.content_hash, fetched_at=doc.fetched_at,
@@ -980,6 +987,7 @@ def _ingest_core(
                             extraction_status="pending",
                             raw_chars=raw_chars_val,
                             clear_claim=True,
+                            lang=doc.lang,
                         )
                         if data_dir is not None:
                             try:
@@ -1027,6 +1035,7 @@ def _ingest_core(
                     return report
                 if stage_only and force:
                     doc.meta["renditions_stale"] = True
+                    doc.lang = _resolve_doc_lang(doc)
                     dbm.update_document_content(
                         conn, existing, title=doc.title, raw_text=doc.raw_text,
                         content_hash=doc.content_hash, fetched_at=doc.fetched_at,
@@ -1034,6 +1043,7 @@ def _ingest_core(
                         extraction_status="pending",
                         raw_chars=raw_chars_val,
                         clear_claim=True,
+                        lang=doc.lang,
                     )
                     if data_dir is not None:
                         try:
@@ -1140,6 +1150,7 @@ def _ingest_core(
                     return report
                 if stage_only:
                     doc.meta["renditions_stale"] = True
+                doc.lang = _resolve_doc_lang(doc)
                 dbm.update_document_content(
                     conn, same_url, title=doc.title, raw_text=doc.raw_text,
                     content_hash=doc.content_hash, fetched_at=doc.fetched_at,
@@ -1147,6 +1158,7 @@ def _ingest_core(
                     extraction_status=("pending" if stage_only else None),
                     raw_chars=raw_chars_val,
                     clear_claim=True,
+                    lang=doc.lang,
                 )
                 if not stage_only:
                     _clear_stale_additional_renditions(conn, same_url, tid)
@@ -1210,6 +1222,7 @@ def _ingest_core(
                 return _abort_pre_doc(pre_insert_cancel, cancelled_doc=doc)
             if not _store_doc_attachments_or_report(conn, inbox_id, doc, doc.id, data_dir, report, kb_id=tid):
                 return report
+            doc.lang = _resolve_doc_lang(doc)
             dbm.insert_document(
                 conn,
                 doc,
@@ -1737,6 +1750,13 @@ def _extract_resolve_store_impl(
         report.summary_error = "초록 추출 실패 또는 빈 초록"
     else:
         report.summary_rendered = True
+    if not graph_only:
+        from ..translation.detect import compatible_meta_lang, detect_language
+
+        meta_lang = doc.meta.get("lang") if isinstance(doc.meta, dict) and isinstance(doc.meta.get("lang"), str) else None
+        summary_text = (result.summary or "").strip()
+        summary_lang = (detect_language(summary_text, format="plain") or compatible_meta_lang(summary_text, meta_lang)) if summary_text else None
+        dbm.set_document_summary_lang(conn, doc.id, summary_lang, kb_id=tid, commit=False)
 
     # [LLM tier] 모델 원본 출력 보관(후처리만 바꿔도 재호출 없이 재생).
     ext_id: int | None = None
@@ -2118,7 +2138,12 @@ def ensure_document_detail(
             out_error.append(error_text(e))
         return False
     if text and text.strip():
-        dbm.set_document_detail(conn, doc.id, text.strip(), format=fmt, kb_id=tid)
+        from ..translation.detect import compatible_meta_lang, detect_language
+
+        detail_body = text.strip()
+        meta_lang = doc.meta.get("lang") if isinstance(doc.meta, dict) and isinstance(doc.meta.get("lang"), str) else None
+        detail_lang = detect_language(detail_body, format=fmt) or compatible_meta_lang(detail_body, meta_lang)
+        dbm.set_document_detail(conn, doc.id, detail_body, format=fmt, kb_id=tid, detail_lang=detail_lang)
         renditions_store.record_primary(conn, doc.id, tid, lineage=render_lineage(provider))
         # The body is committed (``set_document_detail``); its record is committed with it. The caller calls the provider next (entity embeddings and judgements), and no write transaction stays open across a provider call.
         conn.commit()

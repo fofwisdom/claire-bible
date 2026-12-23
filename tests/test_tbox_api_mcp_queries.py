@@ -112,7 +112,7 @@ def test_store_queries_dashes_temporal_directed_and_propositions(tmp_path: Path)
 
         detail = node_detail(conn, "ent_a", kb_id=0)
         assert detail is not None
-        assert set(detail["documents"][0]) == {"id", "title", "url", "summary", "detail", "detail_format", "detail_html", "fetched_at"}
+        assert set(detail["documents"][0]) == {"id", "title", "url", "summary", "detail", "detail_format", "detail_html", "fetched_at", "lang", "summary_language", "content_language"}
         obs_prop = next(p for p in detail["propositions"] if p["predicate"] == "observation")
         assert obs_prop["valid_from"] == "2024-01-01T00:00:00Z"
         assert obs_prop["evidence"][0]["quote"] == "ToolA integrates_with ToolB"

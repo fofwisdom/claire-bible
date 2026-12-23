@@ -361,6 +361,9 @@ def build_document_handlers(ctx: V1Context) -> dict[str, Any]:
                         has_presentation=bool(d.get("has_presentation")),
                         has_detail=bool(d.get("has_detail")),
                         detail_format=str(d.get("detail_format") or "adoc"),
+                        lang=d.get("lang"),
+                        summary_language=d.get("summary_language"),
+                        content_language=d.get("content_language"),
                         statement_counts=StatementCounts(**d["statement_counts"]),
                         member_count=int(d.get("member_count") or 1),
                         merge=DocumentMergeInfo.model_validate(d["merge"]) if d.get("merge") is not None else None,
@@ -429,6 +432,9 @@ def build_document_handlers(ctx: V1Context) -> dict[str, Any]:
                 detail=str(rep.get("detail") or ""),
                 detail_format=str(rep.get("detail_format") or "adoc"),
                 detail_html=str(rep.get("detail_html") or ""),
+                lang=rep.get("lang"),
+                summary_language=rep.get("summary_language"),
+                content_language=rep.get("content_language"),
                 hidden=bool(rep.get("hidden")),
                 pinned=bool(row["pinned"]) if row is not None else False,
                 seen=bool(row["seen"]) if row is not None else False,
@@ -608,10 +614,20 @@ def build_document_handlers(ctx: V1Context) -> dict[str, Any]:
             raise V1Error(400, "invalid_document_id", "Document id is required")
         body = await read_v1_json(request, UpdateDocumentRequest)
         if not body.model_fields_set:
-            raise V1Error(400, "invalid_request", "At least one field (title, pinned, hidden, seen) is required")
+            raise V1Error(400, "invalid_request", "At least one field (title, pinned, hidden, seen, lang) is required")
         for bool_field in ("pinned", "hidden", "seen"):
             if bool_field in body.model_fields_set and getattr(body, bool_field) is None:
                 raise V1Error(400, f"invalid_{bool_field}", f"{bool_field} must be a boolean")
+        new_lang: str | None = None
+        if "lang" in body.model_fields_set:
+            from ...translation.detect import normalize_bcp47
+
+            if body.lang is None or not body.lang.strip():
+                new_lang = None
+            else:
+                new_lang = normalize_bcp47(body.lang)
+                if new_lang is None:
+                    raise V1Error(400, "invalid_lang", "lang must be a valid BCP-47 language tag (or null/empty to clear)")
 
         def _apply() -> UpdateDocumentResponse | None:
             conn = dbm.connect_existing(kb_settings.db_file)
@@ -622,6 +638,9 @@ def build_document_handlers(ctx: V1Context) -> dict[str, Any]:
                 if "title" in body.model_fields_set:
                     new_title = body.title.strip() if body.title is not None else None
                     dbm.set_document_title(conn, doc_id, new_title, kb_id=kb.id)
+                if "lang" in body.model_fields_set:
+                    conn.execute("UPDATE documents SET lang=? WHERE id=? AND kb_id=?", (new_lang, doc_id, kb.id))
+                    conn.commit()
                 if "pinned" in body.model_fields_set and body.pinned is not None:
                     dbm.set_document_pinned(conn, doc_id, body.pinned, kb_id=kb.id)
                 if "seen" in body.model_fields_set and body.seen is not None:
@@ -653,6 +672,7 @@ def build_document_handlers(ctx: V1Context) -> dict[str, Any]:
                     pinned=bool(updated_row["pinned"]),
                     hidden=bool(updated_row["hidden"]),
                     seen=bool(updated_row["seen"]),
+                    lang=updated_row["lang"] if "lang" in updated_row.keys() else None,
                 )
             except contributions.ContributionError as exc:
                 raise V1Error(exc.status, exc.code, exc.code) from exc
@@ -730,6 +750,8 @@ def build_document_handlers(ctx: V1Context) -> dict[str, Any]:
                 doc_status = str(row["extraction_status"] or "extracted") if "extraction_status" in row.keys() else "extracted"
                 if not include_hidden and (bool(row["hidden"]) or doc_status == "pending"):
                     return None
+                from ...store.queries import _doc_language_fields
+
                 listed = renditions_store.list_renditions(conn, doc_id, kb.id)
                 items: list[DocumentRenditionItem] = []
                 for r in listed:
@@ -738,9 +760,11 @@ def build_document_handlers(ctx: V1Context) -> dict[str, Any]:
                         detail_html_val = str(row["detail_html"] or "")
                         if detail_val.strip() and not detail_html_val:
                             detail_html_val = get_document_renderer().render_to_html(detail_val, format=str(row["detail_format"] or "adoc"))
+                        rend_lang = r.language or _doc_language_fields(row, "", detail_val)[2]
                     else:
                         detail_val = str(r.detail or "")
                         detail_html_val = str(r.detail_html or "")
+                        rend_lang = r.language
                     items.append(
                         DocumentRenditionItem(
                             template=r.template,
@@ -748,6 +772,7 @@ def build_document_handlers(ctx: V1Context) -> dict[str, Any]:
                             primary=r.primary,
                             detail=detail_val,
                             detail_html=detail_html_val,
+                            language=rend_lang,
                             model_lineage=dict(r.model_lineage),
                             created_at=r.created_at,
                             updated_at=r.updated_at,

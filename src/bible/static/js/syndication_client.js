@@ -52,6 +52,8 @@
   const POLL_MS = 30000;
   const PAGE = 40;
   const LANG_TAG = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*$/;
+  const langAttr = (tag) => ` lang="${esc(tag && LANG_TAG.test(String(tag)) ? String(tag) : "")}"`;
+  const plainParagraphsHtml = (text) => String(text || "").split(/\n{2,}/).filter(Boolean).map((para) => `<p>${esc(para).replace(/\n/g, "<br>")}</p>`).join("");
 
   const C = {
     stage: "ingest",
@@ -479,7 +481,10 @@
     if (!parent || !parent.author) return `<div class="synd-reply-line"><span>↩ ${esc(tr("home.timeline.reply_plain"))}</span></div>`;
     if (item.note && isOwnActor(parent.author.iri)) return `<div class="synd-reply-line"><span>↳ ${esc(tr("home.timeline.continues"))}</span></div>`;
     const excerpt = parent.summary != null ? tr("home.timeline.cw_prefix", { summary: parent.summary }) : parent.text;
-    return `<div class="synd-reply-line"><span>↩ ${esc(tr("home.timeline.reply_to", { handle: parent.author.handle || authorName(parent.author) }))}</span>${excerpt ? `<p class="synd-reply-parent">${esc(excerpt)}</p>` : ""}</div>`;
+    const excerptHtml = excerpt
+      ? (parent.summary != null ? `<p class="synd-reply-parent">${esc(excerpt)}</p>` : `<p class="synd-reply-parent cb-prose cb-prose-clamp"${langAttr(parent.language)}>${esc(excerpt)}</p>`)
+      : "";
+    return `<div class="synd-reply-line"><span>↩ ${esc(tr("home.timeline.reply_to", { handle: parent.author.handle || authorName(parent.author) }))}</span>${excerptHtml}</div>`;
   }
 
   // The interaction bar of a post: the counters of an own note; a post of another account has no counters.
@@ -549,10 +554,9 @@
   // The content of a row: the title, the mention row, the text or the content warning, and the media. While the translation of the post shows, its title, text, warning, and media descriptions replace the original ones.
   function rowContentHtml(item) {
     const view = translated(item);
-    const lang = view.language !== item.language && LANG_TAG.test(String(view.language || "")) ? ` lang="${esc(view.language)}"` : "";
     const body = warningText(view)
       ? `${leadMentionsHtml(item)}<div class="synd-post-text synd-post-cw">${ic("warning")} ${esc(warningText(view))}</div>`
-      : `${view.name ? `<div class="synd-post-title">${esc(view.name)}</div>` : ""}${leadMentionsHtml(item)}<div class="synd-post-text"${lang}>${esc(view.text)}</div>`;
+      : `${view.name ? `<div class="synd-post-title">${esc(view.name)}</div>` : ""}${leadMentionsHtml(item)}<div class="synd-post-text cb-prose cb-prose-clamp"${langAttr(view.language)}>${esc(view.text)}</div>`;
     return `${body}${mediaThumbsHtml(view)}`;
   }
 
@@ -917,16 +921,16 @@
 
   // The body paragraphs of the server (``segments``): text, line breaks, and http or https links.
   function segmentsHtml(entry) {
+    const lang = langAttr(entry && entry.language);
     const paragraphs = Array.isArray(entry.segments) ? entry.segments : null;
-    if (!paragraphs) return entry.text ? `<div class="synd-th-body"><p>${esc(entry.text)}</p></div>` : "";
-    const lang = entry.language && /^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*$/.test(String(entry.language)) ? ` lang="${esc(entry.language)}"` : "";
+    if (!paragraphs) return entry.text ? `<div class="synd-th-body cb-prose"${lang}>${plainParagraphsHtml(entry.text)}</div>` : "";
     const html = paragraphs.map((para) => `<p>${(Array.isArray(para) ? para : []).map((seg) => {
       const text = String((seg && seg.text) || "");
       const href = seg && seg.href && /^https?:\/\//i.test(String(seg.href)) ? String(seg.href) : "";
       if (href) return `<a href="${esc(href)}" target="_blank" rel="nofollow noopener noreferrer">${esc(text)}</a>`;
       return text === "\n" ? "<br>" : esc(text);
     }).join("")}</p>`).join("");
-    return html ? `<div class="synd-th-body"${lang}>${html}</div>` : "";
+    return html ? `<div class="synd-th-body cb-prose"${lang}>${html}</div>` : "";
   }
 
   // A post with a content warning shows its body (also the formatted body) only after a click.

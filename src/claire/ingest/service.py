@@ -1084,13 +1084,17 @@ class IngestService:
                     doc.meta = {}
                 doc.meta["renditions_stale"] = True
             # 같은 id 로 갱신(신규가 아니라 복원이므로 sources 연결 유지). meta(이미지 포함) 보존.
+            from ..translation.detect import resolve_content_language
+
+            doc.lang = resolve_content_language(doc.lang, f"{doc.title or ''}\n{doc.raw_text or ''}", format="plain")
             dbm.update_document_content(
                 conn, document_id, title=doc.title, raw_text=doc.raw_text,
                 content_hash=doc.content_hash, fetched_at=doc.fetched_at,
                 source_type=doc.source_type, partial=doc.partial, meta=doc.meta, kb_id=self.kb_id,
                 extraction_status=("pending" if client_staging else None),
                 raw_chars=len(doc.raw_text or ""),
-                clear_claim=True)
+                clear_claim=True,
+                lang=doc.lang)
             if not client_staging:
                 from ..extract.rendition_templates import ADDITIONAL_RENDITION_TEMPLATES
                 from ..store import document_renditions as renditions_store
@@ -1532,6 +1536,10 @@ class IngestService:
                                 data["summary"] = cleaned
                                 new_raw = _json.dumps(data, ensure_ascii=False)
                                 conn.execute("UPDATE extractions SET raw_response=? WHERE id=?", (new_raw, ext["id"]))
+                                from ..translation.detect import compatible_meta_lang, detect_language
+
+                                meta_lang = doc.meta.get("lang") if doc and isinstance(doc.meta, dict) and isinstance(doc.meta.get("lang"), str) else None
+                                dbm.set_document_summary_lang(conn, did, detect_language(cleaned, format="plain") or compatible_meta_lang(cleaned, meta_lang), kb_id=self.kb_id, commit=False)
                                 conn.commit()
                                 step_cb("초록 정규화 및 저장 완료")
                                 out["filled"] += 1
@@ -1568,6 +1576,10 @@ class IngestService:
                         data["summary"] = summary
                         new_raw = _json.dumps(data, ensure_ascii=False)
                         conn.execute("UPDATE extractions SET raw_response=? WHERE id=?", (new_raw, ext["id"]))
+                        from ..translation.detect import compatible_meta_lang, detect_language
+
+                        meta_lang = doc.meta.get("lang") if doc and isinstance(doc.meta, dict) and isinstance(doc.meta.get("lang"), str) else None
+                        dbm.set_document_summary_lang(conn, did, detect_language(summary, format="plain") or compatible_meta_lang(summary, meta_lang), kb_id=self.kb_id, commit=False)
                         conn.commit()
                         out["filled"] += 1
                     else:
@@ -1580,6 +1592,10 @@ class IngestService:
                             raw_response=new_raw,
                             kb_id=self.kb_id,
                         )
+                        from ..translation.detect import compatible_meta_lang, detect_language
+
+                        meta_lang = doc.meta.get("lang") if doc and isinstance(doc.meta, dict) and isinstance(doc.meta.get("lang"), str) else None
+                        dbm.set_document_summary_lang(conn, did, detect_language(summary, format="plain") or compatible_meta_lang(summary, meta_lang), kb_id=self.kb_id, commit=True)
                         out["filled"] += 1
             return out
         finally:
@@ -2231,6 +2247,9 @@ class IngestService:
                                                 new_doc, self.s.data_dir
                                             )
                                             _download_doc_images(conn, new_doc, self.s.data_dir)
+                                            from ..translation.detect import resolve_content_language
+
+                                            new_doc.lang = resolve_content_language(new_doc.lang, f"{new_doc.title or ''}\n{new_doc.raw_text or ''}", format="plain")
                                             dbm.update_document_content(
                                                 conn,
                                                 did,
@@ -2242,6 +2261,7 @@ class IngestService:
                                                 partial=new_doc.partial,
                                                 meta=new_doc.meta,
                                                 kb_id=self.kb_id,
+                                                lang=new_doc.lang,
                                             )
                                             from ..extract.rendition_templates import ADDITIONAL_RENDITION_TEMPLATES
                                             from ..store import document_renditions as renditions_store
@@ -2405,6 +2425,11 @@ class IngestService:
                                             duration_ms=sum_ms,
                                             kb_id=self.kb_id,
                                         )
+                                        from ..translation.detect import compatible_meta_lang, detect_language
+
+                                        meta_lang = doc.meta.get("lang") if isinstance(doc.meta, dict) and isinstance(doc.meta.get("lang"), str) else None
+                                        sum_lang = (detect_language(new_summary, format="plain") or compatible_meta_lang(new_summary, meta_lang)) if (new_summary or "").strip() else None
+                                        dbm.set_document_summary_lang(conn, did, sum_lang, kb_id=self.kb_id, commit=False)
                                         conn.commit()
 
                                     if do_detail and regen_primary:

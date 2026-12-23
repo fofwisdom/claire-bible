@@ -159,9 +159,9 @@ def test_e2e_a_reply_row_names_its_parent_and_the_thread_has_body_paragraphs(env
         assert env.sidecar.call("POST", "/timeline-events", event).json()["decision"] == "accepted"
     items = {item["object_iri"]: item for item in _get(env, TIMELINE).json()["items"]}
     reply, warned_reply = items[f"{CAROL}/notes/4"], items[f"{CAROL}/notes/5"]
-    assert reply["reply_to"] == {"iri": f"{CAROL}/notes/1", "author": items[f"{CAROL}/notes/1"]["author"], "text": "Hello worlda linkbad", "summary": None}
+    assert reply["reply_to"] == {"iri": f"{CAROL}/notes/1", "author": items[f"{CAROL}/notes/1"]["author"], "text": "Hello worlda linkbad", "summary": None, "language": "en"}
     # A warned parent gives its warning, never its text.
-    assert warned_reply["reply_to"] == {"iri": f"{CAROL}/notes/2", "author": items[f"{CAROL}/notes/2"]["author"], "text": "", "summary": "spoiler"}
+    assert warned_reply["reply_to"] == {"iri": f"{CAROL}/notes/2", "author": items[f"{CAROL}/notes/2"]["author"], "text": "", "summary": "spoiler", "language": "en"}
     assert "reply_to" not in items[f"{CAROL}/notes/1"] and "segments" not in reply
 
     detail = _get(env, f"{TIMELINE}/{reply['id']}").json()
@@ -176,7 +176,7 @@ def test_e2e_a_reply_row_names_its_parent_and_the_thread_has_body_paragraphs(env
         client.commit()
     finally:
         client.close()
-    assert _get(env, f"{TIMELINE}/{reply_id}").json()["item"]["reply_to"] == {"iri": f"{STRANGER}/notes/9", "author": None, "text": "", "summary": None}
+    assert _get(env, f"{TIMELINE}/{reply_id}").json()["item"]["reply_to"] == {"iri": f"{STRANGER}/notes/9", "author": None, "text": "", "summary": None, "language": None}
 
 
 def test_e2e_the_posts_of_one_actor_include_the_posts_of_the_fill(env):

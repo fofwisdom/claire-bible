@@ -19,6 +19,12 @@
   var FS_DEFAULT = 16;
   var ENTITY_CHAR_LIMIT = 400000;
   var ENTITY_NAME_LIMIT = 300;
+  var LANG_RE = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8})*$/;
+
+  function langAttrValue(tag) {
+    var clean = tag && LANG_RE.test(String(tag)) ? String(tag) : "";
+    return ' lang="' + esc(clean) + '"';
+  }
 
   function translate(opts, key, params) {
     if (opts && typeof opts.t === "function") return opts.t(key, params);
@@ -425,7 +431,7 @@
           '<div class="doc-sec-label doc-rail-sec rsection">' + esc(summaryLabel) + "</div>" +
           (metaText ? '<span class="doc-sec-meta">' + esc(metaText) + "</span>" : "") +
         "</div>" +
-        '<div class="doc-content">' + renderPlainText(dc.summary) + "</div>" +
+        '<div class="doc-content cb-prose"' + langAttrValue(dc.summary_language || dc.lang) + ">" + renderPlainText(dc.summary) + "</div>" +
         "</section>";
     }
     if (dc.detail_html) {
@@ -851,9 +857,8 @@
     if (!dc) return "";
     var o = opts || {};
     if (dc.detail_html) {
-      // content_language is the language of the body text (a BCP 47 tag). A page that gives it gets the lang attribute on the body element.
-      var lang = dc.content_language && /^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*$/.test(String(dc.content_language)) ? ' lang="' + esc(dc.content_language) + '"' : "";
-      return '<div class="doc-content"' + lang + ">" + sanitizeHtml(dc.detail_html, o) + "</div>";
+      // content_language is the language of the body text (a BCP 47 tag). Always emit lang (or lang="") so ancestor <html lang> cannot leak into unlabelled prose.
+      return '<div class="doc-content cb-prose"' + langAttrValue(dc.content_language || dc.lang) + ">" + sanitizeHtml(dc.detail_html, o) + "</div>";
     }
     var regenDisabled = Boolean(o.regenDisabled);
     var regenReason = String(o.regenDisabledReason || translate(o, "nav.ingest_disabled_no_api") || "");

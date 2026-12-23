@@ -28,7 +28,7 @@ FEED_COLUMNS = (
     "last_polled_at", "last_success_at", "next_poll_at", "last_status", "last_error", "failure_count", "created_at", "updated_at",
 )
 ITEM_COLUMNS = (
-    "id", "account_id", "feed_id", "item_key", "url", "title", "author", "summary", "content", "categories", "published_at", "modified_at",
+    "id", "account_id", "feed_id", "item_key", "url", "title", "author", "summary", "content", "categories", "language", "published_at", "modified_at",
     "fetched_at", "unread", "starred", "linked_kb_id", "linked_doc_id",
 )
 
@@ -223,19 +223,22 @@ def record_poll(
 
 def store_items(conn: sqlite3.Connection, *, account_id: int, feed_id: int, items: list[Any], now: float) -> StoredItems:
     """Insert new items and update the changed fields of known items (same ``item_key`` in the feed). The read and star state of a known item stays. ``items`` are ``claire.feeds.parse.FeedItem`` objects."""
+    from ..translation.detect import resolve_content_language
+
     added = updated = 0
     for item in items:
-        values = (item.url, item.title, item.author, item.summary, item.content, json.dumps(list(item.categories), ensure_ascii=False), item.published_at, item.modified_at)
-        row = conn.execute("SELECT id, url, title, author, summary, content, categories, published_at, modified_at FROM feed_items WHERE feed_id=? AND item_key=?", (feed_id, item.key)).fetchone()
+        lang = resolve_content_language(getattr(item, "language", None), f"{item.title}\n{item.summary or item.content or ''}", format="html")
+        values = (item.url, item.title, item.author, item.summary, item.content, json.dumps(list(item.categories), ensure_ascii=False), lang, item.published_at, item.modified_at)
+        row = conn.execute("SELECT id, url, title, author, summary, content, categories, language, published_at, modified_at FROM feed_items WHERE feed_id=? AND item_key=?", (feed_id, item.key)).fetchone()
         if row is None:
             cur = conn.execute(
-                "INSERT INTO feed_items (account_id, feed_id, item_key, url, title, author, summary, content, categories, published_at, modified_at, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "INSERT INTO feed_items (account_id, feed_id, item_key, url, title, author, summary, content, categories, language, published_at, modified_at, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(feed_id, item_key) DO NOTHING",
                 (account_id, feed_id, item.key, *values, now),
             )
             added += max(cur.rowcount, 0)
         elif tuple(row)[1:] != values:
-            conn.execute("UPDATE feed_items SET url=?, title=?, author=?, summary=?, content=?, categories=?, published_at=?, modified_at=? WHERE id=?", (*values, row["id"]))
+            conn.execute("UPDATE feed_items SET url=?, title=?, author=?, summary=?, content=?, categories=?, language=?, published_at=?, modified_at=? WHERE id=?", (*values, row["id"]))
             updated += 1
     return StoredItems(added=added, updated=updated)
 

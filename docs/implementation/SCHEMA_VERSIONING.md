@@ -81,8 +81,9 @@ v13은 사용자 기능을 더하지 않은 version이다. v9의 테이블, 컬�
 | 95 | 직전 version (아래 "v95" 절) | `documents.meta`에서 `"heatmap_matrix"` 키 제거(`resolution_log` 및 다른 키 보존, 테이블 삭제 없음) |
 | 96 | 직전 version (아래 "v96" 절) | 모순 감사 그룹 및 구성원 테이블(`contradiction_groups`, `contradiction_group_members`)과 `kb_id` 인덱스 추가 |
 | 97 | 직전 version (아래 "v97" 절) | (이력) 계정 UI 스타일 초기 이름(`accounts.ui_theme`)과 서버 기본값(`server_settings.default_ui_theme`); v98에서 `ui_style`로 이관 |
-| 98 | 현재 version (아래 "v98" 절) | 계정 UI 스타일 설정(`accounts.ui_style`)과 서버 기본 UI 스타일(`server_settings.default_ui_style`) 및 v97 설정 이관 |
-| 99 이상 | 미래 version | 현재 코드가 변경하지 않고 거부 |
+| 98 | 직전 version (아래 "v98" 절) | 계정 UI 스타일 설정(`accounts.ui_style`)과 서버 기본 UI 스타일(`server_settings.default_ui_style`) 및 v97 설정 이관 |
+| 99 | 현재 version (아래 "v99" 절) | 본문·초록·정리본 언어 열(`documents.summary_lang`, `documents.detail_lang`, `document_renditions.language`, NULL 허용, 백필 없음) |
+| 100 이상 | 미래 version | 현재 코드가 변경하지 않고 거부 |
 
 v12는 정본 DB에 진단 테이블을 추가해 관측성 저장소 분리 원칙(PRINCIPLES A4)을 위반했던 version이므로 영구 폐기한다(`RETIRED_SCHEMA_VERSIONS`).
 
@@ -242,7 +243,7 @@ v14는 물리적으로 분리되어 있던 멀티 데이터베이스(`themes/*/c
 
 ### 별도 저장소: `client.db` (`claire.db` 옆)
 
-- **[코드]** 계정의 소통 데이터(피드, 팔로잉, 받은 게시물, 클라이언트 아웃박스)는 `claire.db`와 같은 폴더의 `client.db`에 있다(`src/claire/store/client_db.py`). 자체 `client_meta.schema_version`을 쓰며 현재 값은 `src/claire/store/client_db.py::CLIENT_SCHEMA_VERSION` (`26`), lineage는 `claire-client`다. 이 번호는 `claire.db` version과 무관하다.
+- **[코드]** 계정의 소통 데이터(피드, 팔로잉, 받은 게시물, 클라이언트 아웃박스)는 `claire.db`와 같은 폴더의 `client.db`에 있다(`src/claire/store/client_db.py`). 자체 `client_meta.schema_version`을 쓰며 현재 값은 `src/claire/store/client_db.py::CLIENT_SCHEMA_VERSION` (`28`), lineage는 `claire-client`다. 이 번호는 `claire.db` version과 무관하다.
   - **v1 (FP4-2)**: `feed_subscriptions`, `feed_items`(v21과 같은 열, `account_id`는 외래키 없는 값), `federation_following`, `federation_account_settings`(v8에서 제거), `federation_client_outbox`(설계 §5.2의 클라이언트 작업 종류, `target_iri`, `ref_id`).
   - **v2 (FP4-4)**: `federation_timeline_items`(계정이 받은 원격 게시물, 키 `(account_id, object_iri)`, 설계 §7.1). 테이블 추가만 한다.
   - **v3 (FP4-7)**: `federation_media_cache`(원격 미디어 캐시 기록, 키 `url_hash`, 설계 §7.2). 계정 열이 없고 모든 계정이 함께 쓴다. 테이블 추가만 하며, 이관은 기동 때 스스로 끝난다.
@@ -958,7 +959,7 @@ Basis: moving UI style selection from environment variables to Web UI controls (
 
 Basis: renaming the pluggable CSS override feature from "UI Theme Pack" to "UI Style" to avoid confusion with domain `theme` (knowledge-base group) and `colorScheme` (`light`/`dark`) ([`UI_STYLES.md`](UI_STYLES.md)).
 
-- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` is `98`. `src/claire/store/db.py::_migrate_v98_account_ui_style` runs idempotently on every `init_db` call (`PRINCIPLES.md` A3):
+- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` was `98` (now `99`; see "v99" below). `src/claire/store/db.py::_migrate_v98_account_ui_style` runs idempotently on every `init_db` call (`PRINCIPLES.md` A3):
   - Adds `accounts.ui_style TEXT` via `_ensure_column` (`NULL` means follow the server default).
   - When legacy column `accounts.ui_theme` exists, copies values with `UPDATE accounts SET ui_style = ui_theme WHERE ui_style IS NULL AND ui_theme IS NOT NULL`.
   - When `server_settings` exists and key `default_ui_style` is absent while `default_ui_theme` exists, copies `value`, `updated_at`, and `updated_by` to `default_ui_style`.
@@ -966,13 +967,33 @@ Basis: renaming the pluggable CSS override feature from "UI Theme Pack" to "UI S
 - **[code]** `src/claire/store/accounts.py::Account.ui_style` and `src/claire/store/accounts.py::AccountStore.update_ui_style` persist `accounts.ui_style`. `src/claire/accounts/ui_style_prefs.py::resolve_effective_ui_style` resolves the active UI style for signed-in and anonymous requests.
 - **[test]** `tests/test_ui_styles.py`, `tests/test_ui_style_web_routes.py`, `tests/test_sealed_prep_contracts.py`.
 
+## v99 (Prose language columns: `documents.summary_lang`, `documents.detail_lang`, `document_renditions.language`)
+
+Basis: [`UNIFIED_PROSE_PRESENTATION_AND_LANG_DETECTION_DESIGN.md`](../design/UNIFIED_PROSE_PRESENTATION_AND_LANG_DETECTION_DESIGN.md) §3.2 (`D3`). Stores independently detected or resolved BCP-47 language tags for document summaries, primary rendered details, and additional renditions without backfilling existing rows.
+
+- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` is `99`. `src/claire/store/db.py::_migrate_v99_prose_language_columns` runs idempotently on every `init_db` call (`PRINCIPLES.md` A3) and adds nullable columns via `_ensure_column`:
+  - `documents.summary_lang TEXT`
+  - `documents.detail_lang TEXT`
+  - `document_renditions.language TEXT`
+- **[code]** Zero backfill: existing rows with `NULL` language columns remain `NULL`; read queries (`src/claire/store/queries.py::_doc_language_fields`) never call `detect_language` and never guess `"ko"`.
+- **[code]** Mechanical zero-LLM language detection (`src/claire/translation/detect.py::detect_language`, `py3langid>=0.4.0`) populates these columns on new ingest, client extraction, summary backfill, `regenerate_components`, and `store_additional` calls.
+- **[test]** `tests/test_language_detect.py`, `tests/test_lang_propagation_and_no_backfill.py`.
+
 ## `client.db` v27 (Curated Lists, Saved Social Views, and Timeline Hashtags)
 
 Basis: User Home ActivityPub sidebar revamp ([`FEDERATION.md`](FEDERATION.md) §44). `claire.db` stays at v98; only `client.db` increments from v26 to v27.
 
-- **[code]** `src/claire/store/client_db.py::CLIENT_SCHEMA_VERSION` is `27`. `src/claire/store/client_db.py::_migrate_v27` runs idempotently at each `init_client_db` call (`PRINCIPLES.md` A3):
+- **[code]** `src/claire/store/client_db.py::CLIENT_SCHEMA_VERSION` was `27` (now `28`; see "`client.db` v28" below). `src/claire/store/client_db.py::_migrate_v27` runs idempotently at each `init_client_db` call (`PRINCIPLES.md` A3):
   - Calls `src/claire/store/federation_lists.py::ensure_schema` to create `federation_lists`, `federation_list_members`, and `federation_saved_views` with account indexes.
   - Adds `federation_timeline_items.tags_json TEXT NOT NULL DEFAULT '[]'` when absent and backfills existing rows from `federation_notes.tags_json` and `src/claire/store/federation_client.py::extract_html_hashtags`.
 - **[code]** `src/claire/store/client_db.py::purge_account` deletes rows from `federation_list_members`, `federation_lists`, and `federation_saved_views` for the purged account. `src/claire/federation/server_purge.py::suspend_cleanup` and `src/claire/federation/server_purge.py::purge_server` remove matching remote actor memberships and actor saved views.
 - **[test]** `tests/test_federation_lists.py`, `tests/test_client_db.py`, `tests/test_sealed_prep_contracts.py`.
+
+## `client.db` v28 (`feed_items.language`)
+
+Basis: [`UNIFIED_PROSE_PRESENTATION_AND_LANG_DETECTION_DESIGN.md`](../design/UNIFIED_PROSE_PRESENTATION_AND_LANG_DETECTION_DESIGN.md) §3.2 (`D3`).
+
+- **[code]** `src/claire/store/client_db.py::CLIENT_SCHEMA_VERSION` is `28`. `src/claire/store/client_db.py::_migrate_v28` runs idempotently at each `init_client_db` call (`PRINCIPLES.md` A3) and adds nullable `feed_items.language TEXT` with zero backfill (existing rows remain `NULL`).
+- **[code]** `src/claire/feeds/parse.py::FeedItem` parses explicit RSS/Atom/JSON Feed language tags, and `src/claire/store/feeds.py::store_items` resolves and stores `language` via `src/claire/translation/detect.py::resolve_content_language` (`"language"` is included in `src/claire/store/feeds.py::ITEM_COLUMNS`).
+- **[test]** `tests/test_language_detect.py`, `tests/test_lang_propagation_and_no_backfill.py`.
 

@@ -786,6 +786,9 @@ def restage_existing_source(
         except Exception as exc:  # noqa: BLE001
             raise ClientExtractionError(400, "stage_failed", f"attachment_store_failed: {type(exc).__name__}: {exc}") from exc
         raw_chars_val = len(doc.raw_text or "")
+        from ..translation.detect import resolve_content_language
+
+        doc.lang = resolve_content_language(doc.lang, f"{doc.title or ''}\n{doc.raw_text or ''}", format="plain")
         dbm.update_document_content(
             conn,
             doc_id,
@@ -800,6 +803,7 @@ def restage_existing_source(
             extraction_status="pending",
             raw_chars=raw_chars_val,
             clear_claim=True,
+            lang=doc.lang,
         )
         if data_dir is not None:
             try:
@@ -2362,10 +2366,15 @@ def _run_store_transaction(atomic_conn: _AtomicConnection, inputs: _StoreInputs,
         raise ClientExtractionError(422, answer_errors[0]["code"], answer_errors[0]["message"], errors=answer_errors)
 
     # Re-check and transition document state atomically at transaction start to eliminate TOCTOU races.
+    from ..translation.detect import compatible_meta_lang, detect_language
+
+    meta_lang = validated.lang.strip() if validated.lang and validated.lang.strip() else None
+    summary_lang = (detect_language(inputs.cleaned_summary, format="plain") or compatible_meta_lang(inputs.cleaned_summary, meta_lang)) if (inputs.cleaned_summary or "").strip() else None
+    detail_lang = (detect_language(inputs.cleaned_detail, format="adoc") or compatible_meta_lang(inputs.cleaned_detail, meta_lang)) if (inputs.cleaned_detail or "").strip() else None
     cur = atomic_conn.execute(
-        "UPDATE documents SET extraction_status='extracted', detail=?, detail_format='adoc', detail_html=?, claim_token=NULL, lease_expires_at=NULL, claimed_by_client_id=NULL "
+        "UPDATE documents SET extraction_status='extracted', detail=?, detail_format='adoc', detail_html=?, summary_lang=?, detail_lang=?, claim_token=NULL, lease_expires_at=NULL, claimed_by_client_id=NULL "
         "WHERE id=? AND kb_id=? AND extraction_status='pending' AND claim_token=? AND content_hash=? AND lease_expires_at IS NOT NULL AND lease_expires_at > ?",
-        (inputs.cleaned_detail, inputs.detail_html, doc_id, kb_id, inputs.claim_token, inputs.expected_content_hash, commit_ts),
+        (inputs.cleaned_detail, inputs.detail_html, summary_lang, detail_lang, doc_id, kb_id, inputs.claim_token, inputs.expected_content_hash, commit_ts),
     )
     if cur.rowcount != 1:
         atomic_conn.rollback_atomic()

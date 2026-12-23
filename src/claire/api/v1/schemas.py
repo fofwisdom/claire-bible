@@ -272,6 +272,9 @@ class DocumentListItem(SealedModel):
     has_presentation: bool
     has_detail: bool
     detail_format: str
+    lang: str | None = None
+    summary_language: str | None = None
+    content_language: str | None = None
     statement_counts: StatementCounts
     member_count: int = 1
     merge: DocumentMergeInfo | None = None
@@ -311,6 +314,9 @@ class DocumentDetailResponse(SealedModel):
     detail: str
     detail_format: str
     detail_html: str
+    lang: str | None = None
+    summary_language: str | None = None
+    content_language: str | None = None
     hidden: bool
     pinned: bool
     seen: bool
@@ -342,6 +348,7 @@ class UpdateDocumentRequest(InputModel):
     pinned: bool | None = None
     hidden: bool | None = None
     seen: bool | None = None
+    lang: str | None = None
 
 
 class UpdateDocumentResponse(SealedModel):
@@ -353,6 +360,7 @@ class UpdateDocumentResponse(SealedModel):
     pinned: bool
     hidden: bool
     seen: bool
+    lang: str | None = None
 
 
 class DeleteDocumentResponse(SealedModel):
@@ -478,6 +486,7 @@ class DocumentRenditionItem(SealedModel):
     primary: bool
     detail: str
     detail_html: str
+    language: str | None = None
     model_lineage: dict[str, Any] = Field(default_factory=dict)
     created_at: float
     updated_at: float
@@ -958,6 +967,9 @@ class EntitySourceDocument(SealedModel):
     detail: str | None = None
     detail_format: str | None = None
     detail_html: str | None = None
+    lang: str | None = None
+    summary_language: str | None = None
+    content_language: str | None = None
 
 
 class EntityBridgeItem(SealedModel):
@@ -1600,6 +1612,7 @@ class FeedItemSummary(SealedModel):
     title: str | None = None
     author: str | None = None
     summary: str | None = None
+    language: str | None = None
     categories: list[str] = Field(default_factory=list)
     published_at: float | None = None
     modified_at: float | None = None
@@ -1990,6 +2003,9 @@ class ThemeDocumentItem(SealedModel):
     hidden: int = 0
     has_detail: bool = False
     detail_format: str = "adoc"
+    lang: str | None = None
+    summary_language: str | None = None
+    content_language: str | None = None
     statement_counts: StatementCounts
 
 

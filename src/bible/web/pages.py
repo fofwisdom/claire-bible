@@ -110,6 +110,7 @@ def _build_workspace_html(*, linked: bool) -> str:
     """The workspace page from templates/index.html: standalone, or linked to its page bundles."""
     theme_css = ui_styles.compose_style_css(ui_styles.DEFAULT_UI_STYLE, base_theme_path=_STATIC_DIR / "css" / "theme.css")
     shared_ui_css = (_STATIC_DIR / "css" / "shared_ui.css").read_text(encoding="utf-8")
+    prose_css = (_STATIC_DIR / "css" / "prose.css").read_text(encoding="utf-8")
     ws_css = (_STATIC_DIR / "css" / "workspace.css").read_text(encoding="utf-8")
     reader_css = (_STATIC_DIR / "css" / "reader.css").read_text(encoding="utf-8")
     doc_view_css = (_STATIC_DIR / "css" / "doc_view.css").read_text(encoding="utf-8")
@@ -194,7 +195,7 @@ def _build_workspace_html(*, linked: bool) -> str:
     )
 
     appbar_css = (_STATIC_DIR / "css" / "appbar.css").read_text(encoding="utf-8")
-    css_bundle = _style_tag("workspace", f"\n{theme_css}\n{appbar_css}\n{shared_ui_css}\n{ws_css}\n{local_graph_css}\n{reader_css}\n{doc_view_css}\n{user_home_css}\n{ap_interactions_css}\n{translation_css}\n{mention_field_css}\n", linked)
+    css_bundle = _style_tag("workspace", f"\n{theme_css}\n{appbar_css}\n{shared_ui_css}\n{prose_css}\n{ws_css}\n{local_graph_css}\n{reader_css}\n{doc_view_css}\n{user_home_css}\n{ap_interactions_css}\n{translation_css}\n{mention_field_css}\n", linked)
     html = re.sub(r"<link rel=stylesheet href=/static/css/[^>]+>\s*", "", index_tmpl)
     html = html.replace("</head>", f"{css_bundle}\n</head>")
 
@@ -225,6 +226,7 @@ def _build_standalone_shared_html() -> str:
 def _build_shared_html(*, linked: bool) -> str:
     """The shared document page from templates/share.html: standalone, or linked to its page bundles."""
     theme_css = ui_styles.compose_style_css(ui_styles.DEFAULT_UI_STYLE, base_theme_path=_STATIC_DIR / "css" / "theme.css")
+    prose_css = (_STATIC_DIR / "css" / "prose.css").read_text(encoding="utf-8")
     reader_css = (_STATIC_DIR / "css" / "reader.css").read_text(encoding="utf-8")
     local_graph_css = (_STATIC_DIR / "css" / "local_graph.css").read_text(encoding="utf-8")
     silvercord_css = (_STATIC_DIR / "css" / "silvercord.css").read_text(encoding="utf-8")
@@ -245,7 +247,7 @@ def _build_shared_html(*, linked: bool) -> str:
     time_js = (_STATIC_DIR / "js" / "time.js").read_text(encoding="utf-8")
     interaction_timing_js = (_STATIC_DIR / "js" / "interaction_timing.js").read_text(encoding="utf-8")
 
-    css_bundle = _style_tag("share", f"\n{theme_css}\n{reader_css}\n{local_graph_css}\n{silvercord_css}\n{doc_view_css}\n{share_mention_css}\n{share_translation_css}\n", linked)
+    css_bundle = _style_tag("share", f"\n{theme_css}\n{prose_css}\n{reader_css}\n{local_graph_css}\n{silvercord_css}\n{doc_view_css}\n{share_mention_css}\n{share_translation_css}\n", linked)
     html = re.sub(r"<link rel=stylesheet href=/static/css/[^>]+>\s*", "", share_tmpl)
     html = html.replace("</head>", f"{css_bundle}\n</head>")
 
@@ -279,6 +281,7 @@ def _build_standalone_syndication_html() -> str:
 def _build_syndication_html(*, linked: bool) -> str:
     """The syndication page from templates/syndication.html: standalone, or linked to its page bundles."""
     theme_css = ui_styles.compose_style_css(ui_styles.DEFAULT_UI_STYLE, base_theme_path=_STATIC_DIR / "css" / "theme.css")
+    prose_css = (_STATIC_DIR / "css" / "prose.css").read_text(encoding="utf-8")
     synd_css = (_STATIC_DIR / "css" / "syndication.css").read_text(encoding="utf-8")
     console_ui_css = (_STATIC_DIR / "css" / "console_ui.css").read_text(encoding="utf-8")
     doc_view_css = (_STATIC_DIR / "css" / "doc_view.css").read_text(encoding="utf-8")
@@ -350,7 +353,7 @@ def _build_syndication_html(*, linked: bool) -> str:
     synd_mention_css = (_STATIC_DIR / "css" / "mention_field.css").read_text(encoding="utf-8")
     ap_interactions_css = (_STATIC_DIR / "css" / "ap_interactions.css").read_text(encoding="utf-8")
     translation_css = (_STATIC_DIR / "css" / "translation.css").read_text(encoding="utf-8")
-    css_bundle = _style_tag("syndication", f"\n{theme_css}\n{appbar_css}\n{shared_ui_css}\n{console_ui_css}\n{synd_css}\n{doc_view_css}\n{synd_mention_css}\n{ap_interactions_css}\n{translation_css}\n", linked)
+    css_bundle = _style_tag("syndication", f"\n{theme_css}\n{appbar_css}\n{shared_ui_css}\n{prose_css}\n{console_ui_css}\n{synd_css}\n{doc_view_css}\n{synd_mention_css}\n{ap_interactions_css}\n{translation_css}\n", linked)
     html = re.sub(r'<link rel="stylesheet" href="/static/css/[^>]+>\s*', "", syndication_tmpl)
     html = html.replace("</head>", f"{css_bundle}\n</head>", 1)
     i18n_js = (_STATIC_DIR / "js" / "i18n.js").read_text(encoding="utf-8")

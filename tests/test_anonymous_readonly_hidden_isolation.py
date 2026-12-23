@@ -164,14 +164,14 @@ def test_hidden_document_and_entity_isolation_for_anonymous(tmp_path: Path) -> N
         shared_docs = [d["id"] for d in shared_node_detail.json()["documents"]]
         assert shared_docs == ["doc-public"]
         # The default response keeps the full source document fields (MCP and API clients).
-        assert set(shared_node_detail.json()["documents"][0]) == {"id", "title", "url", "summary", "detail", "detail_format", "detail_html", "fetched_at"}
+        assert set(shared_node_detail.json()["documents"][0]) == {"id", "title", "url", "summary", "detail", "detail_format", "detail_html", "fetched_at", "lang", "summary_language", "content_language"}
 
         # 1-4b. GET /node?docs=brief: the source documents have no detail text, and the hidden document stays excluded.
         brief_res = client.get("/node", params={"id": "ent-shared", "docs": "brief"})
         assert brief_res.status_code == 200
         brief = brief_res.json()
         assert [d["id"] for d in brief["documents"]] == ["doc-public"]
-        assert set(brief["documents"][0]) == {"id", "title", "url", "summary", "fetched_at", "has_detail", "source_type", "has_raw_file"}
+        assert set(brief["documents"][0]) == {"id", "title", "url", "summary", "fetched_at", "has_detail", "source_type", "has_raw_file", "lang", "summary_language", "content_language"}
         assert brief["documents"][0]["has_detail"] is False
         assert brief["documents"][0]["has_raw_file"] is False
         assert brief["documents"][0]["source_type"] == "web"

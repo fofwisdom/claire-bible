@@ -24,6 +24,7 @@ RDF_NS = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
 CONTENT_NS = "http://purl.org/rss/1.0/modules/content/"
 DC_NS = "http://purl.org/dc/elements/1.1/"
 XHTML_NS = "http://www.w3.org/1999/xhtml"
+XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
 
 MAX_ITEMS = 500
 TITLE_MAX_CHARS = 1000
@@ -57,6 +58,7 @@ class FeedItem:
     categories: tuple[str, ...]
     published_at: float | None
     modified_at: float | None
+    language: str | None = None
 
 
 @dataclass(frozen=True)
@@ -152,6 +154,14 @@ def _categories(values: list[Any]) -> tuple[str, ...]:
     return tuple(seen)
 
 
+def _norm_lang(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    from ..translation.detect import normalize_bcp47
+
+    return normalize_bcp47(value)
+
+
 def _text(element: Any) -> str | None:
     if element is None:
         return None
@@ -197,11 +207,12 @@ def _parse_rss(root: Any, base: str | None) -> FeedDocument:
     if channel is None:
         raise FeedParseError("not_a_feed", "RSS document without a channel")
     hub, topic = _hub_links(channel, base)
-    items = [_rss_item(element, base) for element in _children(channel, "item", None)[:MAX_ITEMS]]
+    feed_lang = _norm_lang(_text(_first(channel, "language", None))) or _norm_lang(channel.get(XML_LANG)) or _norm_lang(root.get(XML_LANG))
+    items = [_rss_item(element, base, feed_language=feed_lang) for element in _children(channel, "item", None)[:MAX_ITEMS]]
     return FeedDocument(format="rss", title=_clean_line(_text(_first(channel, "title", None)), TITLE_MAX_CHARS), site_url=_http_url(_text(_first(channel, "link", None)), base), websub_hub=hub, websub_topic=topic, items=tuple(items))
 
 
-def _rss_item(element: Any, base: str | None) -> FeedItem:
+def _rss_item(element: Any, base: str | None, *, feed_language: str | None = None) -> FeedItem:
     """One RSS 2.0 item (no namespace) or RSS 1.0 item (namespace ``RSS1_NS``)."""
     namespace = _ns(element.tag)
     guid_element = _first(element, "guid", namespace)
@@ -217,6 +228,7 @@ def _rss_item(element: Any, base: str | None) -> FeedItem:
         author_element = _first(element, "author", namespace)
     published = parse_date(_text(_first(element, "pubDate", namespace))) or parse_date(_text(_first(element, "date", DC_NS)))
     categories = _categories([_text(c) for c in _children(element, "category", namespace)] + [_text(c) for c in _children(element, "subject", DC_NS)])
+    item_lang = _norm_lang(element.get(XML_LANG)) or _norm_lang(_text(_first(element, "language", DC_NS))) or feed_language
     raw_id = guid if guid_element is not None else element.get(f"{{{RDF_NS}}}about")
     return FeedItem(
         key=_item_key(raw_id, url, title, published, summary),
@@ -228,6 +240,7 @@ def _rss_item(element: Any, base: str | None) -> FeedItem:
         categories=categories,
         published_at=published,
         modified_at=None,
+        language=item_lang,
     )
 
 
@@ -237,7 +250,8 @@ def _parse_rdf(root: Any, base: str | None) -> FeedDocument:
     if channel is None:
         raise FeedParseError("not_a_feed", "RDF document without an RSS 1.0 channel")
     hub, topic = _hub_links(channel, base)
-    items = [_rss_item(element, base) for element in _children(root, "item", RSS1_NS)[:MAX_ITEMS]]
+    feed_lang = _norm_lang(_text(_first(channel, "language", DC_NS))) or _norm_lang(channel.get(XML_LANG)) or _norm_lang(root.get(XML_LANG))
+    items = [_rss_item(element, base, feed_language=feed_lang) for element in _children(root, "item", RSS1_NS)[:MAX_ITEMS]]
     return FeedDocument(format="rss", title=_clean_line(_text(_first(channel, "title", RSS1_NS)), TITLE_MAX_CHARS), site_url=_http_url(_text(_first(channel, "link", RSS1_NS)), base), websub_hub=hub, websub_topic=topic, items=tuple(items))
 
 
@@ -287,17 +301,21 @@ def _atom_alternate(element: Any, base: str | None) -> str | None:
 def _parse_atom(root: Any, base: str | None) -> FeedDocument:
     base = _http_url(root.get("{http://www.w3.org/XML/1998/namespace}base"), base) or base
     hub, topic = _hub_links(root, base)
+    feed_lang = _norm_lang(root.get(XML_LANG))
     items = []
     for entry in _children(root, "entry", ATOM_NS)[:MAX_ITEMS]:
         url = _atom_alternate(entry, base)
         title = _clean_line(_atom_text(_first(entry, "title", ATOM_NS), as_html=False), TITLE_MAX_CHARS)
-        summary = _clean_block(_atom_text(_first(entry, "summary", ATOM_NS), as_html=True), SUMMARY_MAX_CHARS)
-        content = _clean_block(_atom_text(_first(entry, "content", ATOM_NS), as_html=True), CONTENT_MAX_CHARS)
+        summary_el = _first(entry, "summary", ATOM_NS)
+        content_el = _first(entry, "content", ATOM_NS)
+        summary = _clean_block(_atom_text(summary_el, as_html=True), SUMMARY_MAX_CHARS)
+        content = _clean_block(_atom_text(content_el, as_html=True), CONTENT_MAX_CHARS)
         published = parse_date(_text(_first(entry, "published", ATOM_NS)))
         modified = parse_date(_text(_first(entry, "updated", ATOM_NS)))
         author = _first(entry, "author", ATOM_NS)
         author_name = _text(_first(author, "name", ATOM_NS)) if author is not None else None
         categories = _categories([c.get("term") or c.get("label") for c in _children(entry, "category", ATOM_NS)])
+        item_lang = _norm_lang(entry.get(XML_LANG)) or (_norm_lang(content_el.get(XML_LANG)) if content_el is not None else None) or (_norm_lang(summary_el.get(XML_LANG)) if summary_el is not None else None) or feed_lang
         items.append(
             FeedItem(
                 key=_item_key(_text(_first(entry, "id", ATOM_NS)), url, title, published or modified, summary),
@@ -309,6 +327,7 @@ def _parse_atom(root: Any, base: str | None) -> FeedDocument:
                 categories=categories,
                 published_at=published or modified,
                 modified_at=modified,
+                language=item_lang,
             )
         )
     return FeedDocument(format="atom", title=_clean_line(_atom_text(_first(root, "title", ATOM_NS), as_html=False), TITLE_MAX_CHARS), site_url=_atom_alternate(root, base), websub_hub=hub, websub_topic=topic, items=tuple(items))
@@ -326,6 +345,7 @@ def _parse_json_feed(data: Any, base: str | None) -> FeedDocument:
             hub = _http_url(entry.get("url"), base)
             if hub:
                 break
+    feed_lang = _norm_lang(data.get("language"))
     items = []
     raw_items = data.get("items")
     for raw in (raw_items if isinstance(raw_items, list) else [])[:MAX_ITEMS]:
@@ -354,6 +374,7 @@ def _parse_json_feed(data: Any, base: str | None) -> FeedDocument:
                 categories=_categories([t for t in tags if isinstance(t, str)]),
                 published_at=published or modified,
                 modified_at=modified,
+                language=_norm_lang(raw.get("language")) or feed_lang,
             )
         )
     return FeedDocument(

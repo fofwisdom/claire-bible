@@ -25,7 +25,7 @@ def _seed(internal) -> None:  # noqa: F811
     try:
         conn.execute("UPDATE documents SET url='https://arxiv.org/abs/2101.00001', source_key=?, source_id_version=1 WHERE id='doc-published'", (source_key("https://arxiv.org/abs/2101.00001"),))
         conn.execute("INSERT INTO document_renditions (document_id, kb_id, template, template_version, detail, detail_html, model_lineage, created_at, updated_at) VALUES ('doc-published', ?, 'standard', 'standard-v1', NULL, NULL, '{}', 1800000300, 1800000300)", (ALICE_THEME_ID,))
-        conn.execute("INSERT INTO document_renditions (document_id, kb_id, template, template_version, detail, detail_html, model_lineage, created_at, updated_at) VALUES ('doc-published', ?, 'concise', 'concise-v1', '= 간결\n\n== 핵심\n\n* Hello.', '<h2>핵심</h2><ul><li>Hello.</li></ul><script>x</script>', '{}', 1800000330, 1800000330)", (ALICE_THEME_ID,))
+        conn.execute("INSERT INTO document_renditions (document_id, kb_id, template, template_version, detail, detail_html, language, model_lineage, created_at, updated_at) VALUES ('doc-published', ?, 'concise', 'concise-v1', '= 간결\n\n== 핵심\n\n* Hello.', '<h2>핵심</h2><ul><li>Hello.</li></ul><script>x</script>', 'ko', '{}', 1800000330, 1800000330)", (ALICE_THEME_ID,))
         conn.execute("INSERT INTO federation_rendition_objects (public_id, parent_public_id, template, created_at, updated_at) VALUES (?, ?, 'concise', 1800000330, 1800000330)", (RENDITION_ID, OBJECT_ID))
         conn.commit()
     finally:

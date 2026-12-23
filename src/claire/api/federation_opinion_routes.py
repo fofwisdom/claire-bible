@@ -21,7 +21,7 @@ from ..store import federation_client as client_store
 from ..store import federation_notes as notes_store
 from ..store import federation_opinions as opinions_store
 from ..store import federation_quotes as quotes_store
-from .federation_routes import TimelineObject, _error, _json, _remote_host, _Sealed
+from .federation_routes import TimelineObject, _error, _json, _remote_host, _Sealed, resolve_inbound_ap_language
 
 __all__ = ["OPINION_MAX_DEPTH", "OPINION_TASKS_DEFAULT", "OpinionObject", "OpinionObjectsRequest", "OpinionObjectsResponse", "OpinionTaskItem", "OpinionTasksResponse", "opinion_internal_routes"]
 
@@ -132,7 +132,7 @@ def opinion_internal_routes(*, origin: Callable[[], str], now: Callable[[], floa
             canonical = origin()
             quoting = _approved(client, object_iri) if bool(row[1]) else set()
             delivered = set(client_store.received_reply_iris(client, object_iri))
-            permitted = [obj.model_dump(mode="json") for obj in body.objects if object_refusal(conn, canonical, obj) is None]
+            permitted = [resolve_inbound_ap_language(obj.model_dump(mode="json")) for obj in body.objects if object_refusal(conn, canonical, obj) is None]
             stored = opinions_store.store_objects(client, object_iri, permitted, quoting=quoting, delivered=delivered, now=now())
             opinions_store.forget(client, object_iri, [iri for iri in body.gone if isinstance(iri, str)])
             if body.done:

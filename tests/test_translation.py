@@ -351,7 +351,7 @@ def test_translation_of_a_published_document_a_remote_post_and_the_service_test(
     settings, member_id = _prepare(tmp_path)
     conn = dbm.connect_existing(settings.db_file)
     try:
-        conn.execute("UPDATE documents SET detail='= 알파 그래프 노트\n\n본문 문단입니다.', detail_html='<div class=\"paragraph\" id=\"p1\"><p>본문 문단입니다.</p></div><pre>code()</pre>' WHERE id='doc-uh-1'")
+        conn.execute("UPDATE documents SET lang='ko', detail='= 알파 그래프 노트\n\n본문 문단입니다.', detail_html='<div class=\"paragraph\" id=\"p1\"><p>본문 문단입니다.</p></div><pre>code()</pre>' WHERE id='doc-uh-1'")
         object_id = int(conn.execute("SELECT public_id FROM federation_objects WHERE document_id='doc-uh-1'").fetchone()[0])
         kb_id = int(conn.execute("SELECT kb_id FROM documents WHERE id='doc-uh-1'").fetchone()[0])
         conn.execute("INSERT INTO extractions (kb_id, document_id, provider, model, prompt_version, raw_response, created_at) VALUES (?, 'doc-uh-1', 'gemini', 'm', 'v1', ?, 1.0)", (kb_id, json.dumps({"summary": "한국어 초록입니다."})))

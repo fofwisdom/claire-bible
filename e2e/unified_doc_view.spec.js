@@ -31,11 +31,11 @@ const ACADEMIC_DETAIL_HTML = '<h2>학술 분석</h2><p>새로 생성된 학술 �
 
 function buildRenditions(includeAcademic) {
   const list = [
-    { template: 'standard', version: 'standard-v3', is_primary: true, primary: true, updated_at: 1700000000, url: PUBLIC_DOC_PATH, detail_format: 'adoc', detail_html: UNIFIED_DETAIL_HTML },
-    { template: 'concise', version: 'concise-v3', is_primary: false, primary: false, updated_at: 1700000100, url: `${PUBLIC_DOC_PATH}/renditions/concise`, detail_format: 'adoc', detail_html: CONCISE_DETAIL_HTML },
+    { template: 'standard', version: 'standard-v3', is_primary: true, primary: true, updated_at: 1700000000, url: PUBLIC_DOC_PATH, detail_format: 'adoc', language: 'ko', detail_html: UNIFIED_DETAIL_HTML },
+    { template: 'concise', version: 'concise-v3', is_primary: false, primary: false, updated_at: 1700000100, url: `${PUBLIC_DOC_PATH}/renditions/concise`, detail_format: 'adoc', language: 'ko', detail_html: CONCISE_DETAIL_HTML },
   ];
   if (includeAcademic) {
-    list.push({ template: 'academic', version: 'academic-v3', is_primary: false, primary: false, updated_at: 1700000200, url: `${PUBLIC_DOC_PATH}/renditions/academic`, detail_format: 'adoc', detail_html: ACADEMIC_DETAIL_HTML });
+    list.push({ template: 'academic', version: 'academic-v3', is_primary: false, primary: false, updated_at: 1700000200, url: `${PUBLIC_DOC_PATH}/renditions/academic`, detail_format: 'adoc', language: 'ko', detail_html: ACADEMIC_DETAIL_HTML });
   }
   return list;
 }
@@ -122,6 +122,9 @@ test('Unified Document View: typography, marks, prefs sync, DQ1-DQ5, heading rai
     const res = await route.fetch();
     const payload = await res.json();
     if (id === 'doc-1') {
+      payload.lang = 'ko';
+      payload.summary_language = 'ko';
+      payload.content_language = 'ko';
       payload.summary = UNIFIED_SUMMARY;
       payload.detail_html = UNIFIED_DETAIL_HTML;
       payload.raw_text = '원문 전체 텍스트입니다.';
@@ -156,6 +159,9 @@ test('Unified Document View: typography, marks, prefs sync, DQ1-DQ5, heading rai
     const res = await route.fetch();
     const html = patchDocDataInHtml(await res.text(), (doc) => {
       delete doc.nodes;
+      doc.lang = 'ko';
+      doc.summary_language = 'ko';
+      doc.content_language = 'ko';
       doc.summary = UNIFIED_SUMMARY;
       doc.detail_html = UNIFIED_DETAIL_HTML;
       doc.raw_text = '원문 전체 텍스트입니다.';
@@ -217,6 +223,28 @@ test('Unified Document View: typography, marks, prefs sync, DQ1-DQ5, heading rai
   expect(wsMetricsLight.markBg).toBe('rgb(255, 248, 197)');
   expect(wsMetricsLight.markFg).toBe('rgb(99, 60, 1)');
   expect(wsMetricsLight.footerEntityBarCount).toBe(0);
+
+  // Verify explicit lang="" isolation under <html lang="ko"> yields textIndent === '0px'.
+  const emptyLangCheck = await page.evaluate(() => {
+    const htmlLang = document.documentElement.getAttribute('lang');
+    const html = window.ClaireDocView.renderBodyHtml({ id: 'doc-empty-lang', content_language: '', detail_html: '<p>Unlabelled text should not inherit Korean indent.</p>' });
+    const host = document.createElement('div');
+    host.style.position = 'fixed';
+    host.style.left = '-9999px';
+    host.innerHTML = html;
+    document.body.appendChild(host);
+    const container = host.querySelector('.doc-content.cb-prose');
+    const p = container ? container.querySelector('p') : null;
+    const result = {
+      htmlLang,
+      langAttr: container ? container.getAttribute('lang') : null,
+      textIndent: p ? getComputedStyle(p).textIndent : null,
+      hyphens: p ? getComputedStyle(p).hyphens : null,
+    };
+    host.remove();
+    return result;
+  });
+  expect(emptyLangCheck).toEqual({ htmlLang: 'ko', langAttr: '', textIndent: '0px', hyphens: 'none' });
 
   // Heading rail on Workspace
   await expect(page.locator('#rrail')).toHaveClass(/visible/);

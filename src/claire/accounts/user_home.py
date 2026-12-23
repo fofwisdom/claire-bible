@@ -938,6 +938,7 @@ def _build_reply_to(
         "own": False,
         "author": entry["author"],
         "text": _plain_excerpt(entry["text"]),
+        "language": entry.get("language"),
         "state": "available",
     }
 

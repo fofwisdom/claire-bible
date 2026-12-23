@@ -161,6 +161,7 @@ dependencies = [
     { name = "pillow" },
     { name = "pillow-heif" },
     { name = "publicsuffixlist" },
+    { name = "py3langid" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "pypdf" },
@@ -211,6 +212,7 @@ requires-dist = [
     { name = "pillow", specifier = ">=11.0" },
     { name = "pillow-heif", specifier = ">=1.0" },
     { name = "publicsuffixlist", specifier = ">=1.0" },
+    { name = "py3langid", specifier = ">=0.4.0" },
     { name = "pydantic", specifier = ">=2.14" },
     { name = "pydantic-settings", specifier = ">=2.16" },
     { name = "pypdf", specifier = ">=7.1" },
@@ -826,6 +828,18 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/ba/11/74606bf8549e432181b17a296dea5499211de14311d68d47611b3780b5fc/publicsuffixlist-1.1.2.20261121.tar.gz", hash = "sha256:dee741484ac02e7400af29724b258b09d3734d26468de42af9a267dcdcb82086", size = 108133, upload-time = "2026-11-21T10:53:24.502Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/53/9b/0ba8ea4d2e70d0a7ec5623f39d788a98af5fa62e6823664137b64a6eb7cb/publicsuffixlist-1.1.2.20261121-py3-none-any.whl", hash = "sha256:c5596c7ce4d834bf7672c4c8dd9487d4ff0d7ad0392e381eaf80dbb101475d54", size = 110835, upload-time = "2026-11-21T10:53:23.361Z" },
+]
+
+[[package]]
+name = "py3langid"
+version = "0.4.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/16/fc/51c88e5ef8346878ae6c09e1f7c86c6e6308c57794723bf423a72ddba4dd/py3langid-0.4.0.tar.gz", hash = "sha256:5924159039b5cc282c2edc10a7ea9363b2099834a0e99ed8d5bea3cc435d7871", size = 4604185, upload-time = "2026-09-02T09:10:53.983Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/69/2d/0eeff2727c970b1d553be70d15ba2d84e3830696c09a79d954c5ae3d5212/py3langid-0.4.0-py3-none-any.whl", hash = "sha256:c25bd038147951ba3a89efe9ec12cc7d2116cb6f311ff8af84ade398a8bc0616", size = 4600605, upload-time = "2026-09-02T09:10:49.54Z" },
 ]
 
 [[package]]

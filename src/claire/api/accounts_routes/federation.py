@@ -253,11 +253,11 @@ def serialize_timeline_items(
         if item.in_reply_to_iri:
             parent = parents.get(item.in_reply_to_iri)
             if parent is None:
-                view["reply_to"] = {"iri": item.in_reply_to_iri, "author": None, "text": "", "summary": None}
+                view["reply_to"] = {"iri": item.in_reply_to_iri, "author": None, "text": "", "summary": None, "language": None}
             else:
                 p_warned = parent.sensitive or (bool(parent.summary) and parent.object_type != "Article")
                 p_text = "" if p_warned else usercontent.remote_item_list_fields(parent.content_html, 200)["text"]
-                view["reply_to"] = {"iri": item.in_reply_to_iri, "author": parent.author, "text": p_text, "summary": (parent.summary or "") if p_warned else None}
+                view["reply_to"] = {"iri": item.in_reply_to_iri, "author": parent.author, "text": p_text, "summary": (parent.summary or "") if p_warned else None, "language": parent.language}
         view.update(extras.get(item.id, {}))
         out.append(view)
     return out
@@ -965,12 +965,12 @@ def routes(ctx: AccountsContext) -> list[Route]:
         return view
 
     def _reply_to_view(iri: str, parent: Any) -> dict[str, Any]:
-        """The parent of a reply for the reply line of a row: ``iri``, ``author`` (``None`` when the account has no item of the parent), ``text`` (the first 200 characters of the plain text; empty for a warned parent), and ``summary`` (the content warning of a warned parent)."""
+        """The parent of a reply for the reply line of a row: ``iri``, ``author`` (``None`` when the account has no item of the parent), ``text`` (the first 200 characters of the plain text; empty for a warned parent), ``summary`` (the content warning of a warned parent), and ``language``."""
         if parent is None:
-            return {"iri": iri, "author": None, "text": "", "summary": None}
+            return {"iri": iri, "author": None, "text": "", "summary": None, "language": None}
         warned = parent.sensitive or (bool(parent.summary) and parent.object_type != "Article")
         text = "" if warned else usercontent.remote_item_list_fields(parent.content_html, 200)["text"]
-        return {"iri": iri, "author": parent.author, "text": text, "summary": (parent.summary or "") if warned else None}
+        return {"iri": iri, "author": parent.author, "text": text, "summary": (parent.summary or "") if warned else None, "language": parent.language}
 
     def _parents(client: Any, account_id: int, items: list[Any]) -> dict[str, Any]:
         return federation_client_store.items_by_object_iris(client, account_id, [item.in_reply_to_iri for item in items if item.in_reply_to_iri])

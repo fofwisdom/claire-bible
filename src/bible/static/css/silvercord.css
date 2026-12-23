@@ -170,7 +170,7 @@ dialog.sc-sheet-dialog::backdrop { background: rgba(0, 0, 0, 0.45); overflow: hi
 .op-post-meta a { color: inherit; }
 .op-post-meta a.op-post-author { color: var(--fg); }
 .op-new-mark { padding: 1px 8px; border-radius: 999px; background: var(--active); color: var(--accent); font-size: 11.5px; font-weight: 700; }
-.op-post-body { font-size: 13.5px; line-height: 1.6; overflow-wrap: anywhere; }
+.op-post-body { font-size: 13.5px; line-height: 1.6; }
 .op-post-body p { margin: 0 0 6px; }
 .op-post-body a, .op-continue { color: var(--accent); }
 .op-post-body p:last-child { margin-bottom: 0; }

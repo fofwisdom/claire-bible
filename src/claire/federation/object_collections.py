@@ -44,7 +44,7 @@ def rendition_body_document(
     from .knowledge.vocabulary import BODY_HASH, RENDITION, RENDITION_BODY, WIRE_CONTEXT_V2
 
     context = list(WIRE_CONTEXT_V2)
-    if translations and FEP22CD_CONTEXT not in context:
+    if (translations or language) and FEP22CD_CONTEXT not in context:
         context.append(FEP22CD_CONTEXT)
     doc: dict[str, Any] = {
         "@context": context,

@@ -38,8 +38,8 @@
 
   // The paragraphs of one post: each segment is {text} or {text, href}; a segment "\n" is a line break.
   function bodyNode(opinion) {
-    var body = make("div", "op-post-body");
-    if (opinion.language && LANG_RE.test(String(opinion.language))) body.lang = String(opinion.language);
+    var body = make("div", "op-post-body cb-prose");
+    body.setAttribute("lang", opinion.language && LANG_RE.test(String(opinion.language)) ? String(opinion.language) : "");
     (Array.isArray(opinion.text) ? opinion.text : []).forEach(function (paragraph) {
       var p = make("p");
       (Array.isArray(paragraph) ? paragraph : []).forEach(function (segment) {
@@ -838,11 +838,10 @@
         if (fields) {
           // content_html is HTML that the server cleaned (translation.service.build_fields), as it cleans the original body of this page. It has no leading mention row: the row of the page stays.
           body.replaceChildren(htmlNodes(fields.content_html));
-          if (fields.target_language) body.setAttribute("lang", String(fields.target_language));
+          body.setAttribute("lang", fields.target_language && LANG_RE.test(String(fields.target_language)) ? String(fields.target_language) : "");
         } else {
           body.replaceChildren.apply(body, original.nodes);
-          if (original.lang) body.setAttribute("lang", original.lang);
-          else body.removeAttribute("lang");
+          body.setAttribute("lang", original.lang && LANG_RE.test(String(original.lang)) ? String(original.lang) : "");
         }
         if (warningText) {
           var template = String(warning.getAttribute("data-cw-template") || "{summary}");

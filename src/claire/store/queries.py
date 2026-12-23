@@ -992,6 +992,35 @@ def _document_has_raw_file(conn: sqlite3.Connection, row: sqlite3.Row, kb_id: in
     return _document_raw_file(conn, row["id"], meta if isinstance(meta, dict) else {}, kb_id=kb_id)[0]
 
 
+def _doc_language_fields(row: Any, summary: str, detail: str, *, meta: dict[str, Any] | None = None) -> tuple[str | None, str | None, str | None]:
+    """Resolve ``(lang, summary_language, content_language)`` strictly from stored columns and script-compatible metadata without calling ``detect_language`` or guessing a fallback locale."""
+    from ..translation.detect import compatible_meta_lang, normalize_bcp47
+
+    keys = row.keys() if hasattr(row, "keys") else ()
+    raw_lang = row["lang"] if "lang" in keys else None
+    doc_lang = normalize_bcp47(raw_lang) if raw_lang else None
+
+    raw_summary_lang = row["summary_lang"] if "summary_lang" in keys else None
+    summary_lang_col = normalize_bcp47(raw_summary_lang) if raw_summary_lang else None
+
+    raw_detail_lang = row["detail_lang"] if "detail_lang" in keys else None
+    detail_lang_col = normalize_bcp47(raw_detail_lang) if raw_detail_lang else None
+
+    meta_dict: dict[str, Any] = meta if isinstance(meta, dict) else {}
+    if not meta_dict and "meta" in keys and row["meta"]:
+        try:
+            parsed = json.loads(row["meta"])
+            if isinstance(parsed, dict):
+                meta_dict = parsed
+        except (TypeError, ValueError):
+            meta_dict = {}
+    meta_lang = meta_dict.get("lang") if isinstance(meta_dict.get("lang"), str) else None
+
+    summary_language = summary_lang_col or compatible_meta_lang(summary, meta_lang) or (compatible_meta_lang(summary, doc_lang) if doc_lang else None)
+    content_language = detail_lang_col or compatible_meta_lang(detail, meta_lang) or (compatible_meta_lang(detail, doc_lang) if doc_lang else None)
+    return doc_lang, summary_language, content_language
+
+
 def node_detail(
     conn: sqlite3.Connection,
     entity_id: str,
@@ -1122,28 +1151,40 @@ def node_detail(
     for did in collapsed_sources:
         row = dbm.get_document_row(conn, did, kb_id=dbm.kb_or_any(kb_id))
         if row and docs_brief:
+            summary_val = dbm.latest_extraction_summary(conn, did, kb_id=dbm.kb_or_any(kb_id)) or ""
+            detail_val = row["detail"] or ""
+            doc_lang, summary_language, content_language = _doc_language_fields(row, summary_val, detail_val)
             documents.append({
                 "id": did,
                 "title": row["title"] or "(제목 없음)",
                 "url": row["url"] if _is_web_url(row["url"]) else None,
-                "summary": dbm.latest_extraction_summary(conn, did, kb_id=dbm.kb_or_any(kb_id)) or "",
+                "summary": summary_val,
                 "fetched_at": row["fetched_at"],
-                "has_detail": bool(row["detail"]),
+                "has_detail": bool(detail_val),
                 "source_type": row["source_type"],
                 "has_raw_file": _document_has_raw_file(conn, row, kb_id=kb_id),
+                "lang": doc_lang,
+                "summary_language": summary_language,
+                "content_language": content_language,
             })
         elif row:
+            summary_val = dbm.latest_extraction_summary(conn, did, kb_id=dbm.kb_or_any(kb_id)) or ""
+            detail_val = dbm.get_document_detail(conn, did, kb_id=kb_id) or ""
+            doc_lang, summary_language, content_language = _doc_language_fields(row, summary_val, detail_val)
             documents.append({
                 "id": did,
                 "title": row["title"] or "(제목 없음)",
                 "url": row["url"] if _is_web_url(row["url"]) else None,
-                "summary": dbm.latest_extraction_summary(conn, did, kb_id=dbm.kb_or_any(kb_id)) or "",
+                "summary": summary_val,
                 # 가독 렌더(여러 단락) — 패널에서 '상세'로 펼친다.
-                "detail": dbm.get_document_detail(conn, did, kb_id=kb_id) or "",
+                "detail": detail_val,
                 "detail_format": dbm.get_document_detail_format(conn, did, kb_id=kb_id),
                 "detail_html": dbm.get_document_detail_html(conn, did, kb_id=kb_id) or "",
                 # 원시 epoch(초) — MCP 등 API 소비자용.
                 "fetched_at": row["fetched_at"],
+                "lang": doc_lang,
+                "summary_language": summary_language,
+                "content_language": content_language,
             })
 
     shown_name, other_names = display_names(ent.name, ent.aliases, entity_language)
@@ -1533,15 +1574,22 @@ def document_detail(
 
     merge_meta, member_count = document_merge_metadata(conn, document_id, include_hidden=include_hidden, kb_id=kb_id, include_members=True)
 
+    summary_val = dbm.latest_extraction_summary(conn, document_id, kb_id=dbm.kb_or_any(kb_id)) or ""
+    detail_val = dbm.get_document_detail(conn, document_id, kb_id=kb_id) or ""
+    doc_lang, summary_language, content_language = _doc_language_fields(row, summary_val, detail_val, meta=meta_dict)
+
     return {
         "id": document_id,
         "title": row["title"] or "(제목 없음)",
         "url": row["url"] if _is_web_url(row["url"]) else None,
         "source_type": row["source_type"],
-        "summary": dbm.latest_extraction_summary(conn, document_id, kb_id=dbm.kb_or_any(kb_id)) or "",
-        "detail": dbm.get_document_detail(conn, document_id, kb_id=kb_id) or "",
+        "summary": summary_val,
+        "detail": detail_val,
         "detail_format": dbm.get_document_detail_format(conn, document_id, kb_id=kb_id),
         "detail_html": dbm.get_document_detail_html(conn, document_id, kb_id=kb_id) or "",
+        "lang": doc_lang,
+        "summary_language": summary_language,
+        "content_language": content_language,
         "hidden": bool(row["hidden"]),
         # [동일 주제 출처 병합, docs/implementation/EXPANSION.md] 이 문서에 흡수된 부가 출처(예: GeekNews 글에
         # 병합된 그 프로젝트의 github). 원문 링크 계보를 UI 에서 추적 가능하게.
@@ -1730,6 +1778,7 @@ def documents_timeline(
     return conn.execute(
         f"SELECT d.id, d.kb_id, d.title, d.url, d.source_type, d.fetched_at, d.seen, d.watch_enabled, "
         f"d.pinned, d.hidden, coalesce(d.extraction_status, 'extracted') AS extraction_status, "
+        f"d.lang, d.summary_lang, d.detail_lang, d.meta, substr(d.detail, 1, 4000) AS detail_sample, "
         f"(d.detail IS NOT NULL AND trim(d.detail) != '') AS has_detail, "
         f"coalesce(d.detail_format, 'adoc') AS detail_format FROM documents d{join_sql} {where_sql} "
         f"ORDER BY d.fetched_at DESC, d.id DESC LIMIT ?",
@@ -1827,6 +1876,9 @@ def documents_list(
     for r in rows:
         doc_id = r["id"]
         merge_info = merge_by_id.get(str(doc_id))
+        summary_val = dbm.latest_extraction_summary(conn, doc_id, kb_id=dbm.kb_or_any(kb_id)) or ""
+        detail_sample = r["detail_sample"] if "detail_sample" in r.keys() and r["detail_sample"] else ""
+        doc_lang, summary_language, content_language = _doc_language_fields(r, summary_val, detail_sample)
         out.append({
             "id": doc_id,
             "title": r["title"] or "(제목 없음)",
@@ -1838,7 +1890,10 @@ def documents_list(
             "pinned": r["pinned"],              # 1=즐겨찾기 → 목록 상단 고정 섹션
             "hidden": r["hidden"],               # 1=숨김 → 기본 목록에서 제외
             "extraction_status": str(r["extraction_status"] or "extracted"),
-            "summary": dbm.latest_extraction_summary(conn, doc_id, kb_id=dbm.kb_or_any(kb_id)) or "",
+            "summary": summary_val,
+            "lang": doc_lang,
+            "summary_language": summary_language,
+            "content_language": content_language,
             "has_presentation": False,
             "has_detail": bool(r["has_detail"]) if "has_detail" in r.keys() else False,
             "detail_format": r["detail_format"] if "detail_format" in r.keys() else "adoc",
@@ -2642,7 +2697,7 @@ def theme_documents_list(
     page_where_sql = "WHERE " + " AND ".join(page_where)
     page_params.append(bounded_limit + 1)
     rows = conn.execute(
-        f"SELECT d.id, d.kb_id, d.title, d.url, d.source_type, d.fetched_at, (d.detail IS NOT NULL AND trim(d.detail) != '') AS has_detail, coalesce(d.detail_format, 'adoc') AS detail_format FROM documents d{join_sql} {page_where_sql} ORDER BY d.fetched_at DESC, d.id DESC LIMIT ?",
+        f"SELECT d.id, d.kb_id, d.title, d.url, d.source_type, d.fetched_at, d.lang, d.summary_lang, d.detail_lang, d.meta, substr(d.detail, 1, 4000) AS detail_sample, (d.detail IS NOT NULL AND trim(d.detail) != '') AS has_detail, coalesce(d.detail_format, 'adoc') AS detail_format FROM documents d{join_sql} {page_where_sql} ORDER BY d.fetched_at DESC, d.id DESC LIMIT ?",
         page_params,
     ).fetchall()
 
@@ -2659,6 +2714,9 @@ def theme_documents_list(
         if kb_meta is None:
             continue
         merge_info = merge_by_id.get(doc_id)
+        summary_val = dbm.latest_extraction_summary(conn, doc_id, kb_id=row_kb_id) or ""
+        detail_sample = r["detail_sample"] if "detail_sample" in r.keys() and r["detail_sample"] else ""
+        doc_lang, summary_language, content_language = _doc_language_fields(r, summary_val, detail_sample)
         documents.append(
             {
                 "id": doc_id,
@@ -2666,7 +2724,10 @@ def theme_documents_list(
                 "url": r["url"] if _is_web_url(r["url"]) else None,
                 "source_type": r["source_type"],
                 "fetched_at": r["fetched_at"],
-                "summary": dbm.latest_extraction_summary(conn, doc_id, kb_id=row_kb_id) or "",
+                "summary": summary_val,
+                "lang": doc_lang,
+                "summary_language": summary_language,
+                "content_language": content_language,
                 "member_count": int(merge_info[1]) if merge_info is not None else 1,
                 "pinned": 0,
                 "hidden": 0,

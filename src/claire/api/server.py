@@ -5336,11 +5336,13 @@ def create_app(
             kb_label = _t("home.kb_summary.title")
             kb_stats_html = ""
 
+        from ..translation.detect import normalize_bcp47
+
         ssr_items = timeline_data.get("items") or []
         if ssr_items:
             ssr_timeline_html = "".join(
                 f'<article class="uh-post"><div class="uh-post-meta"><span class="uh-post-author">{html.escape(display_name)}</span><span>{html.escape(handle)}</span></div>'
-                f'<div class="uh-post-body">{item["content_html"]}</div></article>'
+                f'<div class="uh-post-body cb-prose" lang="{html.escape(normalize_bcp47(item.get("language")) or "", quote=True)}">{item["content_html"]}</div></article>'
                 for item in ssr_items
             )
         else:
@@ -6812,6 +6814,7 @@ def create_app(
                             "detail": rep.get("detail") or "",
                             "detail_format": rep.get("detail_format") or "adoc",
                             "detail_html": rep.get("detail_html") or "",
+                            "language": (std_row.language if std_row is not None and std_row.language else rep.get("content_language")),
                             "updated_at": std_row.updated_at if std_row is not None else rep.get("fetched_at"),
                         }
                     ]
@@ -6826,6 +6829,7 @@ def create_app(
                                 "detail": r.detail or "",
                                 "detail_format": "adoc",
                                 "detail_html": r.detail_html or "",
+                                "language": r.language,
                                 "updated_at": r.updated_at,
                             }
                         )
@@ -8101,9 +8105,11 @@ def create_app(
         lead, rest = split_lead_mentions(note.content_html)
         # The row is made here with escaped values and http(s) addresses only; the rest of the note goes through nh3 as before.
         row = lead_mentions_html(lead, label=_t("post.mention.row_label"))
-        # The body element names the language of the note for browsers and assistive technology. The script of the page changes it while a translation shows (silvercord_opinions.js).
-        lang_attr = f' lang="{html.escape(note.language, quote=True)}"' if note.language else ""
-        body = f'<div class="ni-body" id="ni-body"{lang_attr}>{nh3.clean(rest if lead else note.content_html)}</div>'
+        # The body element names the language of the note for browsers and assistive technology, or lang="" to isolate unlabelled notes from <html lang>. The script of the page changes it while a translation shows (silvercord_opinions.js).
+        from ..translation.detect import normalize_bcp47
+
+        lang_attr = f' lang="{html.escape(normalize_bcp47(note.language) or "", quote=True)}"'
+        body = f'<div class="ni-body cb-prose" id="ni-body"{lang_attr}>{nh3.clean(rest if lead else note.content_html)}</div>'
         if note.sensitive:
             # ``data-cw-template`` is the text of the content warning with the slot of the summary: the script of the page puts the translated summary into it.
             body = f'<details class="ni-cw" data-cw-template="{html.escape(_t("home.timeline.cw_prefix", summary="{summary}"), quote=True)}"><summary>{html.escape(_t("home.timeline.cw_prefix", summary=note.summary or ""))}</summary>{body}</details>'
@@ -8644,7 +8650,7 @@ def create_app(
             "entity_count": len(document.get("nodes") or []),
             "link_only": bool(not is_member and not readable_kb and found.link_access),
             # The renditions of the document in the template order, for the section "정리본" (Section 5.10 rules 9 and 10). Only the owner gets the route of 정리본 추가 (Section 5.3 rule 2).
-            "renditions": [{"template": r.template, "version": r.template_version, "updated_at": r.updated_at, "primary": r.primary, "url": permalinks.permalink_path(found.token) + ("" if r.primary else f"/renditions/{r.template}"), "plus": local_marks.get(r.template)} for r in renditions],
+            "renditions": [{"template": r.template, "version": r.template_version, "updated_at": r.updated_at, "primary": r.primary, "language": (r.language or document.get("content_language")) if r.primary else r.language, "url": permalinks.permalink_path(found.token) + ("" if r.primary else f"/renditions/{r.template}"), "plus": local_marks.get(r.template)} for r in renditions],
             # The +1 control (Section 5.10 rule 2): the route for a reader that is a federation actor; a visitor without a session gets the sign-in address.
             "plus_one": {"url": "/api/renditions/plus-one" if viewer_is_actor else None, "sign_in": None if viewer_principal is not None else "/login?next=" + quote(permalinks.permalink_path(found.token) + (f"/renditions/{rendition}" if rendition else ""), safe="")},
             "rendition": selected.template if selected is not None else (PRIMARY_RENDITION_TEMPLATE if any(r.primary for r in renditions) else None),
@@ -8660,15 +8666,9 @@ def create_app(
         if selected is not None:
             doc_for_page["detail"] = selected.detail or ""
             doc_for_page["detail_html"] = selected.detail_html or ""
-        from ..translation import scripts as translation_scripts
-        from .federation_routes import _verified_text_language
-
-        body_for_lang = (selected.detail if selected is not None else active_rendition.detail if active_rendition is not None else None) or document.get("detail") or document.get("raw_text") or ""
-        plain_for_lang = re.sub(r"<[^>]+>", " ", str(body_for_lang)).strip()
-        if plain_for_lang and translation_scripts.has_letters(plain_for_lang):
-            text_language = _verified_text_language(plain_for_lang, doc_lang)
-        else:
-            text_language = doc_lang
+        doc_for_page["summary_language"] = document.get("summary_language")
+        selected_rend_lang = selected.language if selected is not None else (active_rendition.language if active_rendition is not None else None)
+        text_language = selected_rend_lang or document.get("content_language")
         doc_for_page["content_language"] = text_language
 
         def _translation_source() -> dict[str, Any] | None:
@@ -9222,7 +9222,6 @@ def create_app(
     async def permalink_remote_rendition_route(request: Request) -> Response:
         """``GET /silvercord/{token}/renditions/remote/{key}``: the body of one rendition of another Claire server, as a page for the sandbox frame of the document page (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Sections 5.5 and 5.8 rule 4, phase E5c). The access rules are the ones of the document; the page has no script and an opaque origin (``usercontent.remote_item_response``). When ``?lang=`` is passed, requires a signed-in viewer and serves the translated body from ``remote_rendition_translations`` or ``stored_translations``."""
         from ..store import translations as translations_store
-        from ..translation import scripts as translation_scripts
         from ..translation import service as translation_service
         from ..translation import sources as translation_sources
         from . import usercontent
@@ -9267,9 +9266,7 @@ def create_app(
                 if rendition is None:
                     return None
                 if req_lang is None:
-                    plain = re.sub(r"<[^>]+>", " ", rendition.body_html or "").strip()
-                    lang = rendition.language or ("ko" if plain and translation_scripts.can_be(plain, "ko") is True else None)
-                    return rendition.body_html, lang
+                    return rendition.body_html, rendition.language
                 pub_tr = remote_renditions.get_translation(conn, rendition.iri, req_lang, body_hash=rendition.body_hash)
                 if pub_tr is not None:
                     return translation_service.clean_document_html(pub_tr.body_html), pub_tr.target_language

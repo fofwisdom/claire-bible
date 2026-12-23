@@ -72,9 +72,13 @@ async def test_usercontent_render_doc_includes_doc_view_css_and_doc_content_clas
     status, _headers, body = await _call_asgi(app, "/render/doc/42")
     assert status == 200
     html_text = body.decode("utf-8")
+    assert '<link rel="stylesheet" href="/static/css/theme.css">' in html_text
+    assert '<link rel="stylesheet" href="/static/css/prose.css">' in html_text
     assert '<link rel="stylesheet" href="/static/css/doc_view.css">' in html_text
     assert '<link rel="stylesheet" href="/static/css/reader.css">' in html_text
-    assert '<article class="cb-document-content doc-content">' in html_text
+    assert html_text.index("/static/css/prose.css") < html_text.index("/static/css/doc_view.css")
+    assert html_text.index("/static/css/prose.css") < html_text.index("/static/css/reader.css")
+    assert '<article class="cb-document-content doc-content cb-prose" lang="">' in html_text
     assert "<mark>highlighted</mark>" in html_text
 
 
@@ -157,10 +161,18 @@ const bodyHtml = DocView.renderBodyHtml(
 assert.ok(capturedPurifyArgs, 'DOMPurify.sanitize must be invoked');
 assert.ok(capturedPurifyArgs.opts.ADD_TAGS.includes('mark'));
 assert.ok(capturedPurifyArgs.opts.ADD_TAGS.includes('math'));
-assert.ok(bodyHtml.includes('<div class="doc-content">'));
+assert.ok(bodyHtml.includes('<div class="doc-content cb-prose" lang="">'));
 assert.ok(bodyHtml.includes('<mark>mark</mark>'));
 assert.ok(bodyHtml.includes('<math><mi>x</mi></math>'));
 assert.ok(!bodyHtml.includes('<script>'));
+
+for (const langTag of ['ko', 'en', 'zh']) {
+  const langBody = DocView.renderBodyHtml(
+    { id: 'd-' + langTag, content_language: langTag, detail_html: '<p>Text</p>' },
+    { purifier: fakePurifier },
+  );
+  assert.ok(langBody.includes(`<div class="doc-content cb-prose" lang="${langTag}">`), 'expected body lang=' + langTag);
+}
 
 // Fallback banner when detail_html is absent
 const missingDetail = DocView.renderBodyHtml({ id: 'd2', summary: 'Has summary' }, { t: (k) => k });
@@ -236,8 +248,16 @@ assert.ok(metaAgentNoModel.includes('data-source-badge="full"'));
 // Abstract callout (DQ1=A)
 const abstractHtml = DocView.renderAbstractHtml({ id: 'doc-1', summary: '요약 문장' }, { t, metaText: '엔티티 2' });
 assert.ok(abstractHtml.includes('class="doc-abstract-card"'));
-assert.ok(abstractHtml.includes('<div class="doc-content"><p>요약 문장</p></div>'));
+assert.ok(abstractHtml.includes('<div class="doc-content cb-prose" lang=""><p>요약 문장</p></div>'));
 assert.ok(!abstractHtml.includes('doc-1'));
+
+for (const langTag of ['ko', 'en', 'zh']) {
+  const langAbs = DocView.renderAbstractHtml(
+    { id: 'doc-' + langTag, summary_language: langTag, summary: '요약 문장' },
+    { t, metaText: '엔티티 2' },
+  );
+  assert.ok(langAbs.includes(`<div class="doc-content cb-prose" lang="${langTag}"><p>요약 문장</p></div>`), 'expected abstract lang=' + langTag);
+}
 
 // Rendition bar (DQ2=A, DQ5=A)
 const rendHtml = DocView.renderRenditionSectionHtml({

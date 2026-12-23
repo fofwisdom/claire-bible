@@ -23,6 +23,8 @@
 
   const IS_OWNER = cfg.authScope === "owner";
   const PAGE = 50;
+  const LANG_TAG = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8})*$/;
+  const langAttr = (tag) => ` lang="${esc(tag && LANG_TAG.test(String(tag)) ? String(tag) : "")}"`;
 
   const F = {
     host: null,
@@ -214,7 +216,7 @@
     const rows = F.items.map((item) => `<article class="synd-post ${item.unread ? "is-unread" : ""} ${String(F.selectedId) === String(item.id) ? "is-selected" : ""}" data-feed-item-id="${esc(item.id)}" tabindex="0">
         <div class="synd-post-meta"><span class="synd-post-author">${esc(item.feed_title || "")}</span><span class="synd-post-handle">${esc(item.author || "")}</span><span class="synd-post-time">${esc(timeText(item.published_at || item.fetched_at))}</span>${itemBadges(item)}</div>
         <div class="synd-post-title">${esc(item.title || tr("synd.feeds.untitled"))}</div>
-        ${item.text ? `<div class="synd-post-text">${esc(item.text)}</div>` : ""}
+        ${item.text ? `<div class="synd-post-text cb-prose cb-prose-clamp"${langAttr(item.language)}>${esc(item.text)}</div>` : ""}
         <div class="synd-post-actions">${starButton(item, "tt-icon-btn")}
           <button type="button" class="tt-btn synd-mini" data-feed-read="${esc(item.id)}">${esc(tr(item.unread ? "synd.client.action.mark_read" : "synd.client.action.mark_unread"))}</button>
           ${documentButtons(item, "tt-btn synd-mini", false)}

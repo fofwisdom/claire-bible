@@ -181,7 +181,7 @@ def sanitize_usercontent_html(raw_html: str) -> str:
     if not raw_html:
         return ""
     custom_attrs = dict(nh3.ALLOWED_ATTRIBUTES)
-    custom_attrs["*"] = {"class", "id", "title", "aria-label", "aria-hidden", "role"}
+    custom_attrs["*"] = {"class", "id", "title", "aria-label", "aria-hidden", "role", "lang"}
     return nh3.clean(raw_html, attributes=custom_attrs)
 
 
@@ -392,8 +392,20 @@ def _attachment_list(attachments: list[dict[str, Any]], media_url: MediaUrlFn | 
 
 
 # One fixed light surface: the frame has an opaque origin and cannot read the theme of the page around it.
+# Includes the exact .cb-prose Card B rules, [lang]/[lang=""] isolation, :is(:lang(...)) profiles, and structural exclusions synchronized with src/bible/static/css/prose.css.
 _REMOTE_STYLE = (
-    "body{margin:0;padding:12px 14px;font:15px/1.65 system-ui,-apple-system,'Segoe UI',sans-serif;color:#1f2328;background:#fff;overflow-wrap:anywhere}"
+    "body{margin:0;padding:12px 14px;font:15px/1.65 system-ui,-apple-system,'Segoe UI',sans-serif;color:#1f2328;background:#fff}"
+    ".cb-prose,.cb-prose [lang]{--cb-prose-indent:0;--cb-prose-hyphens:none;--cb-prose-justify:inter-word}"
+    ".cb-prose{word-break:normal;overflow-wrap:break-word;line-break:strict;text-autospace:normal}"
+    ".cb-prose:is(:lang(ko),:lang(ja)),.cb-prose :is(:lang(ko),:lang(ja)){--cb-prose-indent:1em;--cb-prose-hyphens:none}"
+    ".cb-prose:is(:lang(zh),:lang(zh-Hans),:lang(zh-Hant)),.cb-prose :is(:lang(zh),:lang(zh-Hans),:lang(zh-Hant)){--cb-prose-indent:2em;--cb-prose-hyphens:none}"
+    ".cb-prose:is(:lang(en),:lang(fr),:lang(de),:lang(es),:lang(pt),:lang(it),:lang(nl),:lang(ca),:lang(gl),:lang(da),:lang(sv),:lang(nb),:lang(nn),:lang(no),:lang(fi),:lang(is),:lang(ga),:lang(cy),:lang(eu)),.cb-prose :is(:lang(en),:lang(fr),:lang(de),:lang(es),:lang(pt),:lang(it),:lang(nl),:lang(ca),:lang(gl),:lang(da),:lang(sv),:lang(nb),:lang(nn),:lang(no),:lang(fi),:lang(is),:lang(ga),:lang(cy),:lang(eu)){--cb-prose-indent:0;--cb-prose-hyphens:auto}"
+    '.cb-prose[lang=""]{--cb-prose-indent:0;--cb-prose-hyphens:none;--cb-prose-justify:inter-word}'
+    ".cb-prose p{text-align:justify;text-align-last:start;text-justify:var(--cb-prose-justify);text-indent:var(--cb-prose-indent);hyphens:var(--cb-prose-hyphens)}"
+    ".cb-prose.cb-prose-clamp,.cb-prose.cb-prose-clamp p{--cb-prose-indent:0;text-align:justify;text-align-last:start;text-justify:var(--cb-prose-justify);text-indent:0;hyphens:var(--cb-prose-hyphens)}"
+    ".cb-prose :is(h1,h2,h3,h4,h5,h6,.title,pre,code,kbd,samp,blockquote,ul,ol,li,dt,dd,table,th,td,caption,figcaption,summary),.cb-prose :is(.listingblock,.literalblock,.mathblock,.stemblock,.quoteblock,.admonitionblock,.verseblock,.colist,.katex-display,.stt-trunc-banner),.cb-prose :is(.listingblock,.literalblock,.mathblock,.stemblock,.quoteblock,.admonitionblock,.verseblock,.colist,.stt-trunc-banner) p,.cb-prose :is(blockquote,li,td,th,figcaption,dd) p,.cb-prose p:has(> img:only-child),.cb-prose p:has(> a:only-child > img:only-child),.cb-prose.stt-trunc-banner p{text-indent:0;hyphens:none}"
+    ".cb-prose :is(h1,h2,h3,h4,h5,h6,.title,pre,code,kbd,samp,th,figcaption,summary,.stt-trunc-banner),.cb-prose :is(pre,code,kbd,samp,.listingblock,.literalblock,.mathblock,.stemblock,.katex-display) p{text-align:start}"
+    ".cb-prose :is(pre,code,kbd,samp,.listingblock pre,.literalblock pre){line-break:auto;overflow-wrap:normal}"
     "a{color:#0969da}blockquote{margin:8px 0;padding-left:12px;border-left:3px solid #d0d7de;color:#57606a}pre{overflow:auto;padding:8px;background:#f6f8fa;border-radius:6px}"
     "img,video{max-width:100%;height:auto;border-radius:6px}audio{width:100%}"
     ".cb-remote-attachments{margin:12px 0 0;padding:8px 0 0;border-top:1px solid #d0d7de;font-size:13px;list-style:none}.cb-remote-attachments li{margin:0 0 10px}.cb-remote-attachments small{color:#57606a}"
@@ -407,7 +419,9 @@ def remote_item_response(*, content_html: str, attachments: list[dict[str, Any]]
 
     The policy permits no script and no form. Media loads only from ``media_source`` (the origin of the media proxy, or ``'self'``); without it the page loads no resource. ``sandbox`` gives the page an opaque origin; a link opens a new tab. ``frame_ancestors`` is the app origin, or ``'self'`` for the fallback on the app origin (rule 5).
     """
-    lang = html.escape(language or "", quote=True)
+    from ..translation.detect import normalize_bcp47
+
+    lang = html.escape(normalize_bcp47(language) or "", quote=True)
     if media_source is None:
         media_url = None
     # The mentions at the start of the first paragraph show as a row of mentions above the text (owner request and decision 2026-12-02). The row goes through the same sanitizer as the post.
@@ -415,7 +429,7 @@ def remote_item_response(*, content_html: str, attachments: list[dict[str, Any]]
     body_html = lead_mentions_html(mentions, label=catalog_text("post.mention.row_label")) + rest if mentions else content_html
     page = (
         f'<!DOCTYPE html>\n<html lang="{lang}">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<meta name="referrer" content="no-referrer">\n'
-        f"<title>Remote post</title>\n<style>{_REMOTE_STYLE}</style>\n</head>\n<body>\n<article>{sanitize_remote_html(body_html, media_url)}</article>\n{_attachment_list(attachments, media_url)}\n</body>\n</html>"
+        f'<title>Remote post</title>\n<style>{_REMOTE_STYLE}</style>\n</head>\n<body class="cb-prose" lang="{lang}">\n<article>{sanitize_remote_html(body_html, media_url)}</article>\n{_attachment_list(attachments, media_url)}\n</body>\n</html>'
     )
     media_policy = f" img-src {media_source}; media-src {media_source};" if media_source is not None else ""
     csp = f"default-src 'none';{media_policy} style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors {frame_ancestors}; sandbox allow-popups allow-popups-to-escape-sandbox"
@@ -511,12 +525,12 @@ def load_feed_item(db_path: Path | None, item_id: int) -> dict[str, Any] | None:
         return None
     conn = client_db.connect_client_existing(client_path, readonly=True)
     try:
-        row = conn.execute("SELECT i.account_id, i.content, i.summary, i.url, f.site_url, f.url FROM feed_items i JOIN feed_subscriptions f ON f.id=i.feed_id WHERE i.id=?", (item_id,)).fetchone()
+        row = conn.execute("SELECT i.account_id, i.content, i.summary, i.url, f.site_url, f.url, i.language FROM feed_items i JOIN feed_subscriptions f ON f.id=i.feed_id WHERE i.id=?", (item_id,)).fetchone()
     finally:
         conn.close()
     if row is None:
         return None
-    return {"account_id": int(row[0]), "content_html": absolute_urls(str(row[1] or row[2] or ""), row[3] or row[4] or row[5]), "attachments": [], "language": None}
+    return {"account_id": int(row[0]), "content_html": absolute_urls(str(row[1] or row[2] or ""), row[3] or row[4] or row[5]), "attachments": [], "language": row[6]}
 
 
 def load_public_remote_rendition(db_path: Path | None, key: str, *, now: float | None = None) -> dict[str, Any] | None:
@@ -529,13 +543,13 @@ def load_public_remote_rendition(db_path: Path | None, key: str, *, now: float |
     when = time.time() if now is None else now
     conn = dbm.connect_existing(db_path, readonly=True)
     try:
-        rows = conn.execute("SELECT iri, domain, template, body_html FROM remote_renditions WHERE expires_at > ? AND body_html IS NOT NULL AND cached_body_hash = body_hash", (when,)).fetchall()
-        for iri, domain, template, body_html in rows:
+        rows = conn.execute("SELECT iri, domain, template, body_html, language FROM remote_renditions WHERE expires_at > ? AND body_html IS NOT NULL AND cached_body_hash = body_hash", (when,)).fetchall()
+        for iri, domain, template, body_html, language in rows:
             if hashlib.sha256(str(iri).encode("utf-8")).hexdigest()[:16] != key:
                 continue
             if str(template) not in vocabulary.TEMPLATES or federation_store.blocking_domain(conn, str(domain)) is not None:
                 return None
-            return {"body_html": str(body_html)}
+            return {"body_html": str(body_html), "language": language}
         return None
     finally:
         conn.close()
@@ -720,17 +734,36 @@ def create_usercontent_app(
         )
         cleaned_body = sanitize_usercontent_html(raw_content)
         title_str = html.escape(doc_dict.get("title") or "Document")
+        from ..translation.detect import compatible_meta_lang, normalize_bcp47
+
+        raw_detail_lang = doc_dict.get("detail_lang")
+        doc_render_lang = normalize_bcp47(raw_detail_lang) if isinstance(raw_detail_lang, str) else None
+        if doc_render_lang is None:
+            lang_sample = str(doc_dict.get("detail") or doc_dict.get("raw_text") or "") or re.sub(r"<[^>]+>", " ", str(doc_dict.get("detail_html") or ""))
+            raw_meta = doc_dict.get("meta")
+            meta_lang: str | None = None
+            if isinstance(raw_meta, str) and raw_meta.strip():
+                try:
+                    parsed_meta = json.loads(raw_meta)
+                    if isinstance(parsed_meta, dict) and isinstance(parsed_meta.get("lang"), str):
+                        meta_lang = parsed_meta["lang"]
+                except ValueError:
+                    meta_lang = None
+            doc_render_lang = compatible_meta_lang(lang_sample, meta_lang) or compatible_meta_lang(lang_sample, doc_dict.get("lang"))
+        lang_attr = html.escape(doc_render_lang or "", quote=True)
         doc_html = f"""<!DOCTYPE html>
-<html lang="ko">
+<html lang="{lang_attr}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title_str}</title>
+<link rel="stylesheet" href="/static/css/theme.css">
+<link rel="stylesheet" href="/static/css/prose.css">
 <link rel="stylesheet" href="/static/css/reader.css">
 <link rel="stylesheet" href="/static/css/doc_view.css">
 </head>
 <body class="cb-static-render">
-<article class="cb-document-content doc-content">
+<article class="cb-document-content doc-content cb-prose" lang="{lang_attr}">
 {cleaned_body}
 </article>
 </body>
@@ -780,7 +813,7 @@ def create_usercontent_app(
         media_url = None
         if media_origin is not None:
             media_url = remote_media_urls(db_path, account_id=item["account_id"], content_html=item["content_html"], attachments=[], media_base=media_origin, secret_service=secret_service, now=now() if now is not None else None)
-        return remote_item_response(content_html=item["content_html"], attachments=[], language=None, frame_ancestors=app_origin, media_url=media_url, media_source=media_origin)
+        return remote_item_response(content_html=item["content_html"], attachments=[], language=item["language"], frame_ancestors=app_origin, media_url=media_url, media_source=media_origin)
 
     async def render_remote_rendition_route(request: Any) -> Response:
         """``GET /render/remote-rendition/{key}?t={token}``: render one public cached remote rendition in a sandbox frame."""
@@ -794,7 +827,7 @@ def create_usercontent_app(
             return PlainTextResponse("Not Found", status_code=404)
         media_origin = roles.origin("media") if roles is not None and hasattr(roles, "origin") else None
         media_url = remote_media_urls(db_path, account_id=0, content_html=item["body_html"], attachments=[], media_base=media_origin, secret_service=secret_service, now=cur_now) if media_origin is not None else None
-        return remote_item_response(content_html=item["body_html"], attachments=[], language="ko", frame_ancestors=app_origin, extra_headers={"x-robots-tag": "noindex, nofollow"}, media_url=media_url, media_source=media_origin)
+        return remote_item_response(content_html=item["body_html"], attachments=[], language=item["language"], frame_ancestors=app_origin, extra_headers={"x-robots-tag": "noindex, nofollow"}, media_url=media_url, media_source=media_origin)
 
     async def render_opinion_route(request: Any) -> Response:
         """``GET /render/opinion/{object_key}/{key}?t={token}``: render one public non-hidden opinion in a sandbox frame."""

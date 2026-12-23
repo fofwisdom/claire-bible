@@ -8,7 +8,8 @@
     "document": {
       "@context": [
         "https://www.w3.org/ns/activitystreams",
-        "https://w3id.org/claire-bible/ns/v2"
+        "https://w3id.org/claire-bible/ns/v2",
+        "https://w3id.org/fep/22cd"
       ],
       "id": "https://claire.example.com/.well-known/apgateway/did:key:z6MkjiPhkzwUoc1hbLK8EsfUEX43FvYu5Uu58cnVvo5rqTLV/ap/objects/816412345678901260/body",
       "type": "claire:RenditionBody",
@@ -19,7 +20,8 @@
         "mediaType": "text/asciidoc",
         "content": "= 간결\n\n== 핵심\n\n* Hello."
       },
-      "claire:bodyHash": "951be77a73e556ffefb79b99645cbeb0ea593117426ccc06a2fe0f765c158ed6"
+      "claire:bodyHash": "951be77a73e556ffefb79b99645cbeb0ea593117426ccc06a2fe0f765c158ed6",
+      "inLanguage": "ko"
     }
   }
 }

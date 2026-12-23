@@ -306,6 +306,7 @@ def test_home_timeline_replies_preview_and_reply_to_variants(tmp_path: Path) -> 
         "own": False,
         "author": {"iri": "https://claire.peer.test/ap/actors/2", "name": "Origin Author", "handle": "@orig@claire.peer.test"},
         "text": "A" * 200,
+        "language": "en",
         "state": "available",
     }
 
@@ -315,6 +316,7 @@ def test_home_timeline_replies_preview_and_reply_to_variants(tmp_path: Path) -> 
         "own": False,
         "author": {"iri": "https://remote.example/users/tl", "name": "TL Author", "handle": "@tl@remote.example"},
         "text": "Timeline parent text",
+        "language": "en",
         "state": "available",
     }
 

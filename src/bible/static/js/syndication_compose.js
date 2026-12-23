@@ -829,8 +829,7 @@
     let result;
     if (S.mode === "edit" && S.item && S.item.note) {
       const note = S.item.note;
-      const body = { content, summary: summary || null };
-      if (language) body.language = language;
+      const body = { content, summary: summary || null, language: language || null };
       if (policy && (!note.visibility || note.visibility === "public" || note.visibility === "unlisted")) body.quote_policy = policy;
       if (sensitive || note.sensitive) body.sensitive = sensitive;
       if (mediaIds.length || (Array.isArray(note.media) && note.media.length)) {

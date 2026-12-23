@@ -43,6 +43,8 @@
   // Each text of this view is a catalog key (ClaireI18n, static/locales/{en,ko}.json).
   const tr = (key, params) => window.ClaireI18n.t(key, params);
   const UI_LOCALE = document.documentElement.lang || "en";
+  const LANG_TAG_RE = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8})*$/;
+  const langAttr = (tag) => ` lang="${esc(tag && LANG_TAG_RE.test(String(tag)) ? String(tag) : "")}"`;
   function i18n(key) { return tr(key); }
   function esc(s) { return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;"); }
   // A link target from data: the trimmed URL when its scheme is http or https, else "" (no link).
@@ -433,6 +435,8 @@
         ingestBtn.removeAttribute("title");
       }
     }
+    bodyEl.classList.remove("cb-prose");
+    bodyEl.removeAttribute("lang");
     bodyEl.replaceChildren();
     const loadingP = document.createElement("p");
     loadingP.className = "synd-note";
@@ -460,6 +464,8 @@
         emptyP.textContent = tr("synd.link.empty");
         bodyEl.appendChild(emptyP);
       } else {
+        bodyEl.classList.add("cb-prose");
+        bodyEl.setAttribute("lang", data.language && LANG_TAG_RE.test(String(data.language)) ? String(data.language) : "");
         paras.forEach((txt) => {
           const p = document.createElement("p");
           p.textContent = String(txt);
@@ -1038,6 +1044,9 @@
       title: doc.title || raw.title || doc.id,
       url: raw.url !== undefined ? raw.url : (doc.url || null),
       source_type: doc.sourceType || raw.source_type || "web",
+      lang: doc.lang || raw.lang || null,
+      summary_language: doc.summary_language || raw.summary_language || null,
+      content_language: (activeRend && activeRend.language) || doc.content_language || raw.content_language || null,
       summary: doc.summary != null ? doc.summary : (raw.summary || ""),
       detail: activeDetailText,
       detail_html: activeDetailHtml,
@@ -1108,7 +1117,7 @@
 
     const bodyHtml = (!doc.hydrated && !fullDoc.detail_html)
       ? `<div class="doc-content"><p style="color:var(--muted)">${esc(tr("common.status.loading"))}</p></div>`
-      : (docView ? docView.renderBodyHtml(fullDoc, { t: tr }) : `<div class="doc-content"><p>${esc(doc.summary || doc.title || "")}</p></div>`);
+      : (docView ? docView.renderBodyHtml(fullDoc, { t: tr }) : `<div class="doc-content cb-prose"${langAttr(fullDoc.content_language || fullDoc.lang)}><p>${esc(doc.summary || doc.title || "")}</p></div>`);
     const renditions = Array.isArray(fullDoc.renditions) ? fullDoc.renditions : [];
     const missingRenditions = Array.isArray(fullDoc.missing_renditions) ? fullDoc.missing_renditions : [];
     const activeTpl = state.activeRenditionByDoc[doc.id] || ((renditions.find((r) => r && (r.is_primary || r.primary)) || renditions[0] || {}).template || "");
@@ -1239,7 +1248,11 @@
           state.activeRenditionByDoc[doc.id] = entry.template;
           const isPrimary = Boolean(entry.is_primary || entry.primary);
           const nextHtml = (entry.detail_html != null && entry.detail_html !== "") ? entry.detail_html : (entry.detail ? `<p>${esc(entry.detail)}</p>` : (isPrimary ? (doc.detail_html || "") : ""));
-          const nextDoc = Object.assign({}, fullDoc, { detail_html: nextHtml, detail: entry.detail != null ? entry.detail : fullDoc.detail });
+          const nextDoc = Object.assign({}, fullDoc, {
+            detail_html: nextHtml,
+            detail: entry.detail != null ? entry.detail : fullDoc.detail,
+            content_language: entry.language || fullDoc.content_language || ""
+          });
           ctx.bodyEl.innerHTML = docView.renderBodyHtml(nextDoc, { t: tr });
           docView.enhanceDocumentBody(ctx.bodyEl, { t: tr });
           if (window.ClaireIcons && typeof window.ClaireIcons.hydrate === "function") window.ClaireIcons.hydrate(ctx.bodyEl);
@@ -1371,9 +1384,9 @@
           const entChips = (doc.entities || []).slice(0, 6).map((e) => `<span class="tt-entity-chip resolved">[[${esc(e.name)}]]</span>`).join("");
           let summaryHtml = "";
           if (state.listStyle === "card") {
-            summaryHtml = `<p class="tt-card-snippet">${esc(doc.summary || "")}</p>`;
+            summaryHtml = `<p class="tt-card-snippet cb-prose cb-prose-clamp"${langAttr(doc.summary_language || doc.lang)}>${esc(doc.summary || "")}</p>`;
           } else if (state.listStyle === "roomy") {
-            summaryHtml = `<p class="tt-card-snippet is-full">${esc(doc.summary || "")}</p>`;
+            summaryHtml = `<p class="tt-card-snippet is-full cb-prose"${langAttr(doc.summary_language || doc.lang)}>${esc(doc.summary || "")}</p>`;
           }
           const quickRouteBtn = (theme.isPersonal && (state.routableKbs || []).length)
             ? `<button type="button" data-quick-route-doc="${esc(doc.id)}" class="tt-btn synd-mini" title="${esc(tr("synd.route.quick_title"))}">${esc(tr("synd.route.quick_btn"))}</button>`
@@ -1708,35 +1721,38 @@
     return p.summary && p.summary.endsWith("…") ? `<p class="synd-pv-caption" data-preview-cut>${esc(tr("synd.kb.publish.preview.cut"))}</p>` : "";
   }
 
-  function previewOtherHtml(p) {
+  function previewOtherHtml(p, doc) {
+    const lang = langAttr(p.language || (doc && (doc.summary_language || doc.lang)));
     const link = webUrl(p.url) ? `<p><a href="${esc(webUrl(p.url))}" target="_blank" rel="noopener noreferrer">${esc(webUrl(p.url).replace(/^https?:\/\//, ""))}</a></p>` : `<p class="synd-pv-muted">${esc(tr("synd.kb.publish.preview.url_pending"))}</p>`;
     const host = p.url ? new URL(p.url).host : window.location.host;
     return `      <article class="synd-pv-post synd-pv-other" data-preview-post="other">
         ${previewMetaHtml(p.published)}
-        <div class="synd-pv-post-body"><p><strong data-preview-name>${esc(p.name)}</strong></p>${p.summary ? `<div class="synd-pv-abstract" data-preview-summary>${previewParagraphsHtml(p.summary)}</div>` : ""}${link}</div>
+        <div class="synd-pv-post-body"><p><strong data-preview-name>${esc(p.name)}</strong></p>${p.summary ? `<div class="synd-pv-abstract cb-prose"${lang} data-preview-summary>${previewParagraphsHtml(p.summary)}</div>` : ""}${link}</div>
         <div class="synd-pv-card ${p.card.large ? "" : "is-small"}">${cardImageHtml(p.card.image, p.card.large)}<span class="synd-pv-card-text"><span class="synd-pv-muted">${esc(host)}</span><b>${esc(p.card.title)}</b><span class="synd-pv-muted">${esc(p.card.description)}</span></span></div>
       </article>
       ${previewCutCaptionHtml(p)}
       <p class="synd-pv-caption">${esc(tr("synd.kb.publish.preview.other_caption"))}</p>`;
   }
 
-  function previewClaireHtml(p) {
+  function previewClaireHtml(p, doc) {
     // The list of the client view shows the plain text of the content in one block of three lines at most (usercontent.remote_item_text): the preview has the same form.
+    const lang = langAttr(p.language || (doc && (doc.summary_language || doc.lang)));
     const link = webUrl(p.url) ? ` <a href="${esc(webUrl(p.url))}" target="_blank" rel="noopener noreferrer">${esc(webUrl(p.url))}</a>` : "";
     return `      <article class="synd-post synd-pv-post" data-preview-post="claire">
         <div class="synd-post-meta"><span class="synd-post-author">${esc(actorStatus.handle.replace(/^@/, "").split("@")[0])}</span><span class="synd-post-handle">${esc(actorStatus.handle)}</span><span class="synd-post-time">${esc(tr(p.published ? "synd.kb.publish.published_badge" : "synd.kb.publish.preview.now"))}</span></div>
         <div class="synd-post-title" data-preview-name>${esc(p.name)}</div>
-        <div class="synd-post-text">${esc(String(p.text || "").replace(/\s*\n+\s*/g, " "))}${link}</div>
+        <div class="synd-post-text cb-prose cb-prose-clamp"${lang}>${esc(String(p.text || "").replace(/\s*\n+\s*/g, " "))}${link}</div>
       </article>
       ${previewCutCaptionHtml(p)}
       <div class="synd-pv-hint"><span>${esc(tr("synd.kb.publish.preview.claire_open"))}</span><span class="synd-publish-rendition-chips">${renditionChipsHtml(p.renditions || [])}</span></div>`;
   }
 
   function previewPublicHtml(p, doc) {
+    const lang = langAttr(p.language || (doc && (doc.summary_language || doc.lang)));
     const url = p.url || tr("synd.kb.publish.preview.url_pending");
     return `<div class="synd-pv-page" data-preview-post="public">
         <div class="synd-pv-page-bar"><span class="synd-pv-page-url">${esc(url)}</span></div>
-        <div class="synd-pv-page-body"><b class="synd-pv-page-title">${esc(p.name)}</b><span class="synd-pv-muted">${esc(actorStatus.handle)}</span><span class="synd-publish-rendition-chips">${renditionChipsHtml(p.renditions || [])}</span>${p.summary ? `<div class="synd-pv-page-abstract">${previewParagraphsHtml(p.summary)}</div>` : ""}<span class="synd-pv-muted">${esc(doc.title)}</span></div>
+        <div class="synd-pv-page-body"><b class="synd-pv-page-title">${esc(p.name)}</b><span class="synd-pv-muted">${esc(actorStatus.handle)}</span><span class="synd-publish-rendition-chips">${renditionChipsHtml(p.renditions || [])}</span>${p.summary ? `<div class="synd-pv-page-abstract cb-prose"${lang}>${previewParagraphsHtml(p.summary)}</div>` : ""}<span class="synd-pv-muted">${esc(doc.title)}</span></div>
       </div>
       <p class="synd-pv-caption"><b>${esc(tr("synd.kb.publish.preview.public_caption"))}</b></p>`;
   }
@@ -1744,9 +1760,9 @@
   function previewPaneHtml(view, doc) {
     if (view.previewError) return `<p class="synd-pv-error" role="alert">${esc(tr("synd.kb.publish.preview_failed", { error: view.previewError }))}</p>`;
     if (!view.preview) return `<p class="synd-pv-muted">${esc(tr("synd.kb.loading"))}</p>`;
-    if (view.tab === "claire") return previewClaireHtml(view.preview);
+    if (view.tab === "claire") return previewClaireHtml(view.preview, doc);
     if (view.tab === "public") return previewPublicHtml(view.preview, doc);
-    return previewOtherHtml(view.preview);
+    return previewOtherHtml(view.preview, doc);
   }
 
   function publishViewHtml(theme, doc) {
@@ -2031,6 +2047,9 @@
       if (typeof d.author === "string" && d.author) doc.author = d.author;
       if (d.statement_counts) doc.statementCounts = d.statement_counts;
       doc.summary = typeof d.summary === "string" ? d.summary : "";
+      doc.lang = d.lang || null;
+      doc.summary_language = d.summary_language || null;
+      doc.content_language = d.content_language || null;
       if (d.detail_html) doc.detail_html = d.detail_html;
       else if (d.detail) doc.detail_html = `<p>${esc(d.detail)}</p>`;
       else doc.detail_html = "";
@@ -2129,6 +2148,9 @@
           starred: !!doc.pinned,
           statementCounts: doc.statement_counts || null,
           summary: doc.summary || "",
+          lang: doc.lang || null,
+          summary_language: doc.summary_language || null,
+          content_language: doc.content_language || null,
           detail_html: doc.detail_html || "",
           detailHtml: doc.detail_html || "",
           entityCount: Number(doc.entity_count || 0),

@@ -21,7 +21,7 @@ _RENDERED_TAGS = frozenset({
     "span", "strong", "sub", "sup", "table", "tbody", "td", "th", "thead", "tr", "ul",
 })
 _RENDERED_ATTRIBUTES = {
-    "*": {"class", "id"},
+    "*": {"class", "id", "lang"},
     "a": {"href", "target", "rel"},
     "div": {"data-math"},
     "span": {"data-math"},

@@ -2442,7 +2442,9 @@ function srcRowHtml(dc, prev, index){
   if(dc.has_detail || dc.detail || dc.summary) h += '<button type="button" class="srcread" data-read-doc="' + esc(dc.id) + '" title="' + tr("ws.node.read_doc") + '" aria-label="' + tr("ws.node.read_doc") + '"><span data-icon="book"></span></button>';
   if(isWebUrl(dc.url)) h += '<a class="srcurl" href="' + esc(dc.url) + '" target="_blank" rel="noopener" title="' + esc(tr("ws.node.open_source_label")) + '" aria-label="' + esc(tr("ws.node.open_source_label")) + '"><span data-icon="external"></span></a>';
   h += '</div><div id="' + sid + '" class="srcbody" role="region" aria-label="' + esc(tr('ws.node.src_summary', { title: dc.title })) + '" hidden>';
-  h += dc.summary ? '<p class="srcsum">' + esc(dc.summary) + '</p>' : '<p class="srcsum srcnone">' + tr("ws.node.no_summary") + '</p>';
+  const sumLang = (dc.summary_language || dc.lang || '');
+  const validSumLang = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8})*$/.test(String(sumLang)) ? String(sumLang) : '';
+  h += dc.summary ? '<p class="srcsum cb-prose cb-prose-clamp" lang="' + esc(validSumLang) + '">' + esc(dc.summary) + '</p>' : '<p class="srcsum srcnone">' + tr("ws.node.no_summary") + '</p>';
   const links = [];
   if(canIngest() && dc.has_raw_file && dc.address && dc.address.raw_path) links.push('<a href="' + esc(dc.address.raw_path) + '" target=_blank rel=noopener><span data-icon="doc"></span> ' + tr("ws.node.open_raw") + '</a>');
   if(links.length) h += '<p class="src">' + links.join(' · ') + '</p>';
@@ -3995,7 +3997,7 @@ function docItemHtml(dc){
     (unread?'<span class=ubadge title="' + tr("ws.list.unread") + '">●</span>':'')+
     '<b>'+esc(dc.title)+'</b>'+kbBadge+mergeBadge+'<span class=st>'+esc(dc.source_type||'')+'</span>'+
     '</div>'+
-    (dc.summary?'<p>'+esc(dc.summary.slice(0,110))+'</p>':'')+'</div>';
+    (dc.summary?'<p class="cb-prose cb-prose-clamp" lang="'+esc(/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8})*$/.test(String(dc.summary_language || dc.lang || '')) ? String(dc.summary_language || dc.lang) : '')+'">'+esc(dc.summary.slice(0,110))+'</p>':'')+'</div>';
 }
 
 // --- Theme workspace bar (aggregate view over a theme's active shared KBs) ---

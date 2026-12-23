@@ -1,0 +1,83 @@
+/* Unified prose presentation (D1, D2, D4; Card B HWP-style). */
+/* Reset --cb-prose-* on .cb-prose AND any nested [lang] descendant BEFORE language profiles so outer ko/en rules cannot leak into nested lang="ru", lang="und", or lang="" blocks. */
+.cb-prose,
+.cb-prose [lang] {
+  --cb-prose-indent: 0;
+  --cb-prose-hyphens: none;
+  --cb-prose-justify: inter-word;
+}
+
+.cb-prose {
+  word-break: normal;
+  overflow-wrap: break-word;
+  line-break: strict;
+  text-autospace: normal;
+}
+
+/* Baseline Widely Available language profiles (:is(:lang(...)) avoids Selectors L4 multi-arg :lang(a, b)). */
+.cb-prose:is(:lang(ko), :lang(ja)),
+.cb-prose :is(:lang(ko), :lang(ja)) {
+  --cb-prose-indent: 1em;
+  --cb-prose-hyphens: none;
+}
+
+.cb-prose:is(:lang(zh), :lang(zh-Hans), :lang(zh-Hant)),
+.cb-prose :is(:lang(zh), :lang(zh-Hans), :lang(zh-Hant)) {
+  --cb-prose-indent: 2em;
+  --cb-prose-hyphens: none;
+}
+
+.cb-prose:is(:lang(en), :lang(fr), :lang(de), :lang(es), :lang(pt), :lang(it), :lang(nl), :lang(ca), :lang(gl), :lang(da), :lang(sv), :lang(nb), :lang(nn), :lang(no), :lang(fi), :lang(is), :lang(ga), :lang(cy), :lang(eu)),
+.cb-prose :is(:lang(en), :lang(fr), :lang(de), :lang(es), :lang(pt), :lang(it), :lang(nl), :lang(ca), :lang(gl), :lang(da), :lang(sv), :lang(nb), :lang(nn), :lang(no), :lang(fi), :lang(is), :lang(ga), :lang(cy), :lang(eu)) {
+  --cb-prose-indent: 0;
+  --cb-prose-hyphens: auto;
+}
+
+/* Explicit empty lang on .cb-prose itself neutralizes any inherited custom properties. */
+.cb-prose[lang=""] {
+  --cb-prose-indent: 0;
+  --cb-prose-hyphens: none;
+  --cb-prose-justify: inter-word;
+}
+
+/* Full-body paragraph layout (covers direct <p> and Silvercord .sc-body-part > p). */
+.cb-prose p {
+  text-align: justify;
+  text-align-last: start;
+  text-justify: var(--cb-prose-justify);
+  text-indent: var(--cb-prose-indent);
+  hyphens: var(--cb-prose-hyphens);
+}
+
+/* Clamp / preview modifier: same Card B justification & line breaking, zero first-line indent. */
+.cb-prose.cb-prose-clamp,
+.cb-prose.cb-prose-clamp p {
+  --cb-prose-indent: 0;
+  text-align: justify;
+  text-align-last: start;
+  text-justify: var(--cb-prose-justify);
+  text-indent: 0;
+  hyphens: var(--cb-prose-hyphens);
+}
+
+/* Structural exclusions inside .cb-prose: code, math, tables, headings, lists, quotes, admonitions, media-only lines, and status banners. */
+.cb-prose :is(h1, h2, h3, h4, h5, h6, .title, pre, code, kbd, samp, blockquote, ul, ol, li, dt, dd, table, th, td, caption, figcaption, summary),
+.cb-prose :is(.listingblock, .literalblock, .mathblock, .stemblock, .quoteblock, .admonitionblock, .verseblock, .colist, .katex-display, .stt-trunc-banner),
+.cb-prose :is(.listingblock, .literalblock, .mathblock, .stemblock, .quoteblock, .admonitionblock, .verseblock, .colist, .stt-trunc-banner) p,
+.cb-prose :is(blockquote, li, td, th, figcaption, dd) p,
+.cb-prose p:has(> img:only-child),
+.cb-prose p:has(> a:only-child > img:only-child),
+.cb-prose.stt-trunc-banner p {
+  text-indent: 0;
+  hyphens: none;
+}
+
+.cb-prose :is(h1, h2, h3, h4, h5, h6, .title, pre, code, kbd, samp, th, figcaption, summary, .stt-trunc-banner),
+.cb-prose :is(pre, code, kbd, samp, .listingblock, .literalblock, .mathblock, .stemblock, .katex-display) p {
+  text-align: start;
+}
+
+.cb-prose :is(pre, code, kbd, samp, .listingblock pre, .literalblock pre) {
+  line-break: auto;
+  overflow-wrap: normal;
+}

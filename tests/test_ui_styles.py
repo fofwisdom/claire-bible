@@ -364,7 +364,7 @@ def test_ui_style_prefs_and_account_store(tmp_path: Path) -> None:
     db_file = _init_test_db(tmp_path)
     conn = dbm.connect(db_file)
     try:
-        assert dbm.stored_schema_version(conn) == 98
+        assert dbm.stored_schema_version(conn) == 99
         assert ui_style_prefs.server_ui_style(conn) == "default"
         assert ui_style_prefs.read_server_ui_style(db_file) == "default"
 
@@ -413,7 +413,7 @@ def test_schema_v97_to_v98_ui_style_migration_idempotent(tmp_path: Path) -> None
 
         # First migration copies v97 values to v98 columns/keys.
         dbm.init_db(conn)
-        assert dbm.stored_schema_version(conn) == 98
+        assert dbm.stored_schema_version(conn) == 99
         assert conn.execute("SELECT ui_style FROM accounts WHERE id = 1").fetchone()[0] == "warm-paper"
         row = conn.execute("SELECT value, updated_at, updated_by FROM server_settings WHERE key = 'default_ui_style'").fetchone()
         assert tuple(row) == ("clean-slate", 1700000000.0, 1)
@@ -424,7 +424,7 @@ def test_schema_v97_to_v98_ui_style_migration_idempotent(tmp_path: Path) -> None
         conn.commit()
 
         dbm.init_db(conn)
-        assert dbm.stored_schema_version(conn) == 98
+        assert dbm.stored_schema_version(conn) == 99
         assert conn.execute("SELECT ui_style FROM accounts WHERE id = 1").fetchone()[0] == "clean-slate"
         row2 = conn.execute("SELECT value, updated_at, updated_by FROM server_settings WHERE key = 'default_ui_style'").fetchone()
         assert tuple(row2) == ("warm-paper", 1700000100.0, 1)

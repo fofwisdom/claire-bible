@@ -133,6 +133,7 @@ def _feed_item_summary(
         title=item.get("title"),
         author=item.get("author"),
         summary=item.get("summary"),
+        language=item.get("language"),
         categories=[str(c) for c in cats] if isinstance(cats, list) else [],
         published_at=float(item["published_at"]) if item.get("published_at") is not None else None,
         modified_at=float(item["modified_at"]) if item.get("modified_at") is not None else None,

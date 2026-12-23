@@ -16,7 +16,8 @@ from ..extract.rendition_templates import PRIMARY_RENDITION_TEMPLATE, RENDITION_
 
 __all__ = ["Rendition", "body_title", "delete_additional", "get_rendition", "list_renditions", "published_title", "record_primary", "store_additional"]
 
-_COLUMNS = "document_id, kb_id, template, template_version, detail, detail_html, model_lineage, created_at, updated_at"
+_COLUMNS = "document_id, kb_id, template, template_version, detail, detail_html, model_lineage, created_at, updated_at, language"
+_UNSET: Any = object()
 
 
 _BODY_TITLE_RE = re.compile(r"^=(?!=)\s+(\S.*)$")
@@ -53,6 +54,7 @@ class Rendition:
     model_lineage: dict[str, Any]
     created_at: float
     updated_at: float
+    language: str | None = None
 
     @property
     def primary(self) -> bool:
@@ -64,26 +66,28 @@ def _row(row: Any) -> Rendition:
         lineage = json.loads(row[6] or "{}")
     except ValueError:
         lineage = {}
-    return Rendition(str(row[0]), int(row[1]), str(row[2]), str(row[3]), row[4], row[5], lineage if isinstance(lineage, dict) else {}, float(row[7]), float(row[8]))
+    language = row[9] if len(row) > 9 else None
+    return Rendition(str(row[0]), int(row[1]), str(row[2]), str(row[3]), row[4], row[5], lineage if isinstance(lineage, dict) else {}, float(row[7]), float(row[8]), str(language) if language else None)
 
 
-def _upsert(conn: sqlite3.Connection, document_id: str, kb_id: int, template: str, version: str, detail: str | None, detail_html: str | None, lineage: dict[str, Any], now: float) -> None:
+def _upsert(conn: sqlite3.Connection, document_id: str, kb_id: int, template: str, version: str, detail: str | None, detail_html: str | None, lineage: dict[str, Any], now: float, language: str | None = None) -> None:
     conn.execute(
-        f"INSERT INTO document_renditions ({_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
-        "ON CONFLICT(document_id, template) DO UPDATE SET template_version=excluded.template_version, detail=excluded.detail, detail_html=excluded.detail_html, model_lineage=excluded.model_lineage, updated_at=excluded.updated_at",
-        (document_id, int(kb_id), template, version, detail, detail_html, json.dumps(lineage, ensure_ascii=False, sort_keys=True), now, now),
+        f"INSERT INTO document_renditions ({_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT(document_id, template) DO UPDATE SET template_version=excluded.template_version, detail=excluded.detail, detail_html=excluded.detail_html, model_lineage=excluded.model_lineage, updated_at=excluded.updated_at, language=excluded.language",
+        (document_id, int(kb_id), template, version, detail, detail_html, json.dumps(lineage, ensure_ascii=False, sort_keys=True), now, now, language),
     )
 
 
 def record_primary(conn: sqlite3.Connection, document_id: str, kb_id: int, *, lineage: dict[str, Any], now: float | None = None) -> None:
     """Record that ``documents.detail`` is now a body of the template ``standard`` in its current version. The caller wrote the body."""
-    _upsert(conn, document_id, kb_id, PRIMARY_RENDITION_TEMPLATE, rendition_template(PRIMARY_RENDITION_TEMPLATE).version, None, None, lineage, time.time() if now is None else now)
+    _upsert(conn, document_id, kb_id, PRIMARY_RENDITION_TEMPLATE, rendition_template(PRIMARY_RENDITION_TEMPLATE).version, None, None, lineage, time.time() if now is None else now, None)
 
 
-def store_additional(conn: sqlite3.Connection, document_id: str, kb_id: int, *, template: str, detail: str, lineage: dict[str, Any], now: float | None = None) -> None:
+def store_additional(conn: sqlite3.Connection, document_id: str, kb_id: int, *, template: str, detail: str, lineage: dict[str, Any], now: float | None = None, language: Any = _UNSET) -> None:
     """Store the body of a rendition that is not the 대표 정리본. The body gets the same cleaning and HTML as ``documents.detail``."""
     from ..core.ports import get_document_renderer
     from ..extract.prompts import remove_leading_original_link
+    from ..translation.detect import detect_language, normalize_bcp47
 
     chosen = rendition_template(template)
     if chosen.id == PRIMARY_RENDITION_TEMPLATE:
@@ -91,8 +95,9 @@ def store_additional(conn: sqlite3.Connection, document_id: str, kb_id: int, *, 
     body = remove_leading_original_link(detail).strip()
     if not body:
         raise ValueError("empty rendition body")
+    resolved_lang = detect_language(body, format="adoc") if language is _UNSET else (normalize_bcp47(language) if language else None)
     at = time.time() if now is None else now
-    _upsert(conn, document_id, kb_id, chosen.id, chosen.version, body, get_document_renderer().render_to_html(body, format="adoc"), lineage, at)
+    _upsert(conn, document_id, kb_id, chosen.id, chosen.version, body, get_document_renderer().render_to_html(body, format="adoc"), lineage, at, resolved_lang)
     _sync_objects(conn, document_id, kb_id, at)
 
 

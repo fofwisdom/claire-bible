@@ -919,7 +919,8 @@ function getWorkspaceRenditionView(dc){
     viewDoc = Object.assign({}, dc, {
       detail: activeEntry.detail || '',
       detail_format: activeEntry.detail_format || dc.detail_format || 'adoc',
-      detail_html: activeEntry.detail_html || ''
+      detail_html: activeEntry.detail_html || '',
+      content_language: activeEntry.language || dc.content_language || ''
     });
   }
   return { renditions: renditions, activeEntry: activeEntry, viewDoc: viewDoc };
@@ -1065,7 +1066,8 @@ function renderReader(dc){
           const nextDoc = Object.assign({}, dc, {
             detail: entry.detail || '',
             detail_format: entry.detail_format || dc.detail_format || 'adoc',
-            detail_html: entry.detail_html || ''
+            detail_html: entry.detail_html || '',
+            content_language: entry.language || dc.content_language || ''
           });
           if(ctx && ctx.bodyEl){
             let nextBodyHtml = ClaireDocView.renderBodyHtml(nextDoc, bodyOpts);
@@ -1095,15 +1097,16 @@ function renderReader(dc){
     h+=extraSourcesHtml(dc);
     const canFallbackRegen = (typeof canMaintain === 'function') ? canMaintain() : (typeof canIngest === 'function' && canIngest());
     const fallbackDisAttr = hasApiProviderForReader() ? '' : (' disabled aria-disabled="true" data-api-disabled="1" title="'+esc(rtr('nav.ingest_disabled_no_api'))+'"');
+    const _validLang = (tag) => (tag && /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8})*$/.test(String(tag)) ? String(tag) : '');
     if(dc.summary){
-      h+='<div class=rsection>' + rtr("reader.section.summary") + '</div><div class="doc-content">'+renderPlainText(dc.summary)+'</div>';
+      h+='<div class=rsection>' + rtr("reader.section.summary") + '</div><div class="doc-content cb-prose" lang="' + esc(_validLang(dc.summary_language || dc.lang)) + '">'+renderPlainText(dc.summary)+'</div>';
     }else if(dc.detail_html){
       h+='<div class=rsection>' + rtr("reader.section.summary") + '</div><div class="doc-content stt-trunc-banner" style="margin-top:.5em"><span data-icon="warning"></span> '+rtr('reader.banner.no_summary', { command: '<code>./cb-manuscript app regenerate '+esc(dc.id||'')+' --summary --apply</code>' })+
         (canFallbackRegen ? '<div style="margin-top:6px"><button type="button" class="sec doc-regen-btn" style="font-size:12px;padding:3px 8px;cursor:pointer"'+fallbackDisAttr+' onclick="openRegen('+jsArg(dc.id)+', \'summary\')"><span data-icon="repeat"></span> ' + rtr("reader.regen_summary") + '</button></div>' : '')+'</div>';
     }
     if(dc.detail_html){
       const cleanHtml=sanitizeDocHtml(dc.detail_html);
-      h+='<div class="doc-content">'+cleanHtml+'</div>';
+      h+='<div class="doc-content cb-prose" lang="' + esc(_validLang(dc.content_language || dc.lang)) + '">'+cleanHtml+'</div>';
     }else if(dc.summary){
       h+='<div class="doc-content stt-trunc-banner" style="margin-top:.5em"><span data-icon="warning"></span> '+rtr('reader.banner.no_detail', { command: '<code>./cb-manuscript app regenerate '+esc(dc.id||'')+' --detail --apply</code>' })+
         (canFallbackRegen ? '<div style="margin-top:6px"><button type="button" class="sec doc-regen-btn" style="font-size:12px;padding:3px 8px;cursor:pointer"'+fallbackDisAttr+' onclick="openRegen('+jsArg(dc.id)+', \'detail\')"><span data-icon="repeat"></span> ' + rtr("reader.regen_detail") + '</button></div>' : '')+'</div>';

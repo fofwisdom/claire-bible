@@ -280,10 +280,23 @@
       }
     };
 
-    var trRenderBody = function (fields) {
+    var trActiveLocal = function () {
+      var list = Array.isArray(sc.renditions) ? sc.renditions : [];
+      var select = document.getElementById("sc-rendition-select");
+      var val = select ? String(select.value || "") : "";
+      if (!val || val.indexOf("remote:") === 0) return null;
+      var opt = select && select.options && select.selectedIndex >= 0 ? select.options[select.selectedIndex] : null;
+      var tpl = opt ? opt.getAttribute("data-template") : "";
+      return list.find(function (r) { return r && (r.url === val || r.template === val || (tpl && r.template === tpl)); }) || null;
+    };
+
+    var trRenderBody = function (fields, localEntry) {
       var bodyEl = document.getElementById("sc-rendition-body");
       if (!bodyEl) return;
-      var data = fields && fields.content_html ? Object.assign({}, dc, { detail_html: fields.content_html, content_language: fields.target_language }) : dc;
+      var baseLang = (localEntry && localEntry.language) || dc.content_language || dc.lang || "";
+      var data = fields && fields.content_html
+        ? Object.assign({}, dc, { detail_html: fields.content_html, content_language: fields.target_language || "" })
+        : Object.assign({}, dc, { content_language: baseLang });
       bodyEl.innerHTML = trDocView.renderBodyHtml(data, { t: rtrFn });
       trDocView.enhanceDocumentBody(bodyEl, { t: rtrFn });
       if (typeof window.reapplySilvercordEntityMarks === "function") window.reapplySilvercordEntityMarks();
@@ -297,7 +310,7 @@
       var card = document.querySelector("section.doc-abstract-card");
       if (!card || !dc.summary || summary === trAbstractShown) return;
       var holder = document.createElement("div");
-      holder.innerHTML = trDocView.renderAbstractHtml(summary ? Object.assign({}, dc, { summary: summary }) : dc, { t: rtrFn });
+      holder.innerHTML = trDocView.renderAbstractHtml(summary ? Object.assign({}, dc, { summary: summary, summary_language: fields.target_language || "" }) : dc, { t: rtrFn });
       var next = holder.firstElementChild;
       if (!next) return;
       if (summary && fields.target_language) next.setAttribute("lang", String(fields.target_language));
@@ -311,13 +324,14 @@
       if (!trApi) return;
       if (bodyReplaced) trShown = null;
       var remoteEntry = trActiveRemote();
+      var localEntry = remoteEntry ? null : trActiveLocal();
       var targetObject = remoteEntry ? (remoteEntry.body_iri ? String(remoteEntry.body_iri) : "") : trObject;
-      var targetLanguage = remoteEntry ? (remoteEntry.language ? String(remoteEntry.language) : null) : trLanguage;
+      var targetLanguage = remoteEntry ? (remoteEntry.language ? String(remoteEntry.language) : null) : ((localEntry && localEntry.language) || trLanguage);
       var fields = targetObject ? trApi.fieldsFor(targetObject, "body") : null;
       if (remoteEntry) {
         trSyncRemoteFrameLang(remoteEntry, fields);
       } else if (fields !== trShown) {
-        trRenderBody(fields);
+        trRenderBody(fields, localEntry);
         trShown = fields;
       }
       trRenderAbstract(fields);

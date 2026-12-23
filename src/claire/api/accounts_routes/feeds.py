@@ -99,7 +99,7 @@ def _feed_view(feed: dict[str, Any]) -> dict[str, Any]:
 
 
 def _item_view(item: dict[str, Any], *, with_content: bool, timeline: dict[str, int] | None = None) -> dict[str, Any]:
-    keys = ["id", "feed_id", "feed_title", "feed_folder", "url", "title", "author", "summary", "categories", "published_at", "modified_at", "fetched_at", "unread", "starred", "linked_kb_id", "linked_doc_id"]
+    keys = ["id", "feed_id", "feed_title", "feed_folder", "url", "title", "author", "summary", "language", "categories", "published_at", "modified_at", "fetched_at", "unread", "starred", "linked_kb_id", "linked_doc_id"]
     if with_content:
         keys.append("content")
     view = {key: item.get(key) for key in keys}
@@ -352,7 +352,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             return not_found()
         media_origin = _role_origin("media")
         media_url = await asyncio.to_thread(lambda: usercontent.remote_media_urls(ctx.db_file, account_id=account_id, content_html=item["content_html"], attachments=[], media_base=media_origin or "", secret_service=_secret_service()))
-        return usercontent.remote_item_response(content_html=item["content_html"], attachments=[], language=None, frame_ancestors="'self'", extra_headers={"x-frame-options": "SAMEORIGIN"}, media_url=media_url, media_source=media_origin or "'self'")
+        return usercontent.remote_item_response(content_html=item["content_html"], attachments=[], language=item.get("language"), frame_ancestors="'self'", extra_headers={"x-frame-options": "SAMEORIGIN"}, media_url=media_url, media_source=media_origin or "'self'")
 
     async def discover_post(request: Request) -> Response:
         account_id = _owner_account_id(request)

@@ -37,7 +37,7 @@ from ...store import federation_polls as polls_store
 from ...store import federation_quotes as quotes_store
 from ...store import permalinks
 from ...store.media import MediaStoreError, get_media_store
-from ...translation import scripts
+from ...translation.detect import detect_language
 from ..principal import request_principal
 from ..security import read_json_body
 from .common import AccountsContext, json_error, not_found, open_client_db, open_db
@@ -69,21 +69,12 @@ def _digits(raw: str, length: int = 18) -> int | None:
     return int(raw) if raw.isascii() and raw.isdigit() and raw[0] != "0" and len(raw) <= length else None
 
 
-def _language_text(content: str) -> str:
-    """The words of a note that can tell its language: the text without its handles (the mention line and the mentions in the text) and without its addresses. A handle and an address have Latin letters in a note of each language."""
-    return " ".join(word for word in content.split() if not word.startswith(("http://", "https://")) and not (word.startswith("@") and note_text.normalize_handle(word) is not None))
-
-
-def _new_note_language(content: str, candidates: tuple[str, ...]) -> str | None:
-    """The language of a new note without a selected language. ``candidates`` is the preferred-language list of the author, in its sequence, and is not empty.
-
-    The script rule (``translation.scripts``) tells only that a text cannot be in a language. The result is the first candidate that the text can have. ``None`` (the language is not known) when the rule excludes each candidate: the note then has no language map, and a reader finds the language. When the rule cannot tell (a text without letters, or a candidate without a rule), the result is the first candidate.
-    """
-    text = _language_text(content)
-    possible = scripts.first_possible(text, candidates)
-    if possible is not None:
-        return possible
-    return None if scripts.outside_all(text, candidates) else candidates[0]
+def _detect_note_language(content: str, summary: str | None) -> str | None:
+    """Detect the BCP-47 language of a note mechanically from its plain text, falling back to summary + content when content has no letters."""
+    detected = detect_language(content, format="plain")
+    if detected is None and summary:
+        return detect_language(f"{summary}\n{content}", format="plain")
+    return detected
 
 
 def note_view(note: notes_store.Note, *, origin: str, reactions: dict[str, int] | None = None, quotes: int = 0, poll_override: dict[str, Any] | None = None, own_votes: list[int] | None = None, target_kb_label: str | None = None) -> dict[str, Any]:
@@ -242,19 +233,22 @@ def routes(ctx: AccountsContext) -> list[Route]:
         sensitive = body.get("sensitive", bool(summary) if current is None or "summary" in body else current.sensitive)
         if not isinstance(sensitive, bool):
             raise _Refused(400, "invalid_request", fields=["sensitive"])
-        # Language (rule 12): the value of the request. Without one, an edit keeps the language of the note (also when the note has none), and a new note gets the first preferred language of the account that its text can have (``_new_note_language``).
-        raw_language = body.get("language")
+        # Language (rule 12, unified prose D3): explicit valid tag is stored verbatim; explicit None/"" clears to None; omitted on create detects mechanically; omitted on PATCH re-detects only when content changed, else preserves current.language.
         language: str | None
-        if raw_language:
-            language = note_text.normalize_language(raw_language) if isinstance(raw_language, str) else None
-            if language is None:
+        if "language" in body:
+            raw_language = body["language"]
+            if raw_language is None or (isinstance(raw_language, str) and not raw_language.strip()):
+                language = None
+            elif isinstance(raw_language, str):
+                language = note_text.normalize_language(raw_language)
+                if language is None:
+                    raise _Refused(400, "invalid_language")
+            else:
                 raise _Refused(400, "invalid_language")
         elif current is not None:
-            language = current.language
+            language = _detect_note_language(content, summary) if content != current.content_text else current.language
         else:
-            language = _new_note_language(content, account.languages or (account.locale or getattr(ctx.settings, "ui_lang", "") or "en",))
-            if language is not None and note_text.normalize_language(language) is None:
-                raise _Refused(400, "invalid_language")
+            language = _detect_note_language(content, summary)
         # The quote policy (Section 5.4 rule 6): the default of a note is ``public``.
         policy = body.get("quote_policy", "public" if current is None else current.quote_policy)
         if policy not in quotes_store.QUOTE_POLICIES:

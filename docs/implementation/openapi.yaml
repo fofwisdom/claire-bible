@@ -7550,6 +7550,24 @@ components:
         detail_html:
           title: "Detail Html"
           type: string
+        lang:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: Lang
+        summary_language:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Summary Language"
+        content_language:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Content Language"
         hidden:
           title: Hidden
           type: boolean
@@ -7776,6 +7794,24 @@ components:
         detail_format:
           title: "Detail Format"
           type: string
+        lang:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: Lang
+        summary_language:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Summary Language"
+        content_language:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Content Language"
         statement_counts:
           "$ref": "#/components/schemas/StatementCounts"
         member_count:
@@ -8483,6 +8519,12 @@ components:
         detail_html:
           title: "Detail Html"
           type: string
+        language:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: Language
         model_lineage:
           additionalProperties: true
           title: "Model Lineage"
@@ -9162,6 +9204,24 @@ components:
             - type: "null"
           default: null
           title: "Detail Html"
+        lang:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: Lang
+        summary_language:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Summary Language"
+        content_language:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Content Language"
       required:
         - id
         - title
@@ -10337,6 +10397,12 @@ components:
             - type: "null"
           default: null
           title: Summary
+        language:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: Language
         categories:
           items:
             type: string
@@ -12887,6 +12953,24 @@ components:
           default: adoc
           title: "Detail Format"
           type: string
+        lang:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: Lang
+        summary_language:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Summary Language"
+        content_language:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Content Language"
         statement_counts:
           "$ref": "#/components/schemas/StatementCounts"
       required:
@@ -13344,6 +13428,12 @@ components:
             - type: "null"
           default: null
           title: Seen
+        lang:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: Lang
       title: UpdateDocumentRequest
       type: object
     UpdateDocumentResponse:
@@ -13373,6 +13463,12 @@ components:
         seen:
           title: Seen
           type: boolean
+        lang:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: Lang
       required:
         - id
         - kb_number

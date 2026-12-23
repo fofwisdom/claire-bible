@@ -194,7 +194,7 @@ def test_client_db_v27_upgrade_backfill_purge_and_server_purge(tmp_path: Path, m
     for _ in range(2):
         c_new = client_db.connect_client_db(cpath)
         try:
-            assert client_db.stored_client_version(c_new) == client_db.CLIENT_SCHEMA_VERSION == 27
+            assert client_db.stored_client_version(c_new) == client_db.CLIENT_SCHEMA_VERSION == 28
             tables = {str(r[0]) for r in c_new.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             assert {"federation_lists", "federation_list_members", "federation_saved_views"} <= tables
             own_tags = json.loads(c_new.execute("SELECT tags_json FROM federation_timeline_items WHERE object_iri=?", (f"{PUBLIC_URL}/ap/objects/701",)).fetchone()[0])

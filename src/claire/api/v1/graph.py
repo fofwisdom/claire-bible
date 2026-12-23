@@ -776,6 +776,9 @@ def build_graph_handlers(ctx: V1Context) -> dict[str, Any]:
                     detail=d.get("detail"),
                     detail_format=d.get("detail_format"),
                     detail_html=d.get("detail_html"),
+                    lang=d.get("lang"),
+                    summary_language=d.get("summary_language"),
+                    content_language=d.get("content_language"),
                 )
                 for d in (rep.get("documents") or [])
             ]

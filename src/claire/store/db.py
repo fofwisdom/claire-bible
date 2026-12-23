@@ -32,7 +32,7 @@ T = TypeVar("T")
 DB_BUSY_TIMEOUT_MS = 30000
 DB_BUSY_TIMEOUT_SEC = 30.0
 
-SCHEMA_VERSION = 98
+SCHEMA_VERSION = 99
 SCHEMA_LINEAGE = "claire-bible/common"
 PAIR_REVIEW_BACKFILL_KEY = "pair_review_backfill_v38"
 RETIRED_SCHEMA_VERSIONS = frozenset({12})
@@ -143,6 +143,8 @@ CREATE TABLE IF NOT EXISTS documents (
     source_type TEXT,
     content_hash TEXT,
     lang TEXT,
+    summary_lang TEXT,
+    detail_lang TEXT,
     partial INTEGER DEFAULT 0,
     meta TEXT,
     minhash TEXT,
@@ -1895,6 +1897,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_v96_contradiction_groups(conn)
     _migrate_v97_account_ui_theme(conn)
     _migrate_v98_account_ui_style(conn)
+    _migrate_v99_prose_language_columns(conn)
     _migrate_v33_knowledge_federation_limits(conn)
     _migrate_judged_counts(conn)
     _purge_markdown_bodies(conn)
@@ -4412,6 +4415,15 @@ def _migrate_v98_account_ui_style(conn: sqlite3.Connection) -> None:
                 )
 
 
+def _migrate_v99_prose_language_columns(conn: sqlite3.Connection) -> None:
+    """v99: add nullable ``documents.summary_lang``, ``documents.detail_lang``, and ``document_renditions.language`` with strict zero backfill. Idempotent."""
+    if _table_exists(conn, "documents"):
+        _ensure_column(conn, "documents", "summary_lang", "TEXT")
+        _ensure_column(conn, "documents", "detail_lang", "TEXT")
+    if _table_exists(conn, "document_renditions"):
+        _ensure_column(conn, "document_renditions", "language", "TEXT")
+
+
 _WORLDVIEW_SOURCE_DECL = "TEXT CHECK (worldview_source IN ('extracted', 'llm_judged', 'human_curated'))"
 _V88_WORLDVIEW_SOURCE_TABLES = ("entities", "propositions", "proposition_evidence")
 
@@ -4904,6 +4916,7 @@ def _migrate_v50_document_renditions(conn: sqlite3.Connection) -> None:
             template_version TEXT NOT NULL,
             detail TEXT,
             detail_html TEXT,
+            language TEXT,
             model_lineage TEXT NOT NULL DEFAULT '{}',
             created_at REAL NOT NULL,
             updated_at REAL NOT NULL,
@@ -9280,6 +9293,29 @@ def mark_document_detail_changed(conn: sqlite3.Connection, document_id: str, *, 
     _sync_published_object(conn, kb_id, document_id)
 
 
+_UNSET: Any = object()
+
+
+def set_document_summary_lang(
+    conn: sqlite3.Connection,
+    document_id: str,
+    summary_lang: str | None,
+    *,
+    kb_id: int | None = None,
+    commit: bool = True,
+) -> None:
+    """Persist ``documents.summary_lang`` (nullable BCP-47 tag) without altering ``documents.lang`` or ``detail_lang``."""
+    from ..translation.detect import normalize_bcp47
+
+    val = normalize_bcp47(summary_lang) if summary_lang else None
+    if kb_id is not None:
+        conn.execute("UPDATE documents SET summary_lang=? WHERE id=? AND kb_id=?", (val, document_id, kb_id))
+    else:
+        conn.execute("UPDATE documents SET summary_lang=? WHERE id=?", (val, document_id))
+    if commit:
+        conn.commit()
+
+
 def set_document_detail(
     conn: sqlite3.Connection,
     document_id: str,
@@ -9287,9 +9323,11 @@ def set_document_detail(
     format: str = "adoc",
     html: str | None = None,
     kb_id: int | None = None,
+    detail_lang: Any = _UNSET,
 ) -> None:
     """문서의 가독 렌더(detail), 포맷(detail_format), 사전 컴파일 HTML(detail_html)을 저장."""
     from ..extract.prompts import remove_leading_original_link
+    from ..translation.detect import detect_language, normalize_bcp47
 
     # RD25: AsciiDoc is the only body format. ``format`` is accepted for call compatibility.
     fmt = "adoc"
@@ -9302,16 +9340,21 @@ def set_document_detail(
     else:
         html_content = html or ""
 
+    if detail_lang is _UNSET:
+        resolved_detail_lang = detect_language(detail, format=fmt) if detail else None
+    else:
+        resolved_detail_lang = normalize_bcp47(detail_lang) if detail_lang else None
+
     if kb_id is not None:
         conn.execute(
-            "UPDATE documents SET detail=?, detail_format=?, detail_html=? WHERE id=? AND kb_id=?",
-            (detail, fmt, html_content, document_id, kb_id),
+            "UPDATE documents SET detail=?, detail_format=?, detail_html=?, detail_lang=? WHERE id=? AND kb_id=?",
+            (detail, fmt, html_content, resolved_detail_lang, document_id, kb_id),
         )
         mark_document_detail_changed(conn, document_id, kb_id=kb_id)
     else:
         conn.execute(
-            "UPDATE documents SET detail=?, detail_format=?, detail_html=? WHERE id=?",
-            (detail, fmt, html_content, document_id),
+            "UPDATE documents SET detail=?, detail_format=?, detail_html=?, detail_lang=? WHERE id=?",
+            (detail, fmt, html_content, resolved_detail_lang, document_id),
         )
         conn.execute(
             "UPDATE document_presentations SET status='stale', updated_at=strftime('%s', 'now') WHERE document_id=?",
@@ -10075,6 +10118,7 @@ def update_document_content(
     extraction_status: str | None = None,
     raw_chars: int | None = None,
     clear_claim: bool = False,
+    lang: Any = _UNSET,
 ) -> None:
     """문서 본문을 in-place 갱신(복원). id 는 유지하여 엔티티 sources 연결 보존.
 
@@ -10095,6 +10139,9 @@ def update_document_content(
     if meta is not None:
         cols.append("meta=?")
         vals.append(json.dumps(meta))
+    if lang is not _UNSET:
+        cols.append("lang=?")
+        vals.append(lang)
     if extraction_status is not None:
         status_val = str(extraction_status)
         if status_val not in DOCUMENT_EXTRACTION_STATUSES:
