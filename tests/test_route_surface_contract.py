@@ -66,7 +66,7 @@ ANY = {"/providers", "/providers/test", "/providers/check", "/limits",
        # Grants for shared knowledge bases of other servers
        "/api/kb/remote-grants",
        # Agent-driven client extraction routes (AE5)
-       "/api/client-extraction/stage", "/api/client-extraction/sources", "/api/client-extraction/sources/{document_id}/claim", "/api/client-extraction/sources/{document_id}/renew", "/api/client-extraction/spec", "/api/client-extraction/sources/{document_id}", "/api/client-extraction/sources/{document_id}/submit"}
+       "/api/client-extraction/stage", "/api/client-extraction/sources", "/api/client-extraction/sources/{document_id}/claim", "/api/client-extraction/sources/{document_id}/renew", "/api/client-extraction/sources/{document_id}/release", "/api/client-extraction/spec", "/api/client-extraction/sources/{document_id}", "/api/client-extraction/sources/{document_id}/submit"}
 SYSTEM = {
     "/health", "/robots.txt", "/ns", "/ns/v1", "/ns/v2", "/ns/v3", "/sitemap.xml", "/favicon.ico", "/favicon.svg", "/apple-touch-icon.png",
     "/apple-touch-icon-precomposed.png", "/manifest.json", "/site.webmanifest", "/browserconfig.xml",

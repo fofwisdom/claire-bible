@@ -588,3 +588,118 @@ def test_oauth_grants_support_bundles_and_full_openapi_parity(ext_world: _ExtWor
         cwd=repo_root,
     )
     assert json.loads(proc.stdout) == json.loads(json_text)
+
+
+def test_extraction_v1_force_takeover_release_and_cross_account_guards(ext_world: _ExtWorld) -> None:
+    """HTTP v1 coverage for Cases A, B, C, and D: spec fields, same-account force=True takeover, explicit/CAS/idempotent release, non-pending 409, cross-account 404, and readonly 403."""
+    from claire.ingest import client_extraction as ce
+    from claire.ontology.base import Entity
+
+    # Case D: v1 spec exposes the 4 consolidated R1 keys and omits detail_rules.
+    spec = ext_world.client.get("/api/v1/extraction/spec").json()
+    assert "detail_rules" not in spec
+    assert spec["lease_policy"]["default_ttl_seconds"] == 600.0
+    assert spec["conflict_recovery"]["explicit_release"]["http_v1_call"] == "POST /api/v1/extraction/sources/{document_id}/release"
+    assert spec["staging_limits"]["max_stage_file_bytes"] == ce.MAX_STAGE_FILE_BYTES
+    assert spec["workflow"]["personal_kb_only"] is True
+
+    # Seed an existing entity in Alice's personal KB so dry_run issues a same_entity judgement request.
+    alice_kb_id = KnowledgeBaseManager(ext_world.settings).personal_kb_for(2).id
+    conn = dbm.connect_existing(ext_world.settings.db_file)
+    try:
+        dbm.upsert_entity(conn, Entity(id="ent_k8s_seed", type="Tool", name="Kubernetes Cluster", aliases=[], observations=["Container orchestrator"], sources=["doc_seed"]), kb_id=alice_kb_id)
+        conn.commit()
+    finally:
+        conn.close()
+
+    def _payload() -> dict[str, Any]:
+        return {
+            "schema_version": ce.CLIENT_EXTRACTION_SCHEMA_VERSION,
+            "summary": "Kubernetes stores cluster state in etcd.",
+            "detail": "= K8s Lease Test\n\nKubernetes uses etcd for distributed state.",
+            "entities": [{"name": "Kubernetes", "type": "Tool", "worldview": "real", "aliases": ["K8s"], "observations": ["Container orchestrator"]}],
+            "relations": [],
+            "model": "gemini-3.8-flash",
+        }
+
+    # --- Case A (doc_6bbb14ff310a): validation retry -> judgements -> force=False 409 -> force=True takeover -> old token 409 -> commit ---
+    r_stage_a = ext_world.client.post("/api/v1/extraction/stage", json={"url_or_text": "Kubernetes uses etcd for state (Case A).", "title": "V1 Case A"}, headers=_bearer(ext_world.alice_oauth_write))
+    assert r_stage_a.status_code == 200
+    doc_a = r_stage_a.json()["document_id"]
+    hash_a = r_stage_a.json()["content_hash"]
+
+    c1_a = ext_world.client.post(f"/api/v1/extraction/sources/{doc_a}/claim", json={"client_id": "v1-session-1"}, headers=_bearer(ext_world.alice_oauth_write))
+    assert c1_a.status_code == 200
+    tok1_a = c1_a.json()["claim_token"]
+
+    r_bad_dry = ext_world.client.post(f"/api/v1/extraction/sources/{doc_a}/submit", json={"claim_token": tok1_a, "expected_content_hash": hash_a, "dry_run": True, "payload": {**_payload(), "extra_bad": 1}}, headers=_bearer(ext_world.alice_oauth_write))
+    assert r_bad_dry.status_code == 422
+
+    r_dry_a = ext_world.client.post(f"/api/v1/extraction/sources/{doc_a}/submit", json={"claim_token": tok1_a, "expected_content_hash": hash_a, "dry_run": True, "payload": _payload()}, headers=_bearer(ext_world.alice_oauth_write))
+    assert r_dry_a.status_code == 200 and len(r_dry_a.json()["judgement_requests"]) >= 1
+
+    # force=False conflicts.
+    r_conflict_a = ext_world.client.post(f"/api/v1/extraction/sources/{doc_a}/claim", json={"client_id": "v1-session-2", "force": False}, headers=_bearer(ext_world.alice_oauth_write))
+    assert r_conflict_a.status_code == 409 and r_conflict_a.json()["error"]["code"] == "claim_conflict"
+
+    # Case C: Bob cross-account force=True takeover & release denied (404 document_not_found, Alice's claim untouched).
+    r_bob_take = ext_world.client.post(f"/api/v1/extraction/sources/{doc_a}/claim", json={"client_id": "bob-agent", "force": True}, headers=_bearer(ext_world.bob_oauth_write))
+    assert r_bob_take.status_code == 404 and r_bob_take.json()["error"]["code"] == "document_not_found"
+    r_bob_rel = ext_world.client.post(f"/api/v1/extraction/sources/{doc_a}/release", json={}, headers=_bearer(ext_world.bob_oauth_write))
+    assert r_bob_rel.status_code == 404 and r_bob_rel.json()["error"]["code"] == "document_not_found"
+    r_ro_rel = ext_world.client.post(f"/api/v1/extraction/sources/{doc_a}/release", json={}, headers=_bearer(ext_world.alice_oauth_readonly))
+    assert r_ro_rel.status_code == 403
+
+    # Alice session 2 force=True takeover succeeds without claim_token and supersedes tok1_a + clears judgements.
+    c2_a = ext_world.client.post(f"/api/v1/extraction/sources/{doc_a}/claim", json={"client_id": "v1-session-2", "force": True}, headers=_bearer(ext_world.alice_oauth_write))
+    assert c2_a.status_code == 200
+    tok2_a = c2_a.json()["claim_token"]
+    assert tok2_a != tok1_a and c2_a.json()["claimed_by_client_id"] == "v1-session-2"
+
+    conn_check = dbm.connect_existing(ext_world.settings.db_file, readonly=True)
+    try:
+        assert dbm.issued_client_judgement_requests(conn_check, doc_a, tok1_a) == {}
+    finally:
+        conn_check.close()
+
+    assert ext_world.client.get(f"/api/v1/extraction/sources/{doc_a}?claim_token={tok1_a}", headers=_bearer(ext_world.alice_oauth_write)).status_code == 409
+    assert ext_world.client.post(f"/api/v1/extraction/sources/{doc_a}/renew", json={"claim_token": tok1_a}, headers=_bearer(ext_world.alice_oauth_write)).status_code == 409
+    assert ext_world.client.post(f"/api/v1/extraction/sources/{doc_a}/submit", json={"claim_token": tok1_a, "expected_content_hash": hash_a, "dry_run": True, "payload": _payload()}, headers=_bearer(ext_world.alice_oauth_write)).status_code == 409
+
+    # Session 2 completes dry-run and commits.
+    assert ext_world.client.post(f"/api/v1/extraction/sources/{doc_a}/submit", json={"claim_token": tok2_a, "expected_content_hash": hash_a, "dry_run": True, "payload": _payload()}, headers=_bearer(ext_world.alice_oauth_write)).status_code == 200
+    r_commit_a = ext_world.client.post(f"/api/v1/extraction/sources/{doc_a}/submit", json={"claim_token": tok2_a, "expected_content_hash": hash_a, "dry_run": False, "payload": _payload()}, headers=_bearer(ext_world.alice_oauth_write))
+    assert r_commit_a.status_code == 200 and r_commit_a.json()["committed"] is True
+
+    # Releasing an extracted document returns 409 document_not_pending.
+    r_rel_extracted = ext_world.client.post(f"/api/v1/extraction/sources/{doc_a}/release", headers=_bearer(ext_world.alice_oauth_write))
+    assert r_rel_extracted.status_code == 409 and r_rel_extracted.json()["error"]["code"] == "document_not_pending"
+
+    # --- Case B (doc_c4e886138cba): release without token -> claim(force=False) -> idempotent release -> CAS check ---
+    r_stage_b = ext_world.client.post("/api/v1/extraction/stage", json={"url_or_text": "Kubernetes uses etcd for state (Case B).", "title": "V1 Case B"}, headers=_bearer(ext_world.alice_oauth_write))
+    doc_b = r_stage_b.json()["document_id"]
+    c1_b = ext_world.client.post(f"/api/v1/extraction/sources/{doc_b}/claim", json={"client_id": "v1-silent"}, headers=_bearer(ext_world.alice_oauth_write))
+    assert c1_b.status_code == 200
+
+    assert ext_world.client.post(f"/api/v1/extraction/sources/{doc_b}/claim", json={"client_id": "v1-new", "force": False}, headers=_bearer(ext_world.alice_oauth_write)).status_code == 409
+
+    # Release without body/claim_token succeeds.
+    r_rel_b = ext_world.client.post(f"/api/v1/extraction/sources/{doc_b}/release", headers=_bearer(ext_world.alice_oauth_write))
+    assert r_rel_b.status_code == 200
+    rel_body = r_rel_b.json()
+    assert rel_body["ok"] is True and rel_body["released"] is True and rel_body["was_claimed"] is True and rel_body["extraction_status"] == "pending"
+
+    # Idempotent release when unclaimed.
+    r_rel_idle = ext_world.client.post(f"/api/v1/extraction/sources/{doc_b}/release", json={}, headers=_bearer(ext_world.alice_oauth_write))
+    assert r_rel_idle.status_code == 200 and r_rel_idle.json()["released"] is False and r_rel_idle.json()["was_claimed"] is False
+
+    # force=False claim now succeeds; CAS wrong token returns 409; matching token releases.
+    c2_b = ext_world.client.post(f"/api/v1/extraction/sources/{doc_b}/claim", json={"client_id": "v1-new", "force": False}, headers=_bearer(ext_world.alice_oauth_write))
+    assert c2_b.status_code == 200
+    tok2_b = c2_b.json()["claim_token"]
+
+    r_cas_bad = ext_world.client.post(f"/api/v1/extraction/sources/{doc_b}/release", json={"claim_token": "wrong-token"}, headers=_bearer(ext_world.alice_oauth_write))
+    assert r_cas_bad.status_code == 409 and r_cas_bad.json()["error"]["code"] == "claim_mismatch"
+
+    r_cas_ok = ext_world.client.post(f"/api/v1/extraction/sources/{doc_b}/release", json={"claim_token": tok2_b}, headers=_bearer(ext_world.alice_oauth_write))
+    assert r_cas_ok.status_code == 200 and r_cas_ok.json()["released"] is True and r_cas_ok.json()["was_claimed"] is True

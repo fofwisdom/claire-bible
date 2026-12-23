@@ -358,6 +358,8 @@ def get_extraction_spec() -> dict[str, Any]:
 
     The body prompt is the prompt of the 대표 정리본 (rendition template ``standard``, DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.2 rules 5 and 6): ``prompt_template`` is the template identifier and ``template_version`` its version. One extraction prompt serves each personal knowledge base: the agent judges the worldview of each entity and each relation in the payload (`agent-extract-v4`, KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 5).
     """
+    from ..api.security import MAX_REQUEST_BODY
+
     ontology_spec = export_ontology_spec()
     prompt_bundle = build_extraction_prompt_bundle(str(ontology_spec["prompt_block"]), template=PRIMARY_RENDITION_TEMPLATE)
     return {
@@ -397,6 +399,83 @@ def get_extraction_spec() -> dict[str, Any]:
         "embedding_policy": {
             "mode": "option_b_server_side",
             "dual_embed_aed7": True,
+        },
+        "workflow": {
+            "personal_kb_only": True,
+            "one_source_per_document": True,
+            "forbid_server_http_ingest": True,
+            "sequential_per_kb": True,
+            "steps": [
+                "extract_spec(kb='personal')",
+                "extract_stage(...) or extract_queue(status='pending')",
+                "extract_claim(document_id=...)",
+                "extract_read(document_id=..., claim_token=..., full_content=True) [page until has_more is false]",
+                "kb_list() / entity_search(kb='personal') / graph_neighbors(kb='personal')",
+                "extract_submit(..., dry_run=True) [resolve all open judgement_requests keeping prior answers]",
+                "extract_submit(..., dry_run=False)",
+            ],
+            "judgement_protocol": {
+                "answer_open_only": True,
+                "preserve_earlier_answers": True,
+                "no_round_limit": True,
+                "repeat_dry_run_until_zero_open": True,
+                "answer_shapes": {
+                    "same_entity": {"prefix": "m_", "fields": ["same_entity"]},
+                    "relationship": {"prefix": "r_", "fields": ["relation_type", "direction", "confidence", "reason"]},
+                    "watch": {"prefix": "w_", "fields": ["watch_enabled", "watch_interval_days", "watch_reason"]},
+                },
+            },
+        },
+        "staging_limits": {
+            "supported_file_extensions": [".pdf", ".docx", ".odt", ".html", ".htm", ".md", ".markdown", ".txt", ".rst", ".adoc", ".asciidoc"],
+            "plain_text_supported": True,
+            "max_stage_file_bytes": MAX_STAGE_FILE_BYTES,
+            "max_request_body_bytes": MAX_REQUEST_BODY,
+            "recommended_inline_mcp_file_bytes": 204800,
+            "default_chunk_limit": DEFAULT_STAGED_CHUNK_LIMIT,
+            "default_full_content": True,
+            "duplicate_handling": {
+                "extracted": "stop_and_confirm_reingest_or_regenerate_or_keep",
+                "pending": "proceed_to_claim_and_extract",
+                "explicit_reingest_force": True,
+            },
+            "tombstone_handling": {
+                "error_code": "stage_failed",
+                "message_marker": "tombstoned",
+                "lift_with_force": True,
+                "manual_purge_forbidden": True,
+            },
+        },
+        "lease_policy": {
+            "default_ttl_seconds": dbm.DEFAULT_STAGED_CLAIM_TTL_SECONDS,
+            "min_lease_seconds_exclusive": 0.0,
+            "sliding_extension_on_read_and_dry_run": True,
+            "monotonic_extension": True,
+            "explicit_renew_tool": "extract_claim(document_id=..., claim_token=..., lease_seconds=...)",
+            "explicit_renew_http": "POST /api/v1/extraction/sources/{document_id}/renew",
+            "new_claim_invalidates_issued_judgements": True,
+        },
+        "conflict_recovery": {
+            "conflict_status": 409,
+            "conflict_code": "claim_conflict",
+            "force_false_preserves_conflict": True,
+            "owning_account_only": True,
+            "same_account_force_takeover": {
+                "supported": True,
+                "requires_claim_token": False,
+                "mcp_call": "extract_claim(document_id=..., force=True)",
+                "http_v1_call": 'POST /api/v1/extraction/sources/{document_id}/claim {"force": true}',
+                "effects": ["issues_new_claim_token", "resets_lease_expires_at", "supersedes_prior_claim_token", "clears_issued_judgement_requests"],
+            },
+            "explicit_release": {
+                "supported": True,
+                "claim_token_optional": True,
+                "mcp_tool": "extract_release",
+                "http_v1_call": "POST /api/v1/extraction/sources/{document_id}/release",
+                "legacy_http_call": "POST /api/client-extraction/sources/{document_id}/release",
+                "effects": ["clears_claim_token", "clears_lease_expires_at", "clears_claimed_by_client_id", "clears_issued_judgement_requests"],
+            },
+            "after_recovery": "Re-read if needed and re-run extract_submit(..., dry_run=True) before dry_run=False.",
         },
     }
 
@@ -881,7 +960,7 @@ def claim_staged_source(
     root_settings: Any = None,
     root_provider: Any = None,
 ) -> dict[str, Any]:
-    """Acquire an exclusive short-TTL claim lease on a pending staged document, or re-open an extracted/failed document when force=True."""
+    """Acquire an exclusive short-TTL claim lease on a pending staged document, re-open an extracted/failed document when force=True, or take over an active lease owned by the same account when force=True."""
     doc_id = str(document_id or "").strip()
     if not doc_id:
         raise ClientExtractionError(400, "document_id_required", "document_id is required.")
@@ -889,6 +968,9 @@ def claim_staged_source(
         raise ClientExtractionError(400, "invalid_force", "force must be a boolean.")
     if isinstance(lease_seconds, bool) or not math.isfinite(float(lease_seconds)) or float(lease_seconds) <= 0:
         raise ClientExtractionError(400, "invalid_lease_seconds", "lease_seconds must be positive.")
+    _, impossible = dbm._staging_kb_scope(conn, kb_id=int(kb_id), account_id=int(account_id))
+    if impossible:
+        raise ClientExtractionError(404, "document_not_found", f"Document {doc_id!r} was not found in your personal knowledge base.")
     if any(x is not None for x in (theme_svc, kb_settings, root_settings, root_provider)):
         check_embed_provider_ready(theme_svc=theme_svc, kb_settings=kb_settings, root_settings=root_settings, root_provider=root_provider)
     if force:
@@ -919,6 +1001,46 @@ def claim_staged_source(
         )
     claimed["expected_content_hash"] = claimed.get("content_hash")
     return claimed
+
+
+def release_staged_claim(
+    conn: sqlite3.Connection,
+    *,
+    kb_id: int,
+    account_id: int,
+    document_id: str,
+    claim_token: str | None = None,
+    now: float | None = None,
+) -> dict[str, Any]:
+    """Explicitly release an active same-account claim lease on a pending staged document."""
+    doc_id = str(document_id or "").strip()
+    if not doc_id:
+        raise ClientExtractionError(400, "document_id_required", "document_id is required.")
+    token_arg: str | None = None
+    if claim_token is not None:
+        if not isinstance(claim_token, str) or not claim_token.strip():
+            raise ClientExtractionError(400, "invalid_claim_token", "claim_token must be a non-empty string when provided.")
+        token_arg = claim_token.strip()
+    _, impossible = dbm._staging_kb_scope(conn, kb_id=int(kb_id), account_id=int(account_id))
+    if impossible:
+        raise ClientExtractionError(404, "document_not_found", f"Document {doc_id!r} was not found in your personal knowledge base.")
+    released = dbm.release_staged_document_claim(conn, doc_id, kb_id=int(kb_id), account_id=int(account_id), claim_token=token_arg, now=now)
+    if released is None:
+        row = dbm.get_document_row(conn, doc_id, kb_id=int(kb_id))
+        if row is None:
+            raise ClientExtractionError(404, "document_not_found", f"Document {doc_id!r} was not found in your personal knowledge base.")
+        status = str(row["extraction_status"] or "extracted")
+        if status != "pending":
+            raise ClientExtractionError(409, "document_not_pending", f"Document {doc_id!r} has extraction_status={status!r}.")
+        if token_arg is not None and row["claim_token"] is not None and row["claim_token"] != token_arg:
+            raise ClientExtractionError(
+                409,
+                "claim_mismatch",
+                "Provided claim_token does not match the active lease.",
+                metadata={"claimed_by_client_id": row["claimed_by_client_id"], "lease_expires_at": row["lease_expires_at"]},
+            )
+        raise ClientExtractionError(409, "claim_conflict", "Unable to release staged claim.")
+    return released
 
 
 def renew_staged_claim(conn: sqlite3.Connection, *, kb_id: int, account_id: int, document_id: str, claim_token: str, lease_seconds: float | int = dbm.DEFAULT_STAGED_CLAIM_TTL_SECONDS, now: float | None = None) -> dict[str, Any]:

@@ -1272,6 +1272,10 @@ class ExtractionSpecResponse(SealedModel):
     asciidoc_rules: dict[str, Any]
     model_rules: dict[str, Any]
     embedding_policy: dict[str, Any]
+    workflow: dict[str, Any]
+    staging_limits: dict[str, Any]
+    lease_policy: dict[str, Any]
+    conflict_recovery: dict[str, Any]
 
 
 class ExtractionStageRequest(InputModel):
@@ -1385,6 +1389,24 @@ class ExtractionClaimResponse(SealedModel):
     content_hash: str | None = None
     expected_content_hash: str | None = None
     extraction_status: str | None = None
+
+
+class ExtractionReleaseRequest(InputModel):
+    """Request body for `POST /api/v1/extraction/sources/{document_id}/release`."""
+
+    claim_token: str | None = Field(default=None, min_length=1)
+
+
+class ExtractionReleaseResponse(SealedModel):
+    """Response for `POST /api/v1/extraction/sources/{document_id}/release`."""
+
+    ok: bool = True
+    document_id: str
+    kb_number: str | None = None
+    released: bool
+    was_claimed: bool
+    extraction_status: str
+    previous_claimed_by_client_id: str | None = None
 
 
 class ExtractionSubmitRequest(InputModel):

@@ -28,6 +28,8 @@ from .pagination import decode_number_cursor, encode_number_cursor, paginated_pa
 from .schemas import (
     ExtractionClaimRequest,
     ExtractionClaimResponse,
+    ExtractionReleaseRequest,
+    ExtractionReleaseResponse,
     ExtractionRenewRequest,
     ExtractionSourceDetailResponse,
     ExtractionSourceListItem,
@@ -420,6 +422,44 @@ def build_extraction_handlers(ctx: V1Context) -> dict[str, Any]:
         return JSONResponse(payload.model_dump(exclude_none=True))
 
     @v1_endpoint
+    async def release_source_claim(request: Request) -> JSONResponse:
+        kb, kb_settings, _ = resolve_personal_kb_context(ctx, request)
+        raw_body = await read_optional_v1_json_dict(request)
+        reject_foreign_kb_input(ctx, request, kb, raw_body)
+        req = ExtractionReleaseRequest.model_validate(raw_body)
+        principal = request.state.claire_principal
+        assert principal.account_id is not None
+        doc_id = str(request.path_params.get("document_id") or "")
+        account_id = int(principal.account_id)
+
+        def _work() -> ExtractionReleaseResponse:
+            conn = dbm.connect_existing(kb_settings.db_file)
+            try:
+                res = ce.release_staged_claim(
+                    conn,
+                    kb_id=kb.id,
+                    account_id=account_id,
+                    document_id=doc_id,
+                    claim_token=req.claim_token,
+                )
+                return ExtractionReleaseResponse(
+                    ok=bool(res.get("ok", True)),
+                    document_id=str(res["document_id"]),
+                    kb_number=kb_number_str(kb),
+                    released=bool(res["released"]),
+                    was_claimed=bool(res["was_claimed"]),
+                    extraction_status=str(res["extraction_status"]),
+                    previous_claimed_by_client_id=res.get("previous_claimed_by_client_id"),
+                )
+            except ce.ClientExtractionError as exc:
+                raise _extraction_v1_error(exc) from exc
+            finally:
+                conn.close()
+
+        payload = await asyncio.to_thread(_work)
+        return JSONResponse(payload.model_dump(exclude_none=True))
+
+    @v1_endpoint
     async def submit_extraction(request: Request) -> JSONResponse:
         kb, kb_settings, kb_svc = resolve_personal_kb_context(ctx, request)
         raw_body = await read_v1_json_dict(request)
@@ -493,5 +533,6 @@ def build_extraction_handlers(ctx: V1Context) -> dict[str, Any]:
         "get_source": get_source,
         "claim_source": claim_source,
         "renew_source_claim": renew_source_claim,
+        "release_source_claim": release_source_claim,
         "submit_extraction": submit_extraction,
     }

@@ -558,3 +558,148 @@ def test_e2e_mcp_and_http_reingest_and_regeneration(claire_factory) -> None:
     assert "deterministic re-ingestion and regeneration" in _extract_mcp_json(r4_res)["content"]
     _, sub4 = mcp_call(env.client, write_tok, "extract_submit", {"document_id": new_doc_id, "claim_token": c4["claim_token"], "expected_content_hash": lifted_data["content_hash"], "payload": payload_v3, "dry_run": False})
     assert _extract_mcp_json(sub4)["committed"] is True
+
+
+def test_e2e_mcp_and_legacy_bff_lease_recovery_cases_a_b_c_d(claire_factory) -> None:
+    """E2E verification of Cases A (doc_6bbb14ff310a), B (doc_c4e886138cba), C (cross-account/scope/invalid_request/non-pending), and D (extract_spec & MCP instructions) across MCP and legacy BFF."""
+    env: ClaireTestEnv = claire_factory()
+    assert env.alice is not None and env.bob is not None
+    assert env.alice.personal_kb_id is not None
+
+    # Seed an entity in Alice's personal KB so dry_run issues a same_entity judgement request.
+    conn = sqlite3.connect(env.db_path)
+    try:
+        conn.execute("INSERT INTO entities (id, kb_id, type, name, norm_name, aliases, observations, sources, provisional, created_at, updated_at) VALUES (?, ?, 'Org', 'Acme Corporation', 'acmecorporation', '[]', '[\"Makes robots\"]', '[\"seed-doc\"]', 0, 0, 0)", ("ent_acme_e2e", env.alice.personal_kb_id))
+        conn.commit()
+    finally:
+        conn.close()
+
+    _, alice_write = issue_agent_oauth_token(env, env.alice, client_name="Session Agent", scope="write")
+    _, alice_ro = issue_agent_oauth_token(env, env.alice, client_name="Readonly Agent", scope="readonly")
+    _, bob_write = issue_agent_oauth_token(env, env.bob, client_name="Bob Agent", scope="write")
+
+    # Case D: MCP initialize instructions reference extract_spec, extract_release, and force=True takeover without stale literal.
+    init_resp = env.client.post(
+        "/mcp",
+        json={"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "e2e", "version": "1.0"}}},
+        headers={"Authorization": f"Bearer {alice_write}", "Accept": "application/json, text/event-stream"},
+    )
+    assert init_resp.status_code == 200
+    instructions = init_resp.json()["result"]["instructions"]
+    assert "extract_spec" in instructions
+    assert "extract_release" in instructions
+    assert "force=True" in instructions
+    assert "agent-extract-v4" not in instructions
+
+    _, tools = mcp_tools_list(env.client, alice_write)
+    assert "extract_release" in {t["name"] for t in tools}
+
+    def _acme_payload() -> dict[str, Any]:
+        return {
+            "schema_version": ce.CLIENT_EXTRACTION_SCHEMA_VERSION,
+            "model": "gemini-3.8-flash",
+            "summary": "Acme Corp announced a new industrial robot line.",
+            "detail": _clean_adoc_detail("Acme Robots", "Acme Corp announced a *new robot line*."),
+            "entities": [{"name": "Acme Corp", "type": "Org", "worldview": "real", "aliases": [], "observations": ["Announced a new robot line"]}],
+            "relations": [],
+        }
+
+    # --- Case A (doc_6bbb14ff310a) over MCP ---
+    _, stage_a = mcp_call(env.client, alice_write, "extract_stage", {"text": "Acme Corp announced a new robot line (Case A).", "title": "E2E Case A", "full_content": True})
+    sa = _extract_mcp_json(stage_a)
+    doc_a = sa["document_id"]
+    hash_a = sa["content_hash"]
+
+    _, c1_a_res = mcp_call(env.client, alice_write, "extract_claim", {"document_id": doc_a, "client_id": "mcp-session-1"})
+    c1_a = _extract_mcp_json(c1_a_res)
+    tok1_a = c1_a["claim_token"]
+
+    # Ambiguous claim_token + force=True rejected (invalid_request).
+    _, amb_res = mcp_call(env.client, alice_write, "extract_claim", {"document_id": doc_a, "claim_token": tok1_a, "force": True})
+    assert _extract_mcp_json(amb_res)["error"] == "invalid_request"
+
+    # Validation retry -> clean dry-run with issued judgement_requests.
+    _, bad_dry = mcp_call(env.client, alice_write, "extract_submit", {"document_id": doc_a, "claim_token": tok1_a, "expected_content_hash": hash_a, "payload": {**_acme_payload(), "extra_field": 1}, "dry_run": True})
+    assert _extract_mcp_json(bad_dry)["ok"] is False
+
+    _, dry1_a = mcp_call(env.client, alice_write, "extract_submit", {"document_id": doc_a, "claim_token": tok1_a, "expected_content_hash": hash_a, "payload": _acme_payload(), "dry_run": True})
+    dry1_a_data = _extract_mcp_json(dry1_a)
+    assert dry1_a_data["ok"] is True and len(dry1_a_data["judgement_requests"]) >= 1
+
+    # Session 2 force=False gets claim_conflict; Bob cross-account force=True & release denied.
+    _, conf_a = mcp_call(env.client, alice_write, "extract_claim", {"document_id": doc_a, "client_id": "mcp-session-2", "force": False})
+    assert _extract_mcp_json(conf_a)["error"] == "claim_conflict"
+
+    _, bob_take = mcp_call(env.client, bob_write, "extract_claim", {"document_id": doc_a, "client_id": "bob", "force": True})
+    assert _extract_mcp_json(bob_take)["error"] == "document_not_found"
+    _, bob_rel = mcp_call(env.client, bob_write, "extract_release", {"document_id": doc_a})
+    assert _extract_mcp_json(bob_rel)["error"] == "document_not_found"
+    assert env.client.post(f"/api/client-extraction/sources/{doc_a}/claim", json={"force": True}, headers={"Authorization": f"Bearer {bob_write}"}).status_code == 404
+    assert env.client.post(f"/api/client-extraction/sources/{doc_a}/release", json={}, headers={"Authorization": f"Bearer {bob_write}"}).status_code == 404
+
+    # readonly scope rejected on MCP and legacy BFF release.
+    _, ro_rel = mcp_call(env.client, alice_ro, "extract_release", {"document_id": doc_a})
+    assert _extract_mcp_json(ro_rel)["error"] == "scope_insufficient"
+    assert env.client.post(f"/api/client-extraction/sources/{doc_a}/release", json={}, headers={"Authorization": f"Bearer {alice_ro}"}).status_code == 403
+
+    # Session 2 same-account force=True takeover succeeds without tok1_a.
+    _, c2_a_res = mcp_call(env.client, alice_write, "extract_claim", {"document_id": doc_a, "client_id": "mcp-session-2", "force": True})
+    c2_a = _extract_mcp_json(c2_a_res)
+    tok2_a = c2_a["claim_token"]
+    assert tok2_a != tok1_a and c2_a["claimed_by_client_id"] == "mcp-session-2"
+
+    chk_conn = dbm.connect_existing(env.db_path, readonly=True)
+    try:
+        assert dbm.issued_client_judgement_requests(chk_conn, doc_a, tok1_a) == {}
+    finally:
+        chk_conn.close()
+
+    # Old token superseded on read, renew, and submit.
+    assert _extract_mcp_json(mcp_call(env.client, alice_write, "extract_read", {"document_id": doc_a, "claim_token": tok1_a})[1])["error"] == "claim_mismatch"
+    assert _extract_mcp_json(mcp_call(env.client, alice_write, "extract_claim", {"document_id": doc_a, "claim_token": tok1_a})[1])["error"] == "claim_mismatch"
+    assert _extract_mcp_json(mcp_call(env.client, alice_write, "extract_submit", {"document_id": doc_a, "claim_token": tok1_a, "expected_content_hash": hash_a, "payload": _acme_payload(), "dry_run": True})[1])["error"] == "claim_mismatch"
+
+    # Session 2 completes dry-run and commits.
+    assert _extract_mcp_json(mcp_call(env.client, alice_write, "extract_submit", {"document_id": doc_a, "claim_token": tok2_a, "expected_content_hash": hash_a, "payload": _acme_payload(), "dry_run": True})[1])["ok"] is True
+    committed = _extract_mcp_json(mcp_call(env.client, alice_write, "extract_submit", {"document_id": doc_a, "claim_token": tok2_a, "expected_content_hash": hash_a, "payload": _acme_payload(), "dry_run": False})[1])
+    assert committed["ok"] is True and committed["committed"] is True and committed["extraction_status"] == "extracted"
+
+    # Releasing an extracted document fails with document_not_pending on MCP and legacy BFF.
+    assert _extract_mcp_json(mcp_call(env.client, alice_write, "extract_release", {"document_id": doc_a})[1])["error"] == "document_not_pending"
+    assert env.client.post(f"/api/client-extraction/sources/{doc_a}/release", json={}, headers={"Authorization": f"Bearer {alice_write}"}).status_code == 409
+
+    # --- Case B (doc_c4e886138cba) over MCP + legacy BFF ---
+    spec_data = _extract_mcp_json(mcp_call(env.client, alice_write, "extract_spec", {"kb": "personal"})[1])
+    assert spec_data["conflict_recovery"]["explicit_release"]["mcp_tool"] == "extract_release"
+    assert spec_data["lease_policy"]["default_ttl_seconds"] == 600.0
+    assert "detail_rules" not in spec_data
+
+    _, stage_b = mcp_call(env.client, alice_write, "extract_stage", {"text": "Acme Corp announced a new robot line (Case B).", "title": "E2E Case B", "full_content": True})
+    doc_b = _extract_mcp_json(stage_b)["document_id"]
+    c1_b = _extract_mcp_json(mcp_call(env.client, alice_write, "extract_claim", {"document_id": doc_b, "client_id": "mcp-silent"})[1])
+    assert _extract_mcp_json(mcp_call(env.client, alice_write, "extract_claim", {"document_id": doc_b, "client_id": "mcp-next", "force": False})[1])["error"] == "claim_conflict"
+
+    # Explicit release without claim_token clears claim + judgements.
+    rel_b = _extract_mcp_json(mcp_call(env.client, alice_write, "extract_release", {"document_id": doc_b})[1])
+    assert rel_b["ok"] is True and rel_b["released"] is True and rel_b["was_claimed"] is True and rel_b["extraction_status"] == "pending"
+
+    # Idempotent release when unclaimed.
+    rel_idle = _extract_mcp_json(mcp_call(env.client, alice_write, "extract_release", {"document_id": doc_b})[1])
+    assert rel_idle["ok"] is True and rel_idle["released"] is False and rel_idle["was_claimed"] is False
+
+    # Re-claim with force=False succeeds; CAS mismatch fails; matching token releases.
+    c2_b = _extract_mcp_json(mcp_call(env.client, alice_write, "extract_claim", {"document_id": doc_b, "client_id": "mcp-next", "force": False})[1])
+    assert c2_b["claim_token"] != c1_b["claim_token"]
+    assert _extract_mcp_json(mcp_call(env.client, alice_write, "extract_release", {"document_id": doc_b, "claim_token": "wrong-token"})[1])["error"] == "claim_mismatch"
+    assert _extract_mcp_json(mcp_call(env.client, alice_write, "extract_release", {"document_id": doc_b, "claim_token": c2_b["claim_token"]})[1])["released"] is True
+
+    # Legacy BFF release coverage: claim -> bad CAS 409 -> release without token 200 -> idempotent 200 -> invalid claim_token 400.
+    c3_b = _extract_mcp_json(mcp_call(env.client, alice_write, "extract_claim", {"document_id": doc_b, "client_id": "legacy-test"})[1])
+    alice_hdr = {"Authorization": f"Bearer {alice_write}"}
+    assert env.client.post(f"/api/client-extraction/sources/{doc_b}/release", json={"claim_token": "   "}, headers=alice_hdr).status_code == 400
+    assert env.client.post(f"/api/client-extraction/sources/{doc_b}/release", json={"claim_token": "wrong-token"}, headers=alice_hdr).status_code == 409
+    r_leg_rel = env.client.post(f"/api/client-extraction/sources/{doc_b}/release", headers=alice_hdr)
+    assert r_leg_rel.status_code == 200 and r_leg_rel.json()["released"] is True and r_leg_rel.json()["was_claimed"] is True
+    r_leg_idle = env.client.post(f"/api/client-extraction/sources/{doc_b}/release", json={}, headers=alice_hdr)
+    assert r_leg_idle.status_code == 200 and r_leg_idle.json()["released"] is False and r_leg_idle.json()["was_claimed"] is False
+    assert c3_b["claim_token"]

@@ -145,6 +145,10 @@ def test_mcp_readonly_session_tools_list_and_call(tmp_path: Path) -> None:
         assert init_res["serverInfo"]["name"] == "claire"
         assert init_res["serverInfo"]["title"] == "Claire Bible"
         assert "kb_list" in init_res["instructions"]
+        assert "extract_spec" in init_res["instructions"]
+        assert "extract_release" in init_res["instructions"]
+        assert "force=True" in init_res["instructions"]
+        assert "agent-extract-v4" not in init_res["instructions"]
 
         resp = client.post(
             "/mcp",
@@ -195,7 +199,7 @@ def test_mcp_owner_bearer_tools_list_and_call(tmp_path: Path) -> None:
         assert resp.status_code == 200
         body = resp.json()
         names = {t["name"] for t in body["result"]["tools"]}
-        assert len(names) == 19 and {
+        assert len(names) == 20 and {
             "kb_list",
             "kb_overview",
             "layer_list",
@@ -213,6 +217,7 @@ def test_mcp_owner_bearer_tools_list_and_call(tmp_path: Path) -> None:
             "extract_stage",
             "extract_queue",
             "extract_claim",
+            "extract_release",
             "extract_read",
             "extract_submit",
         } == names

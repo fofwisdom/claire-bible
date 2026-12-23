@@ -725,10 +725,10 @@ def test_support_bundle_mcp_artifacts(tmp_path: Path):
     assert mcp_diag["mcp_runtime"]["endpoint_path"] == "/mcp"
     assert mcp_diag["oauth_config"]["authorization_servers"] == ["http://127.0.0.1:8765"]
     assert mcp_diag["oauth_config"]["authorization_server_metadata"] == "http://127.0.0.1:8765/.well-known/oauth-authorization-server"
-    assert len(mcp_diag["tools_registered"]) == 19
+    assert len(mcp_diag["tools_registered"]) == 20
     tool_names = {t["name"] for t in mcp_diag["tools_registered"]}
     assert {"contrib_candidates", "contrib_submit"} <= tool_names
-    assert {"extract_stage", "extract_queue", "extract_claim", "extract_spec", "extract_read", "extract_submit"} <= tool_names
+    assert {"extract_stage", "extract_queue", "extract_claim", "extract_release", "extract_spec", "extract_read", "extract_submit"} <= tool_names
     assert {"kb_list", "kb_overview", "entity_search", "graph_neighbors"} <= tool_names
 
     # 6. pipeline/oauth_summary.json 내용 검증 (토큰 원문 절대 미포함, SHA-256 앞 8자리 확인)

@@ -296,6 +296,36 @@ def build_client_extraction_routes(
         except ce.ClientExtractionError as exc:
             return JSONResponse(exc.to_response_dict(), status_code=exc.status_code)
 
+    async def client_extraction_release_route(request: Request) -> JSONResponse:
+        from ...ingest import client_extraction as ce
+
+        theme, theme_settings, _ = get_personal_kb_ctx(request)
+        body = await _optional_json_object(request)
+        _reject_foreign_kb_param(request, theme, body)
+        principal = request_principal(request)
+        assert principal.account_id is not None
+        account_id = int(principal.account_id)
+        doc_id = request.path_params.get("document_id", "")
+        claim_token: str | None = None
+        if "claim_token" in body and body["claim_token"] is not None:
+            raw_token = body["claim_token"]
+            if not isinstance(raw_token, str) or not raw_token.strip():
+                return JSONResponse({"ok": False, "error": "invalid_claim_token", "message": "claim_token must be a non-empty string when provided."}, status_code=400)
+            claim_token = raw_token.strip()
+
+        def _work() -> dict[str, Any]:
+            conn = dbm.connect_existing(theme_settings.db_file)
+            try:
+                return ce.release_staged_claim(conn, kb_id=theme.id, account_id=account_id, document_id=doc_id, claim_token=claim_token)
+            finally:
+                conn.close()
+
+        try:
+            res = await asyncio.to_thread(_work)
+            return JSONResponse(res, status_code=200)
+        except ce.ClientExtractionError as exc:
+            return JSONResponse(exc.to_response_dict(), status_code=exc.status_code)
+
     async def client_extraction_spec_route(request: Request) -> JSONResponse:
         from ...ingest import client_extraction as ce
 
@@ -404,6 +434,7 @@ def build_client_extraction_routes(
         Route("/api/client-extraction/sources", client_extraction_list_route, methods=["GET", "HEAD"]),
         Route("/api/client-extraction/sources/{document_id}/claim", client_extraction_claim_route, methods=["POST"]),
         Route("/api/client-extraction/sources/{document_id}/renew", client_extraction_renew_route, methods=["POST"]),
+        Route("/api/client-extraction/sources/{document_id}/release", client_extraction_release_route, methods=["POST"]),
         Route("/api/client-extraction/spec", client_extraction_spec_route, methods=["GET", "HEAD"]),
         Route("/api/client-extraction/sources/{document_id}", client_extraction_get_source_route, methods=["GET", "HEAD"]),
         Route("/api/client-extraction/sources/{document_id}/submit", client_extraction_submit_route, methods=["POST"]),

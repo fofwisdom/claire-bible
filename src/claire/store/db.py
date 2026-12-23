@@ -6150,7 +6150,7 @@ def list_staged_documents(conn: sqlite3.Connection, *, kb_id: int | None = None,
 
 
 def claim_staged_document(conn: sqlite3.Connection, document_id: str, *, kb_id: int | None = None, account_id: int | None = None, client_id: str | None = None, lease_seconds: float = DEFAULT_STAGED_CLAIM_TTL_SECONDS, now: float | None = None, allow_reextract: bool = False) -> dict[str, Any] | None:
-    """Atomically claim a pending document lease (or re-open an extracted/failed document when allow_reextract=True) or reclaim an expired lease."""
+    """Atomically claim a pending document lease, reclaim an expired lease, re-open an extracted/failed document when allow_reextract=True, or take over an active lease owned by the same account when allow_reextract=True."""
     ttl = float(lease_seconds)
     if ttl <= 0:
         raise ValueError("lease_seconds must be positive")
@@ -6160,19 +6160,27 @@ def claim_staged_document(conn: sqlite3.Connection, document_id: str, *, kb_id: 
     stamp = time.time() if now is None else float(now)
     expires_at = stamp + ttl
     token = secrets.token_urlsafe(24)
-    if allow_reextract:
+    if allow_reextract and account_id is not None and scoped_kb_id is not None:
+        where = "id=? AND length(trim(coalesce(raw_text, ''))) > 0 AND kb_id=?"
+        sql_set = "extraction_status='pending', claim_token=?, lease_expires_at=?, claimed_by_client_id=?"
+        params: list[Any] = [token, expires_at, client_id, document_id, int(scoped_kb_id)]
+    elif allow_reextract:
         where = "id=? AND length(trim(coalesce(raw_text, ''))) > 0 AND (claim_token IS NULL OR lease_expires_at IS NULL OR lease_expires_at <= ?)"
         sql_set = "extraction_status='pending', claim_token=?, lease_expires_at=?, claimed_by_client_id=?"
+        params = [token, expires_at, client_id, document_id, stamp]
+        if scoped_kb_id is not None:
+            where += " AND kb_id=?"
+            params.append(int(scoped_kb_id))
     else:
         where = "id=? AND extraction_status='pending' AND (claim_token IS NULL OR lease_expires_at IS NULL OR lease_expires_at <= ?)"
         sql_set = "claim_token=?, lease_expires_at=?, claimed_by_client_id=?"
-    params: list[Any] = [token, expires_at, client_id, document_id, stamp]
-    if scoped_kb_id is not None:
-        where += " AND kb_id=?"
-        params.append(int(scoped_kb_id))
+        params = [token, expires_at, client_id, document_id, stamp]
+        if scoped_kb_id is not None:
+            where += " AND kb_id=?"
+            params.append(int(scoped_kb_id))
     cur = conn.execute(f"UPDATE documents SET {sql_set} WHERE {where}", tuple(params))
     if cur.rowcount == 1:
-        # A new claim ends the earlier claim of the document (an expired lease or a re-extraction): the issued judgement request ids of the earlier claim go (v83). The new token has no row yet.
+        # A new claim ends the earlier claim of the document (an expired lease, a same-account forced takeover, or a re-extraction): the issued judgement request ids of the earlier claim go (v83). The new token has no row yet.
         delete_client_judgement_requests(conn, document_id)
     conn.commit()
     if cur.rowcount != 1:
@@ -6241,6 +6249,81 @@ def renew_staged_document_claim(conn: sqlite3.Connection, document_id: str, clai
         "claim_token": row["claim_token"],
         "lease_expires_at": float(row["lease_expires_at"]),
         "claimed_by_client_id": row["claimed_by_client_id"],
+    }
+
+
+def release_staged_document_claim(
+    conn: sqlite3.Connection,
+    document_id: str,
+    *,
+    kb_id: int | None = None,
+    account_id: int | None = None,
+    claim_token: str | None = None,
+    now: float | None = None,
+) -> dict[str, Any] | None:
+    """Explicitly release an active or stale claim lease on a pending staged document for the owning account or matching claim_token."""
+    scoped_kb_id, impossible = _staging_kb_scope(conn, kb_id=kb_id, account_id=account_id)
+    if impossible or (account_id is not None and scoped_kb_id is None):
+        return None
+    if account_id is None and not claim_token:
+        return None
+    row = get_document_row(conn, document_id, kb_id=kb_or_any(scoped_kb_id))
+    if row is None:
+        return None
+    status = str(row["extraction_status"] or "extracted")
+    if status != "pending":
+        return None
+    stamp = time.time() if now is None else float(now)
+    row_token = row["claim_token"]
+    row_lease = row["lease_expires_at"]
+    was_active = bool(row_token and row_lease is not None and float(row_lease) > stamp)
+    prev_client_id = row["claimed_by_client_id"] if was_active else None
+    if claim_token is not None and row_token is not None and row_token != claim_token:
+        return None
+    if row_token is None and row_lease is None and row["claimed_by_client_id"] is None:
+        check_where = "id=? AND extraction_status='pending' AND claim_token IS NULL"
+        check_params: list[Any] = [document_id]
+        if scoped_kb_id is not None:
+            check_where += " AND kb_id=?"
+            check_params.append(int(scoped_kb_id))
+        if conn.execute(f"SELECT 1 FROM documents WHERE {check_where}", tuple(check_params)).fetchone() is None:
+            return None
+        return {
+            "ok": True,
+            "document_id": str(row["id"]),
+            "kb_id": int(row["kb_id"]),
+            "released": False,
+            "was_claimed": False,
+            "extraction_status": status,
+            "previous_claimed_by_client_id": None,
+        }
+    where = "id=? AND extraction_status='pending'"
+    params: list[Any] = [document_id]
+    if scoped_kb_id is not None:
+        where += " AND kb_id=?"
+        params.append(int(scoped_kb_id))
+    if claim_token is not None:
+        if row_token is not None:
+            where += " AND claim_token=?"
+            params.append(claim_token)
+        else:
+            where += " AND claim_token IS NULL"
+    cur = conn.execute(f"UPDATE documents SET claim_token=NULL, lease_expires_at=NULL, claimed_by_client_id=NULL WHERE {where}", tuple(params))
+    if cur.rowcount != 1:
+        if conn.in_transaction:
+            conn.rollback()
+        return None
+    # The UPDATE released the claim; delete issued judgement request ids in the same transaction.
+    delete_client_judgement_requests(conn, document_id)
+    conn.commit()
+    return {
+        "ok": True,
+        "document_id": str(row["id"]),
+        "kb_id": int(row["kb_id"]),
+        "released": bool(was_active),
+        "was_claimed": bool(was_active),
+        "extraction_status": status,
+        "previous_claimed_by_client_id": prev_client_id,
     }
 
 

@@ -689,3 +689,31 @@ def test_pp3_embedding_cache_hit_starts_the_entry_time_again(monkeypatch: pytest
     assert cache.get(("p", "m", "m", 0, "a")) == [1.0, 2.0]
     now[0] += 601.0
     assert cache.get(("p", "m", "m", 0, "a")) is None and len(cache) == 0
+
+
+def test_cross_account_claim_guard_fires_before_embed_preflight_and_release_skips_provider(tmp_path: Path) -> None:
+    """_staging_kb_scope rejects cross-account force=True with 404 before check_embed_provider_ready, and release_staged_claim never depends on embed_provider."""
+    world = _setup_world(tmp_path)
+    prod_settings = _make_settings(tmp_path / "prod_guard", provider="gemini", environment="production", gemini_api_key="")
+    conn = dbm.connect_existing(world.settings.db_file)
+    try:
+        bob = accounts_store.AccountStore(conn).create_member(username="bob_guard", display_name="Bob")
+        staged = ce.stage_source(conn, kb_id=world.alice_kb.id, account_id=world.alice.id, url_or_text="Guard ordering test source.", title="Guard Doc", settings=world.settings)
+        doc_id = staged["document_id"]
+        claim = ce.claim_staged_source(conn, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id, client_id="alice-session")
+
+        # Even with a rejected embed provider, cross-account force=True returns 404 document_not_found instead of 403 provider_key_rejected.
+        rejected_svc = SimpleNamespace(
+            provider=UnavailableProvider("rejected", error=ProviderKeyRejected("key rejected")),
+            embed_provider=UnavailableProvider("rejected", error=ProviderKeyRejected("key rejected")),
+        )
+        with pytest.raises(ce.ClientExtractionError) as exc_cross:
+            ce.claim_staged_source(conn, kb_id=world.alice_kb.id, account_id=bob.id, document_id=doc_id, force=True, theme_svc=rejected_svc, kb_settings=prod_settings, root_settings=prod_settings)
+        assert exc_cross.value.status_code == 404 and exc_cross.value.code == "document_not_found"
+        assert dbm.get_document_row(conn, doc_id, kb_id=world.alice_kb.id)["claim_token"] == claim["claim_token"]
+
+        # Same-account release_staged_claim takes no provider and succeeds even when the provider is unavailable.
+        rel = ce.release_staged_claim(conn, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id)
+        assert rel["released"] is True and rel["was_claimed"] is True
+    finally:
+        conn.close()

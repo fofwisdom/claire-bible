@@ -391,6 +391,7 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         "/api/client-extraction/stage",
         "/api/client-extraction/sources/{document_id}/claim",
         "/api/client-extraction/sources/{document_id}/renew",
+        "/api/client-extraction/sources/{document_id}/release",
         "/api/client-extraction/sources/{document_id}/submit",
     }
     write_methods = {

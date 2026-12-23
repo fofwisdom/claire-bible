@@ -65,7 +65,7 @@ TOOL_CALL_RE = re.compile(r"(?<![A-Za-z0-9_])((?:mcp__claire__)?[a-z][a-z0-9_]*)
 FRONTMATTER_TOOLS_RE = re.compile(r"^(tools|allowed-tools):\s*\[([^\]]+)\]\s*$", re.MULTILINE)
 FRONTMATTER_KEY_RE = re.compile(r"^([A-Za-z][A-Za-z0-9_-]*):[ \t]*(.*)$")
 
-EXTRACTOR_TOOLS: tuple[str, ...] = ("extract_spec", "extract_queue", "extract_claim", "extract_read", "extract_submit", "kb_list", "entity_search", "graph_neighbors")
+EXTRACTOR_TOOLS: tuple[str, ...] = ("extract_spec", "extract_queue", "extract_claim", "extract_release", "extract_read", "extract_submit", "kb_list", "entity_search", "graph_neighbors")
 INGEST_SKILL_TOOLS: tuple[str, ...] = ("extract_stage", "extract_queue", "kb_list", "doc_list")
 REGENERATE_SKILL_TOOLS: tuple[str, ...] = ("extract_stage", "kb_list", "doc_list")
 QUERY_SKILL_TOOLS: tuple[str, ...] = ("kb_list", "kb_overview", "layer_list", "bridge_list", "entity_search", "entity_get", "graph_neighbors", "graph_path", "graph_context", "doc_list", "doc_get", "contrib_candidates")
@@ -310,6 +310,13 @@ def _check_rendered_content(rel_path: str, text: str) -> None:
             raise BuildValidationError(f"{rel_path}: forbidden pattern detected ({label})")
     if rel_path != "manifest.json" and _LEGACY_CLAUDE_PLUGIN_ID_RE.search(text):
         raise BuildValidationError(f"{rel_path}: forbidden pattern detected (legacy claude plugin id)")
+    if (
+        rel_path.startswith("plugins/")
+        and any(seg in rel_path for seg in ("/agents/", "/skills/", "/rules/"))
+        and rel_path.endswith((".md", ".toml"))
+        and "agent-extract-v" in text
+    ):
+        raise BuildValidationError(f"{rel_path}: hardcoded schema version literal ('agent-extract-v') is forbidden; direct agents to extract_spec")
 
 
 def _frontmatter(text: str) -> dict[str, str]:
@@ -1023,7 +1030,7 @@ def build_marketplace(source_dir: Path, *, mcp_tools_file: Path | None = None) -
             if extractor_mcp_mode == "inherit_mcp"
             else (
                 "\n\nThe Claire Bible tools are the tools of one MCP server. The name of that server is not fixed: each tool has the name `mcp__<server>__<tool>`. Use the server that the caller names (`server=<server name>`). "
-                "If the caller names no server, use the one connected server that has `extract_read`; if more than one server has it, stop and tell the caller to name the server. A guard stops each call of a tool that is not one of the eight extraction tools."
+                "If the caller names no server, use the one connected server that has `extract_read`; if more than one server has it, stop and tell the caller to name the server. A guard stops each call of a tool that is not one of the permitted extraction tools."
             )
             if adapter["guard_mode"] == "claude_pre_tool_use_hook"
             else ""

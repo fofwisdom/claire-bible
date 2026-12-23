@@ -962,16 +962,30 @@ def test_force_reingest_restage_and_force_claim_reextraction(tmp_path: Path) -> 
         assert forced_exact["duplicate"] is False and forced_exact["updated"] is True and forced_exact["extraction_status"] == "pending"
 
         claim_after_exact = ce.claim_staged_source(conn2, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id, client_id="antigravity")
-        # Active lease conflict still applies even when force=True.
+        # (a) force=False still rejects an active lease on the same account with 409 claim_conflict.
         with pytest.raises(ce.ClientExtractionError) as exc_conflict:
-            ce.claim_staged_source(conn2, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id, client_id="other-worker", force=True)
-        assert exc_conflict.value.code == "claim_conflict"
+            ce.claim_staged_source(conn2, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id, client_id="other-worker", force=False)
+        assert exc_conflict.value.status_code == 409 and exc_conflict.value.code == "claim_conflict"
+
+        # (b) force=True under the same owning account takes over the active lease cleanly without claim_token.
+        takeover_claim = ce.claim_staged_source(conn2, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id, client_id="same-account-takeover", force=True)
+        assert takeover_claim["extraction_status"] == "pending"
+        assert takeover_claim["claim_token"] != claim_after_exact["claim_token"]
+        assert takeover_claim["claimed_by_client_id"] == "same-account-takeover"
+
+        # (c) cross-account force=True is denied with 404 document_not_found and leaves the active lease untouched.
+        bob = accounts_store.AccountStore(conn2).create_member(username="bob_ae5_force", display_name="Bob")
+        with pytest.raises(ce.ClientExtractionError) as exc_cross:
+            ce.claim_staged_source(conn2, kb_id=world.alice_kb.id, account_id=bob.id, document_id=doc_id, client_id="bob-worker", force=True)
+        assert exc_cross.value.status_code == 404 and exc_cross.value.code == "document_not_found"
+        still_alice = dbm.get_document_row(conn2, doc_id, kb_id=world.alice_kb.id)
+        assert still_alice is not None and still_alice["claim_token"] == takeover_claim["claim_token"]
 
         # Commit regenerated extraction and verify old doc-only entity is pruned.
         dbm.mark_document_extraction_status(conn2, doc_id, "extracted", kb_id=world.alice_kb.id, clear_claim=True)
         # 2. Direct claim_staged_source(..., force=True) transitions extracted -> pending and issues claim_token.
         claim2 = ce.claim_staged_source(conn2, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id, client_id="antigravity", force=True)
-        assert claim2["extraction_status"] == "pending" and claim2["claim_token"] != claim_after_exact["claim_token"]
+        assert claim2["extraction_status"] == "pending" and claim2["claim_token"] != takeover_claim["claim_token"]
     finally:
         conn2.close()
 
@@ -1888,3 +1902,191 @@ def test_reextraction_can_reverse_single_source_acyclic_relation_and_keeps_multi
         conn.close()
     dry_blocked = _pp3_submit(world, doc_id, claim3, first_payload, dry_run=True)
     assert dry_blocked["ok"] is False and "tbox_cycle_detected" in [e["code"] for e in dry_blocked["errors"]]
+
+
+def test_case_a_doc_6bbb14ff310a_same_account_force_takeover_and_judgement_cleanup(tmp_path: Path) -> None:
+    """Incident doc_6bbb14ff310a: validation retry -> dry-run judgement requests -> force=False 409 -> same-account force=True takeover without claim_token -> old token superseded -> new session commits."""
+    world = _setup_world(tmp_path)
+    _pp3_seed(world, Entity(id="ent_acme_stored", type="Org", name="Acme Corporation", aliases=[], observations=["Makes industrial robots"], sources=["doc_seed"]))
+    t0 = 1000.0
+    conn = dbm.connect_existing(world.settings.db_file)
+    try:
+        staged = ce.stage_source(conn, kb_id=world.alice_kb.id, account_id=world.alice.id, url_or_text="Acme Corp announced a new robot line.", title="Acme Incident A", settings=world.settings)
+        doc_id = staged["document_id"]
+        claim1 = ce.claim_staged_source(conn, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id, client_id="session-1", now=t0)
+        token1 = claim1["claim_token"]
+        chash = claim1["content_hash"]
+        assert claim1["lease_expires_at"] == pytest.approx(t0 + 600.0)
+    finally:
+        conn.close()
+
+    # Session 1 fails schema validation first, then retries with a valid dry-run issuing judgement_requests under token1.
+    bad_payload = {**_pp3_acme_payload(), "unexpected_field": True}
+    bad_dry = ce.submit_client_extraction(world.settings.db_file, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id, claim_token=token1, expected_content_hash=chash, payload=bad_payload, dry_run=True, kb_settings=world.settings, root_settings=world.settings, now=t0 + 10.0)
+    assert bad_dry["ok"] is False and any(e["code"] == "schema_validation_error" for e in bad_dry["errors"])
+
+    good_dry = ce.submit_client_extraction(world.settings.db_file, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id, claim_token=token1, expected_content_hash=chash, payload=_pp3_acme_payload(), dry_run=True, kb_settings=world.settings, root_settings=world.settings, now=t0 + 20.0)
+    assert good_dry["ok"] is True and len(good_dry["judgement_requests"]) >= 1
+
+    conn2 = dbm.connect_existing(world.settings.db_file)
+    try:
+        assert len(dbm.issued_client_judgement_requests(conn2, doc_id, token1)) >= 1
+        # At t0 + 30.0 (lease active), Session 2 force=False fails with 409 claim_conflict.
+        with pytest.raises(ce.ClientExtractionError) as exc_conflict:
+            ce.claim_staged_source(conn2, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id, client_id="session-2", force=False, now=t0 + 30.0)
+        assert exc_conflict.value.status_code == 409 and exc_conflict.value.code == "claim_conflict"
+
+        # Session 2 force=True takeover without token1 succeeds and resets token, lease, client_id, and judgements.
+        claim2 = ce.claim_staged_source(conn2, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id, client_id="session-2", force=True, now=t0 + 30.0)
+        token2 = claim2["claim_token"]
+        assert token2 != token1
+        assert claim2["lease_expires_at"] == pytest.approx(t0 + 630.0)
+        assert claim2["claimed_by_client_id"] == "session-2"
+        assert dbm.issued_client_judgement_requests(conn2, doc_id, token1) == {}
+
+        # Old token1 is superseded on read and renew.
+        with pytest.raises(ce.ClientExtractionError) as exc_read:
+            ce.get_staged_source(conn2, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id, claim_token=token1, now=t0 + 35.0)
+        assert exc_read.value.status_code == 409 and exc_read.value.code == "claim_mismatch"
+
+        with pytest.raises(ce.ClientExtractionError) as exc_renew:
+            ce.renew_staged_claim(conn2, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id, claim_token=token1, now=t0 + 35.0)
+        assert exc_renew.value.status_code == 409 and exc_renew.value.code == "claim_mismatch"
+    finally:
+        conn2.close()
+
+    # Old token1 is superseded on submit.
+    with pytest.raises(ce.ClientExtractionError) as exc_submit:
+        ce.submit_client_extraction(world.settings.db_file, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id, claim_token=token1, expected_content_hash=chash, payload=_pp3_acme_payload(), dry_run=True, kb_settings=world.settings, root_settings=world.settings, now=t0 + 35.0)
+    assert exc_submit.value.status_code == 409 and exc_submit.value.code == "claim_mismatch"
+
+    # Session 2 completes dry-run and commits cleanly.
+    s2_dry = ce.submit_client_extraction(world.settings.db_file, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id, claim_token=token2, expected_content_hash=chash, payload=_pp3_acme_payload(), dry_run=True, kb_settings=world.settings, root_settings=world.settings, now=t0 + 40.0)
+    assert s2_dry["ok"] is True
+    s2_commit = ce.submit_client_extraction(world.settings.db_file, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id, claim_token=token2, expected_content_hash=chash, payload=_pp3_acme_payload(), dry_run=False, kb_settings=world.settings, root_settings=world.settings, now=t0 + 45.0)
+    assert s2_commit["ok"] is True and s2_commit["committed"] is True and s2_commit["extraction_status"] == "extracted"
+
+
+def test_case_b_doc_c4e886138cba_explicit_release_idempotency_and_cas(tmp_path: Path) -> None:
+    """Incident doc_c4e886138cba: session silence -> extract_spec -> 409 claim_conflict -> release without token -> claim(force=False) -> idempotent release -> CAS check -> non-pending release 409."""
+    world = _setup_world(tmp_path)
+    _pp3_seed(world, Entity(id="ent_acme_stored", type="Org", name="Acme Corporation", aliases=[], observations=["Makes industrial robots"], sources=["doc_seed"]))
+    spec = ce.get_extraction_spec()
+    assert spec["conflict_recovery"]["explicit_release"]["mcp_tool"] == "extract_release"
+    assert spec["lease_policy"]["default_ttl_seconds"] == 600.0
+
+    t0 = 2000.0
+    conn = dbm.connect_existing(world.settings.db_file)
+    try:
+        staged = ce.stage_source(conn, kb_id=world.alice_kb.id, account_id=world.alice.id, url_or_text="Acme Corp announced a new robot line.", title="Acme Incident B", settings=world.settings)
+        doc_id = staged["document_id"]
+        claim1 = ce.claim_staged_source(conn, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id, client_id="silent-session-1", now=t0)
+        token1 = claim1["claim_token"]
+        chash = claim1["content_hash"]
+    finally:
+        conn.close()
+
+    # Issue judgement_requests under token1 before session 1 goes silent.
+    dry = ce.submit_client_extraction(world.settings.db_file, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id, claim_token=token1, expected_content_hash=chash, payload=_pp3_acme_payload(), dry_run=True, kb_settings=world.settings, root_settings=world.settings, now=t0 + 5.0)
+    assert dry["ok"] is True and len(dry["judgement_requests"]) >= 1
+
+    conn2 = dbm.connect_existing(world.settings.db_file)
+    try:
+        with pytest.raises(ce.ClientExtractionError) as exc_conflict:
+            ce.claim_staged_source(conn2, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id, client_id="session-2", force=False, now=t0 + 30.0)
+        assert exc_conflict.value.status_code == 409 and exc_conflict.value.code == "claim_conflict"
+
+        # Release without claim_token succeeds and clears claim columns + judgement requests.
+        rel1 = ce.release_staged_claim(conn2, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id, now=t0 + 31.0)
+        assert rel1["ok"] is True and rel1["released"] is True and rel1["was_claimed"] is True and rel1["extraction_status"] == "pending"
+        assert rel1["previous_claimed_by_client_id"] == "silent-session-1"
+        row = dbm.get_document_row(conn2, doc_id, kb_id=world.alice_kb.id)
+        assert row is not None and row["claim_token"] is None and row["lease_expires_at"] is None and row["claimed_by_client_id"] is None
+        assert conn2.execute("SELECT COUNT(*) FROM client_judgement_requests WHERE document_id=?", (doc_id,)).fetchone()[0] == 0
+
+        # Idempotent release when unclaimed returns released=False, was_claimed=False.
+        rel_idle = ce.release_staged_claim(conn2, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id, now=t0 + 32.0)
+        assert rel_idle["ok"] is True and rel_idle["released"] is False and rel_idle["was_claimed"] is False
+
+        # Re-claim with force=False now succeeds.
+        claim2 = ce.claim_staged_source(conn2, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id, client_id="session-2", force=False, now=t0 + 33.0)
+        token2 = claim2["claim_token"]
+        assert token2 != token1
+
+        # CAS mismatch leaves claim2 untouched; matching token releases cleanly.
+        with pytest.raises(ce.ClientExtractionError) as exc_mm:
+            ce.release_staged_claim(conn2, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id, claim_token="wrong-token", now=t0 + 34.0)
+        assert exc_mm.value.status_code == 409 and exc_mm.value.code == "claim_mismatch"
+        assert dbm.get_document_row(conn2, doc_id, kb_id=world.alice_kb.id)["claim_token"] == token2
+
+        rel_cas = ce.release_staged_claim(conn2, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id, claim_token=token2, now=t0 + 35.0)
+        assert rel_cas["ok"] is True and rel_cas["released"] is True and rel_cas["was_claimed"] is True
+
+        # Store safety: unauthenticated/tokenless release returns None.
+        assert dbm.release_staged_document_claim(conn2, doc_id, kb_id=None, account_id=None, claim_token=None, now=t0 + 36.0) is None
+
+        # Non-pending (extracted / failed) release returns 409 document_not_pending.
+        for status in ("extracted", "failed"):
+            dbm.mark_document_extraction_status(conn2, doc_id, status, kb_id=world.alice_kb.id, clear_claim=True)
+            with pytest.raises(ce.ClientExtractionError) as exc_np:
+                ce.release_staged_claim(conn2, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id, now=t0 + 40.0)
+            assert exc_np.value.status_code == 409 and exc_np.value.code == "document_not_pending"
+
+        # Validation errors: empty document_id and blank claim_token.
+        with pytest.raises(ce.ClientExtractionError) as exc_doc:
+            ce.release_staged_claim(conn2, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id="   ")
+        assert exc_doc.value.status_code == 400 and exc_doc.value.code == "document_id_required"
+        with pytest.raises(ce.ClientExtractionError) as exc_tok:
+            ce.release_staged_claim(conn2, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id, claim_token="  ")
+        assert exc_tok.value.status_code == 400 and exc_tok.value.code == "invalid_claim_token"
+    finally:
+        conn2.close()
+
+
+def test_case_c_cross_account_force_takeover_and_release_denied_at_service_layer(tmp_path: Path) -> None:
+    """Cross-account direct service calls to claim(force=True) and release_staged_claim fail with 404 document_not_found and leave Alice's claim untouched."""
+    world = _setup_world(tmp_path)
+    conn = dbm.connect_existing(world.settings.db_file)
+    try:
+        bob = accounts_store.AccountStore(conn).create_member(username="bob_sec", display_name="Bob")
+        staged = ce.stage_source(conn, kb_id=world.alice_kb.id, account_id=world.alice.id, url_or_text="Private source owned by Alice.", title="Alice Private", settings=world.settings)
+        doc_id = staged["document_id"]
+        claim = ce.claim_staged_source(conn, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id, client_id="alice-session", now=3000.0)
+        token = claim["claim_token"]
+
+        with pytest.raises(ce.ClientExtractionError) as exc_take:
+            ce.claim_staged_source(conn, kb_id=world.alice_kb.id, account_id=bob.id, document_id=doc_id, client_id="bob-session", force=True, now=3010.0)
+        assert exc_take.value.status_code == 404 and exc_take.value.code == "document_not_found"
+
+        with pytest.raises(ce.ClientExtractionError) as exc_rel:
+            ce.release_staged_claim(conn, kb_id=world.alice_kb.id, account_id=bob.id, document_id=doc_id, now=3010.0)
+        assert exc_rel.value.status_code == 404 and exc_rel.value.code == "document_not_found"
+
+        row = dbm.get_document_row(conn, doc_id, kb_id=world.alice_kb.id)
+        assert row is not None and row["claim_token"] == token and row["claimed_by_client_id"] == "alice-session"
+    finally:
+        conn.close()
+
+
+def test_case_d_get_extraction_spec_validates_sealed_schema_and_r1_fields() -> None:
+    """R1 contract: get_extraction_spec() validates against ExtractionSpecResponse, preserves existing keys, omits detail_rules, and exposes workflow, staging_limits, lease_policy, and conflict_recovery."""
+    from claire.api.security import MAX_REQUEST_BODY
+    from claire.api.v1.schemas import ExtractionSpecResponse
+
+    spec = ce.get_extraction_spec()
+    validated = ExtractionSpecResponse.model_validate(spec)
+    assert "detail_rules" not in spec
+    for key in ("schema_version", "prompt_version", "prompt_template", "template_version", "prompts", "json_schema", "ontology", "framing_rules", "summary_rules", "asciidoc_rules", "model_rules", "embedding_policy", "workflow", "staging_limits", "lease_policy", "conflict_recovery"):
+        assert key in spec
+
+    assert validated.workflow["personal_kb_only"] is True
+    assert validated.workflow["judgement_protocol"]["answer_shapes"].keys() == {"same_entity", "relationship", "watch"}
+    assert validated.staging_limits["max_stage_file_bytes"] == ce.MAX_STAGE_FILE_BYTES
+    assert validated.staging_limits["max_request_body_bytes"] == MAX_REQUEST_BODY
+    assert validated.staging_limits["default_chunk_limit"] == ce.DEFAULT_STAGED_CHUNK_LIMIT
+    assert ".pdf" in validated.staging_limits["supported_file_extensions"]
+    assert validated.lease_policy["default_ttl_seconds"] == 600.0
+    assert validated.lease_policy["new_claim_invalidates_issued_judgements"] is True
+    assert validated.conflict_recovery["conflict_code"] == "claim_conflict"
+    assert validated.conflict_recovery["same_account_force_takeover"]["requires_claim_token"] is False
+    assert validated.conflict_recovery["explicit_release"]["mcp_tool"] == "extract_release"

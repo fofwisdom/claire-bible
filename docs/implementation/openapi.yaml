@@ -2,7 +2,7 @@ openapi: "3.1.0"
 info:
   title: "Claire Bible Public API"
   version: "1.0.0"
-  description: "Versioned public REST API (`/api/v1/*`) for Claire Bible knowledge bases, documents, personal KB ingestion, and canonical graph exploration.\n\n## Authentication\n- **OAuth 2.1 (`OAuth2`)**: Built-in OAuth 2.1 Authorization Server (PKCE `S256`, CIMD, DCR, RFC 8707 `resource`, and Device Flow) via `/oauth/authorize` and `/oauth/token` discovered from `GET /.well-known/oauth-protected-resource` (`RFC 9728`) and `GET /.well-known/oauth-authorization-server` (`RFC 8414`), issuing opaque `sha256:`-hashed Bearer tokens with scopes `readonly` and `write`.\n- **Bearer Token (`BearerAuth`)**: Built-in OAuth 2.1 opaque access token in `Authorization: Bearer <token>`.\n- **Same-Origin Browser Session (`SessionCookie`)**: `__Host-claire_session` cookie.\n\n## Model Context Protocol (`/mcp`)\nConnect MCP clients to `POST /mcp` using OAuth 2.1 Bearer authentication. Available read (`readonly`) and write (`write`) tools include `kb_list`, `kb_overview`, `entity_search`, `entity_get`, `graph_neighbors`, `graph_path`, `graph_context`, `doc_list`, `doc_get`, `contrib_candidates`, `contrib_submit`, and client-extraction tools (`extract_spec`, `extract_stage`, `extract_sources`, `extract_claim`, `extract_renew`, `extract_get_source`, `extract_submit`)."
+  description: "Versioned public REST API (`/api/v1/*`) for Claire Bible knowledge bases, documents, personal KB ingestion, and canonical graph exploration.\n\n## Authentication\n- **OAuth 2.1 (`OAuth2`)**: Built-in OAuth 2.1 Authorization Server (PKCE `S256`, CIMD, DCR, RFC 8707 `resource`, and Device Flow) via `/oauth/authorize` and `/oauth/token` discovered from `GET /.well-known/oauth-protected-resource` (`RFC 9728`) and `GET /.well-known/oauth-authorization-server` (`RFC 8414`), issuing opaque `sha256:`-hashed Bearer tokens with scopes `readonly` and `write`.\n- **Bearer Token (`BearerAuth`)**: Built-in OAuth 2.1 opaque access token in `Authorization: Bearer <token>`.\n- **Same-Origin Browser Session (`SessionCookie`)**: `__Host-claire_session` cookie.\n\n## Model Context Protocol (`/mcp`)\nConnect MCP clients to `POST /mcp` using OAuth 2.1 Bearer authentication. Available read (`readonly`) and write (`write`) tools include `kb_list`, `kb_overview`, `layer_list`, `bridge_list`, `entity_search`, `entity_get`, `graph_neighbors`, `graph_path`, `graph_context`, `doc_list`, `doc_get`, `contrib_candidates`, `contrib_submit`, and client-extraction tools (`extract_spec`, `extract_stage`, `extract_queue`, `extract_claim`, `extract_release`, `extract_read`, `extract_submit`)."
   license:
     name: MIT
     url: "https://opensource.org/licenses/MIT"
@@ -3137,7 +3137,7 @@ paths:
       tags:
         - "Client Extraction"
       summary: "Acquire a claim lease on a staged source"
-      description: "Claim an exclusive short-TTL lease for extracting a staged document in the caller's personal KB."
+      description: "Claim an exclusive short-TTL lease for extracting a staged document in the caller's personal KB. With force=false, an active lease returns 409 claim_conflict. With force=true, the owning account can atomically take over an active lease without the prior claim_token (issuing a new claim_token, resetting lease_expires_at, superseding the prior token, and clearing issued judgement requests)."
       operationId: v1ClaimExtractionSource
       x-claire-access: write
       x-claire-surface: system
@@ -3274,6 +3274,77 @@ paths:
           application/json:
             schema:
               "$ref": "#/components/schemas/ExtractionRenewRequest"
+  "/api/v1/extraction/sources/{document_id}/release":
+    post:
+      tags:
+        - "Client Extraction"
+      summary: "Release an active extraction claim lease"
+      description: "Explicitly release an active same-account claim lease on a pending staged document in the caller's personal KB so it can be re-claimed cleanly. Optional claim_token enforces compare-and-swap matching; omitting claim_token releases any active claim owned by the caller."
+      operationId: v1ReleaseExtractionClaim
+      x-claire-access: write
+      x-claire-surface: system
+      x-claire-capability: write
+      security:
+        - OAuth2:
+            - write
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: "Release an active extraction claim lease"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ExtractionReleaseResponse"
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: "Authentication required or invalid credential."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: "Insufficient scope or knowledge base capability."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: "Resource state conflict."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: "Request payload failed schema validation."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: document_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Staged document identifier."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/ExtractionReleaseRequest"
   "/api/v1/extraction/sources/{document_id}/submit":
     post:
       tags:
@@ -9267,6 +9338,58 @@ components:
         - lease_expires_at
       title: ExtractionClaimResponse
       type: object
+    ExtractionReleaseRequest:
+      additionalProperties: false
+      description: "Request body for `POST /api/v1/extraction/sources/{document_id}/release`."
+      properties:
+        claim_token:
+          anyOf:
+            - minLength: 1
+              type: string
+            - type: "null"
+          default: null
+          title: "Claim Token"
+      title: ExtractionReleaseRequest
+      type: object
+    ExtractionReleaseResponse:
+      additionalProperties: false
+      description: "Response for `POST /api/v1/extraction/sources/{document_id}/release`."
+      properties:
+        ok:
+          default: true
+          title: Ok
+          type: boolean
+        document_id:
+          title: "Document Id"
+          type: string
+        kb_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Kb Number"
+        released:
+          title: Released
+          type: boolean
+        was_claimed:
+          title: "Was Claimed"
+          type: boolean
+        extraction_status:
+          title: "Extraction Status"
+          type: string
+        previous_claimed_by_client_id:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Previous Claimed By Client Id"
+      required:
+        - document_id
+        - released
+        - was_claimed
+        - extraction_status
+      title: ExtractionReleaseResponse
+      type: object
     ExtractionRenewRequest:
       additionalProperties: false
       description: "Request body for `POST /api/v1/extraction/sources/{document_id}/renew`."
@@ -9538,6 +9661,22 @@ components:
           additionalProperties: true
           title: "Embedding Policy"
           type: object
+        workflow:
+          additionalProperties: true
+          title: Workflow
+          type: object
+        staging_limits:
+          additionalProperties: true
+          title: "Staging Limits"
+          type: object
+        lease_policy:
+          additionalProperties: true
+          title: "Lease Policy"
+          type: object
+        conflict_recovery:
+          additionalProperties: true
+          title: "Conflict Recovery"
+          type: object
       required:
         - schema_version
         - prompt_version
@@ -9551,6 +9690,10 @@ components:
         - asciidoc_rules
         - model_rules
         - embedding_policy
+        - workflow
+        - staging_limits
+        - lease_policy
+        - conflict_recovery
       title: ExtractionSpecResponse
       type: object
     ExtractionStageRequest:

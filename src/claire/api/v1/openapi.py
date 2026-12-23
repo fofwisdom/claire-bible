@@ -31,10 +31,10 @@ MCP_DESCRIPTION = (
     "- **Same-Origin Browser Session (`SessionCookie`)**: `__Host-claire_session` cookie.\n\n"
     "## Model Context Protocol (`/mcp`)\n"
     "Connect MCP clients to `POST /mcp` using OAuth 2.1 Bearer authentication. "
-    "Available read (`readonly`) and write (`write`) tools include `kb_list`, `kb_overview`, "
+    "Available read (`readonly`) and write (`write`) tools include `kb_list`, `kb_overview`, `layer_list`, `bridge_list`, "
     "`entity_search`, `entity_get`, `graph_neighbors`, `graph_path`, `graph_context`, "
     "`doc_list`, `doc_get`, `contrib_candidates`, `contrib_submit`, and client-extraction tools "
-    "(`extract_spec`, `extract_stage`, `extract_sources`, `extract_claim`, `extract_renew`, `extract_get_source`, `extract_submit`)."
+    "(`extract_spec`, `extract_stage`, `extract_queue`, `extract_claim`, `extract_release`, `extract_read`, `extract_submit`)."
 )
 
 TAG_DESCRIPTIONS: dict[str, str] = {

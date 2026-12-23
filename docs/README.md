@@ -14,6 +14,7 @@ docs/
 ├── FAVICON.md                  # 파비콘 3D 기하학 그래픽 디자인 명세
 ├── design/                     # [설계] 의도와 이유: 구현을 마치지 않은 아키텍처, 구현을 마친 작업의 설계 원칙 (현재 상태는 말하지 않음)
 │   │   # 미구현 또는 일부 구현 (상태 줄에 구현된 부분과 구현 문서 링크)
+│   ├── AGENT_EXTRACTION_WORKFLOW_AND_LEASE_RECOVERY_DESIGN.md  # 에이전트 추출 계약(`extract_spec`·MCP `instructions`) 단일 진실 원천(R1), `agent_clients/common/` 템플릿 중복 제거(R2), 동일 계정 임대 복구(`force=True` 인계·`extract_release`, R3), Swarm 구현 인수인계(`T1`–`T5`), 미구현
 │   ├── CLAUDE_AGENT_CLIENT_DESIGN.md      # Claude용 claire 플러그인 실동작: CL0–CL8 구현(v0.4.0 공통 사양 진화는 AGENT_CLIENT_COMMON_SPEC.md → API_AND_MCP_GUIDE.md §3.4, EXTERNAL_ACCESS.md), CL9(업로드 링크) 미구현, CL10(Cowork·claude.ai) 설계 없음, 결정 CD1–CD4 확정
 │   ├── DATA_STORE_LAYOUT_DESIGN.md        # RD27 구현(client.db), DS-3 미구현
 │   ├── DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md  # 발행 문서의 정리본(기본·간결·학술)·Claire 서버 간 정리본 교환과 +1·초록만 연합·인용 항상 허용·다른 서버 의견 끌어오기·팔로우 후 최근 글 채우기·/silvercord/{token}/renditions/{template}·게시→발행 용어, Rev. 12(O8 보류; `FN5`·`FN6`·`FN7c` 부분 개정), 구현: 템플릿 문안(→ EXTRACTION.md §2.2)과 요약→초록(→ GLOSSARY.md §1.3), attributionDomains는 구상(ideas/ATTRIBUTION_DOMAINS_IDEAS.md)
