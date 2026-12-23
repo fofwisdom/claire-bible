@@ -108,7 +108,8 @@
     bridge: '<circle cx="3.5" cy="11.5" r="1.5"/><circle cx="12.5" cy="11.5" r="1.5"/><path d="M3.5 10V7.5a4.5 4.5 0 0 1 9 0V10M2 11.5h12M6 6.5v5M10 6.5v5"/>',
     tension: '<circle cx="8" cy="8" r="2.6"/><circle cx="8" cy="8" r="5.6" stroke-dasharray="2.4 2"/>',
     discovery: '<circle cx="3.5" cy="11" r="1.6"/><circle cx="12.5" cy="5" r="1.6"/><path d="M5 10l6-4" stroke-dasharray="2 2"/><path d="M4 2.5v3M2.5 4h3"/>',
-    trail: '<circle cx="3.2" cy="12" r="1.5"/><circle cx="8" cy="8" r="1.5"/><circle cx="12.8" cy="4" r="1.5"/><path d="M4.5 10.9 6.7 9.1M9.3 6.9 11.5 5.1"/>'
+    trail: '<circle cx="3.2" cy="12" r="1.5"/><circle cx="8" cy="8" r="1.5"/><circle cx="12.8" cy="4" r="1.5"/><path d="M4.5 10.9 6.7 9.1M9.3 6.9 11.5 5.1"/>',
+    filter: '<path d="M2.5 4h11l-4 4.5v4l-3 1.5v-5.5z"/>'
   };
 
   function svg(name, cls) {

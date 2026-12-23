@@ -527,7 +527,7 @@ test.describe('User Home ActivityPub left sidebar & social timelines', () => {
     expect(expandedWidths.rightOverflowY).toBe('visible');
     expect(expandedWidths.rightMaxBlock).toBe('none');
 
-    // 1-click collapse to 56px icon rail expands Center & Right KB further and persists in localStorage
+    // 1-click collapse to 56px icon rail expands Center & Right KB further, persists in localStorage, and opens anchored flyouts with zero omitted features
     await page.locator('#uh-rail-toggle-btn').click();
     await expect(page.locator('#homewrap')).toHaveAttribute('data-sidebar-rail', '1');
     await expect(page.locator('#uh-rail-toggle-btn')).toHaveAttribute('aria-expanded', 'false');
@@ -540,16 +540,36 @@ test.describe('User Home ActivityPub left sidebar & social timelines', () => {
     expect(railWidths.center).toBeGreaterThan(expandedWidths.center);
     expect(railWidths.right).toBeGreaterThan(expandedWidths.right);
     expect(railWidths.pref).toBe('1');
-    await expect(page.locator('#uh-ap-sidebar [data-uh-action="new-list"]:visible')).toHaveCount(1);
+    await expect(page.locator('#uh-ap-sidebar [data-uh-action="new-list"]:visible')).toHaveCount(0);
+    for (const kind of ['types', 'lists', 'views', 'actors']) {
+      await page.locator(`#uh-ap-sidebar [data-uh-rail-flyout="${kind}"]`).click();
+      const flyBox = await page.evaluate(() => {
+        const pop = document.getElementById('uh-rail-flyout');
+        const r = pop.getBoundingClientRect();
+        return { open: pop.matches(':popover-open'), left: Math.round(r.left), right: Math.round(r.right), bottom: Math.round(r.bottom), vw: window.innerWidth, vh: window.innerHeight };
+      });
+      expect(flyBox.open, `rail flyout ${kind} must open`).toBe(true);
+      expect(flyBox.left).toBeGreaterThanOrEqual(56);
+      expect(flyBox.right).toBeLessThanOrEqual(flyBox.vw);
+      expect(flyBox.bottom).toBeLessThanOrEqual(flyBox.vh);
+      if (kind === 'lists') {
+        await expect(page.locator('#uh-rail-flyout [data-uh-action="new-list"]:visible')).toHaveCount(1);
+      }
+      await page.keyboard.press('Escape');
+    }
 
-    // Expand back and verify 1280x800 auto-rail preserves full 2-column stage intact
+    // Expand back and verify 1280x800 auto-rail preserves full 2-column stage intact with working rail flyouts
     await page.locator('#uh-rail-toggle-btn').click();
     await expect(page.locator('#homewrap')).toHaveAttribute('data-sidebar-rail', '0');
+    await expect(page.locator('#uh-ap-sidebar [data-uh-rail-flyout]:visible')).toHaveCount(0);
     await page.evaluate(() => window.localStorage.removeItem('claireHomeSidebarRail'));
     await page.setViewportSize({ width: 1280, height: 800 });
     await expect(page.locator('#homewrap')).toHaveAttribute('data-sidebar-rail', '1');
     await expect.poll(() => page.evaluate(() => Math.round(document.getElementById('uh-sidebar-desktop-slot').getBoundingClientRect().width))).toBeLessThanOrEqual(60);
     await expect(page.locator('.home-b-right .home-b-kb')).toBeVisible();
+    await page.locator('#uh-ap-sidebar [data-uh-rail-flyout="types"]').click();
+    await expect(page.locator('#uh-rail-flyout [data-uh-nav-view="facet-media"]')).toBeVisible();
+    await page.keyboard.press('Escape');
     const laptopWidths = await page.evaluate(() => ({
       center: Math.round(document.querySelector('.home-b-center').getBoundingClientRect().width),
       right: Math.round(document.querySelector('.home-b-right').getBoundingClientRect().width),
@@ -559,6 +579,7 @@ test.describe('User Home ActivityPub left sidebar & social timelines', () => {
     await page.setViewportSize({ width: 412, height: 915 });
     await page.locator('#uh-drawer-open-btn').click();
     await expect(page.locator('#uh-drawer-body [data-uh-action="new-list"]:visible')).toHaveCount(1);
+    await expect(page.locator('#uh-drawer-body [data-uh-rail-flyout]:visible')).toHaveCount(0);
     await page.locator('#uh-drawer-close-btn').click();
     await page.setViewportSize({ width: 1440, height: 900 });
     await expect(page.locator('#homewrap')).toHaveAttribute('data-sidebar-rail', '0');
@@ -681,11 +702,19 @@ test.describe('User Home ActivityPub left sidebar & social timelines', () => {
     const { calls } = await mockSidebarApis(page);
     await authenticateOwner(page, 'apsidebar03');
 
-    // DM Conversations + mark read + New DM opens full composer modal set to direct
+    // DM Conversations + mark read + clicking row opens sticky DM thread with inline quick reply + New DM opens composer set to direct
     await page.locator('#uh-ap-sidebar [data-uh-nav-view="conversations"]').click();
     await expect(page.locator('.uh-dm-row')).toHaveCount(1);
     await page.locator('[data-uh-dm-read]').first().click();
     await expect(page.locator('[data-uh-dm-read]')).toHaveCount(0);
+    await page.locator('.uh-dm-row .uh-row-excerpt').first().click();
+    await expect(page.locator('#home-ap-thread')).toBeVisible();
+    await expect(page.locator('#uh-th-quickreply-input')).toBeVisible();
+    await page.locator('#uh-th-quickreply-input').fill('DM 빠른 답장 테스트');
+    await page.locator('#uh-th-quickreply-submit').click();
+    await expect(page.locator('#home-ap-thread .uh-th-replies')).toContainText('DM 빠른 답장 테스트');
+    await page.locator('[data-uh-thread-close]').click();
+    await expect(page.locator('#home-ap-thread')).toBeHidden();
     await page.locator('[data-uh-action="new-dm"]').click();
     const composeDlg = page.locator('dialog#panel-note-compose[open]');
     await expect(composeDlg).toBeVisible();
@@ -699,9 +728,11 @@ test.describe('User Home ActivityPub left sidebar & social timelines', () => {
     await page.locator('[data-uh-act-filter="favourite"]').click();
     await expect(page.locator('.uh-act-row')).toHaveCount(1);
 
-    // Quote requests + approve
+    // Quote requests + localized state badges (zero raw English pending) + approve
     await page.locator('#uh-ap-sidebar [data-uh-nav-view="quotes"]').click();
     await expect(page.locator('.uh-quote-row')).toHaveCount(1);
+    await expect(page.locator('.uh-quote-row').first()).toContainText('대기');
+    await expect(page.locator('.uh-quote-row').first()).not.toContainText(/\bpending\b/i);
     await page.locator('[data-uh-quote-state="approved"]').first().click();
     await expect(page.locator('#home-ap-timeline')).toContainText('승인된 인용');
 
@@ -768,6 +799,15 @@ test.describe('User Home ActivityPub left sidebar & social timelines', () => {
     await sb.locator('[data-uh-visitor-kind="pinned"]').click();
     await expect(page.locator('#home-ap-timeline .uh-post')).toHaveCount(1);
     expect(calls.some((c) => c.path.startsWith('/api/federation/'))).toBe(false);
+
+    // Visitor 56px icon rail opens featured hashtags flyout without leaking owner menus
+    await page.locator('#uh-rail-toggle-btn').click();
+    await expect(page.locator('#homewrap')).toHaveAttribute('data-sidebar-rail', '1');
+    await page.locator('#uh-ap-sidebar [data-uh-rail-flyout="v-tags"]').click();
+    await expect(page.locator('#uh-rail-flyout [data-uh-nav-tag="activitypub"]')).toBeVisible();
+    await expect(page.locator('#uh-rail-flyout [data-uh-action="new-list"]')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await page.locator('#uh-rail-toggle-btn').click();
 
     // Narrow 412px mobile viewport: single DOM #uh-ap-sidebar moves into #uh-ap-drawer
     await page.setViewportSize({ width: 412, height: 915 });
@@ -843,6 +883,74 @@ test.describe('User Home ActivityPub left sidebar & social timelines', () => {
       await page.locator('#uh-sb-views [data-uh-del-saved]').first().click();
       await expect(page.locator('#uh-sb-views [data-uh-del-saved]')).toHaveCount(before - 1);
     }
+
+    // Seed 14 real own notes via live POST /api/federation/notes to verify deep-scroll sticky right column & inline quick reply without mocks
+    await page.evaluate(async () => {
+      for (let i = 1; i <= 14; i += 1) {
+        const res = await fetch('/api/federation/notes', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({ content: `깊은 스크롤 검증용 라이브 노트 #${i} — 오른쪽 칼럼 sticky 글타래 리더와 스마트 하단 도킹 KB 동작을 확인하기 위한 본문입니다. 충분히 긴 문단으로 카드 높이를 확보합니다.` }),
+        });
+        if (!res.ok) throw new Error('Failed to seed note #' + i + ': ' + res.status);
+      }
+    });
+    await page.locator('#uh-ap-sidebar [data-uh-nav-view="own-posts"]').click();
+    await expect.poll(() => page.locator('#home-ap-timeline .uh-post').count()).toBeGreaterThanOrEqual(14);
+
+    // Scroll deeply down .home-stage and verify smart sticky-bottom .home-b-kb stays visible in viewport with zero inner scroll
+    const deepKbState = await page.evaluate(() => {
+      const stage = document.getElementById('home-stage');
+      stage.scrollTop = Math.min(1400, stage.scrollHeight - stage.clientHeight);
+      const kb = document.querySelector('.home-b-kb');
+      const r = kb.getBoundingClientRect();
+      const cs = getComputedStyle(kb);
+      return {
+        scrollTop: Math.round(stage.scrollTop),
+        kbBottom: Math.round(r.bottom),
+        kbTop: Math.round(r.top),
+        kbPosition: cs.position,
+        kbOverflowY: cs.overflowY,
+      };
+    });
+    expect(deepKbState.scrollTop).toBeGreaterThanOrEqual(800);
+    expect(deepKbState.kbPosition).toBe('sticky');
+    expect(deepKbState.kbOverflowY).toBe('visible');
+    expect(deepKbState.kbBottom).toBeGreaterThan(200);
+    expect(deepKbState.kbTop).toBeLessThan(900);
+
+    // Click a deep post card -> #home-ap-thread opens sticky INSIDE viewport with zero scrollTop reset + live inline quick reply works
+    const deepCard = page.locator('#home-ap-timeline .uh-post').nth(8);
+    await deepCard.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(150);
+    const scrollBeforeClick = await page.evaluate(() => Math.round(document.getElementById('home-stage').scrollTop));
+    expect(scrollBeforeClick).toBeGreaterThanOrEqual(800);
+    await deepCard.locator('.uh-post-body').click();
+    await expect(page.locator('#home-ap-thread')).toBeVisible();
+    await expect(deepCard).toHaveAttribute('aria-current', 'true');
+    const threadGeom = await page.evaluate(() => {
+      const stage = document.getElementById('home-stage');
+      const th = document.getElementById('home-ap-thread');
+      const r = th.getBoundingClientRect();
+      return {
+        scrollAfter: Math.round(stage.scrollTop),
+        top: Math.round(r.top),
+        bottom: Math.round(r.bottom),
+        vh: window.innerHeight,
+        position: getComputedStyle(th).position,
+      };
+    });
+    expect(threadGeom.position).toBe('sticky');
+    expect(Math.abs(threadGeom.scrollAfter - scrollBeforeClick)).toBeLessThanOrEqual(10);
+    expect(threadGeom.top).toBeGreaterThanOrEqual(40);
+    expect(threadGeom.top).toBeLessThanOrEqual(140);
+    expect(threadGeom.bottom).toBeLessThanOrEqual(threadGeom.vh + 2);
+
+    // Submit live inline quick reply inside sticky thread reader
+    await page.locator('#uh-th-quickreply-input').fill('하단 스크롤 라이브 빠른 답글 검증');
+    await page.locator('#uh-th-quickreply-submit').click();
+    await expect(page.locator('#home-ap-thread .uh-th-replies')).toContainText('하단 스크롤 라이브 빠른 답글 검증');
 
     await expectNoRawKeys(page);
     expect(failedApiCalls, 'live /api/federation/ requests must all return 2xx').toEqual([]);

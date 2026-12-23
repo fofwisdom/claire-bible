@@ -98,7 +98,9 @@
     activityNextMaxId: null,
     activityFilter: "all",
     quotesData: { requests: [], authorizations: [], counts: { pending: 0, approved: 0 } },
+    quotesFilter: "all",
     quotesConfirmRevokeId: null,
+    listMembersCache: {},
     blocksList: { items: [], total: 0, nextMaxId: null, loaded: false },
     lookupOpen: false,
     lookupTarget: "",
@@ -106,6 +108,9 @@
     fedThreadItemId: null,
     fedThreadData: null,
     fedThreadLoading: false,
+    dmThreadConvId: null,
+    dmThreadConv: null,
+    quickReplyBusy: false,
     toastText: "",
     toastTimer: null,
     drawer: null,
@@ -744,15 +749,38 @@
     return map[state.activeView] || "rss";
   }
 
-  function renderSidebarNav() {
-    var el = document.getElementById("uh-ap-sidebar");
-    var sb = window.ClaireUserHomeSidebar;
-    if (!el || !sb || !state.actor) return;
+  function getHomeStage() {
+    return document.getElementById("home-stage") || document.querySelector(".home-stage");
+  }
+
+  function updateStickyGeometry() {
+    var stage = getHomeStage();
+    if (!stage) return;
+    var stageH = stage.clientHeight || Math.max(400, (window.innerHeight || 900) - 52);
+    stage.style.setProperty("--uh-stage-h", Math.round(stageH) + "px");
+    var kb = stage.querySelector(".home-b-kb");
+    if (kb) {
+      var kbH = kb.offsetHeight || 0;
+      if (kbH > 0) {
+        var topOffset = Math.min(16, Math.round(stageH - kbH - 20));
+        kb.style.setProperty("--uh-kb-sticky-top", topOffset + "px");
+      } else {
+        kb.style.setProperty("--uh-kb-sticky-top", "16px");
+      }
+    }
+  }
+
+  function scheduleStickyGeometry() {
+    window.requestAnimationFrame(updateStickyGeometry);
+  }
+
+  function buildSidebarCtx() {
     var scope = document.querySelector(".home-b-scope");
-    var actor = state.actor;
+    var sb = window.ClaireUserHomeSidebar;
+    var actor = state.actor || {};
     var isOwner = isOwnerHome();
-    var isRail = typeof sb.syncRailState === "function" ? sb.syncRailState(scope) : false;
-    sb.renderSidebar(el, {
+    var isRail = sb && typeof sb.syncRailState === "function" ? sb.syncRailState(scope) : false;
+    return {
       isOwner: isOwner,
       isRail: isRail,
       actor: actor,
@@ -773,7 +801,14 @@
       savedViews: state.savedViews,
       quickFollowing: state.quickFollowing,
       typesExpanded: state.typesExpanded
-    });
+    };
+  }
+
+  function renderSidebarNav() {
+    var el = document.getElementById("uh-ap-sidebar");
+    var sb = window.ClaireUserHomeSidebar;
+    if (!el || !sb || !state.actor) return;
+    sb.renderSidebar(el, buildSidebarCtx());
     var narrowLabel = document.getElementById("uh-narrow-view-label");
     if (narrowLabel) narrowLabel.textContent = activeViewTitle();
   }
@@ -833,10 +868,12 @@
     var sb = window.ClaireUserHomeSidebar;
     var scope = document.querySelector(".home-b-scope");
     if (!sb || !scope) return;
+    if (typeof sb.closeRailFlyout === "function") sb.closeRailFlyout();
     var nextRail = !sb.isEffectiveRail(scope);
     sb.writeRailPref(nextRail ? "1" : "0");
     sb.syncRailState(scope);
     renderSidebarNav();
+    scheduleStickyGeometry();
     if (typeof window.drawHomeMiniMap === "function") {
       window.requestAnimationFrame(function () {
         window.setTimeout(function () { window.drawHomeMiniMap(); }, 180);
@@ -1093,10 +1130,13 @@
       } else {
         inner = '<img src="' + esc(src) + '" alt="' + esc(alt) + '" loading="lazy" decoding="async"/>';
       }
+      var altBadge = (alt && kind === "image")
+        ? '<span class="uh-media-alt-badge" title="' + esc(alt) + '">ALT</span>'
+        : "";
       var cover = sensitive && kind !== "audio"
         ? '<button type="button" class="uh-media-cover" data-uh-media-reveal="1">' + esc(tr("home.post.media_sensitive")) + "</button>"
         : "";
-      return '<div class="uh-media-tile' + (sensitive && kind !== "audio" ? " is-sensitive" : "") + '">' + inner + cover + "</div>";
+      return '<div class="uh-media-tile' + (sensitive && kind !== "audio" ? " is-sensitive" : "") + '">' + inner + altBadge + cover + "</div>";
     }).filter(Boolean).join("");
     if (!tiles) return "";
     return '<div class="uh-media-grid' + (mediaList.length > 1 ? " is-multi" : "") + '">' + tiles + "</div>";
@@ -1172,6 +1212,18 @@
       + "</div>";
   }
 
+  function quoteStateLabel(rawState) {
+    var st = String(rawState || "pending").toLowerCase();
+    var keyMap = {
+      pending: "home.quotes.state_pending",
+      approved: "home.quotes.state_approved",
+      refused: "home.quotes.state_refused",
+      rejected: "home.quotes.state_refused",
+      revoked: "home.quotes.state_revoked"
+    };
+    return keyMap[st] ? tr(keyMap[st]) : st;
+  }
+
   function visibilityChipHtml(vis) {
     if (!vis || vis === "public") return "";
     var key = "home.post.vis_" + vis;
@@ -1232,7 +1284,7 @@
     var previewHtml = isFed ? "" : replyPreviewHtml(item);
     var quoteHtml = item.quote && item.quote.iri
       ? '<div class="uh-quote-box' + (item.quote.state === "pending" ? " pending" : "") + '">'
-        + esc(tr("home.timeline.quote_label", { state: item.quote.state || "pending" }))
+        + esc(tr("home.timeline.quote_label", { state: quoteStateLabel(item.quote.state || "pending") }))
         + ": <code>" + esc(item.quote.iri) + "</code></div>"
       : "";
 
@@ -1315,13 +1367,14 @@
           var last = c.last_item || {};
           var excerpt = last.summary ? tr("home.timeline.cw_prefix", { summary: last.summary }) : (last.text || "");
           var delConfirm = state.conversationsConfirmDeleteId === cid;
+          var isCurrentDm = state.dmThreadConvId !== null && String(state.dmThreadConvId) === cid;
           var actions = '<button type="button" class="uh-btn sm pri" data-uh-dm-reply="' + esc(cid) + '">' + icon("comment") + "<span>" + esc(tr("home.conversations.reply")) + "</span></button>"
             + (c.unread ? '<button type="button" class="uh-btn sm" data-uh-dm-read="' + esc(cid) + '">' + icon("check") + "<span>" + esc(tr("home.conversations.mark_read")) + "</span></button>" : "")
             + (delConfirm
                 ? '<button type="button" class="uh-btn sm danger" data-uh-dm-del-confirm="' + esc(cid) + '">' + esc(tr("home.post.confirm")) + "</button>"
                   + '<button type="button" class="uh-btn sm" data-uh-dm-del-cancel="1">' + esc(tr("home.post.cancel")) + "</button>"
                 : '<button type="button" class="uh-btn sm danger" data-uh-dm-del="' + esc(cid) + '">' + icon("trash") + "<span>" + esc(tr("home.conversations.delete")) + "</span></button>");
-          return '<div class="uh-dm-row' + (c.unread ? " is-unread" : "") + '" data-uh-dm-id="' + esc(cid) + '">'
+          return '<div class="uh-dm-row is-clickable' + (c.unread ? " is-unread" : "") + (isCurrentDm ? " is-current" : "") + '" data-uh-dm-id="' + esc(cid) + '" tabindex="0"' + (isCurrentDm ? ' aria-current="true"' : "") + ">"
             + '<div class="uh-row-head">'
             + '<div class="uh-row-who">'
             + (accs[0] ? avatarHtml({ tag: "span", className: "uh-ava xs", url: safeMediaUrl(accs[0].avatar_url), initial: nameInitial(accs[0]) }) : "")
@@ -1366,7 +1419,8 @@
           var item = ev.item || null;
           var excerpt = item ? (item.summary || item.text || "") : "";
           var evIcon = ev.type === "favourite" ? "heart" : (ev.type === "reblog" ? "repeat" : (ev.type === "follow" ? "user-plus" : "comment"));
-          return '<div class="uh-act-row">'
+          var rowAttr = item && item.id ? ' data-uh-act-thread="' + esc(String(item.id)) + '" tabindex="0"' : "";
+          return '<div class="uh-act-row' + (item && item.id ? " is-clickable" : "") + '"' + rowAttr + ">"
             + '<div class="uh-row-head">'
             + '<div class="uh-row-who">' + icon(evIcon) + avatarHtml({ tag: "span", className: "uh-ava xs", url: safeMediaUrl(acc.avatar_url), initial: nameInitial(acc) }) + "<strong>" + esc(label) + "</strong></div>"
             + "<time>" + esc(formatDate(ev.created_at)) + "</time>"
@@ -1391,10 +1445,23 @@
   function renderQuotesCard() {
     var reqs = Array.isArray(state.quotesData.requests) ? state.quotesData.requests : [];
     var auths = Array.isArray(state.quotesData.authorizations) ? state.quotesData.authorizations : [];
+    var qFilter = state.quotesFilter || "all";
+    var filterBar = '<div class="uh-tl-toolbar" role="group" aria-label="' + esc(tr("home.filters.aria")) + '">'
+      + [
+          { id: "all", label: tr("home.quotes.filter_all"), cnt: reqs.length + auths.length },
+          { id: "pending", label: tr("home.quotes.filter_pending"), cnt: reqs.length },
+          { id: "approved", label: tr("home.quotes.filter_approved"), cnt: auths.length }
+        ].map(function (tab) {
+          return '<button type="button" class="uh-filter-chip" data-uh-quote-filter="' + tab.id + '" aria-pressed="' + (qFilter === tab.id ? "true" : "false") + '">' + esc(tab.label) + " (" + tab.cnt + ")</button>";
+        }).join("")
+      + "</div>";
     var rowHtml = function (q, approved) {
       var obj = q.object || {};
       var txt = obj.kind === "gone" ? tr("home.quotes.object_gone") : (obj.text || "");
       var msg = tr(approved ? "home.quotes.approved_text" : "home.quotes.request_text", { actor: q.quoting_actor || "", text: txt });
+      var stRaw = String(q.state || (approved ? "approved" : "pending")).toLowerCase();
+      var stChipCls = stRaw === "approved" ? "kb" : (stRaw === "pending" ? "warn" : "");
+      var stChip = '<span class="uh-chip ' + stChipCls + '">' + esc(quoteStateLabel(stRaw)) + "</span>";
       var href = safeFrameUrl(q.quoting_object);
       var link = href ? '<a class="uh-btn sm" href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">' + icon("external") + "<span>" + esc(tr("home.quotes.quoting_link")) + "</span></a>" : "";
       var btns = "";
@@ -1409,19 +1476,22 @@
         }
       }
       return '<div class="uh-quote-row" data-uh-quote-id="' + esc(String(q.id)) + '">'
-        + '<p class="uh-row-excerpt">' + esc(msg) + "</p>"
+        + '<div class="uh-row-head"><p class="uh-row-excerpt">' + esc(msg) + "</p>" + stChip + "</div>"
         + '<div class="uh-row-actions">' + btns + link + "</div>"
         + "</div>";
     };
+    var showReqs = qFilter === "all" || qFilter === "pending";
+    var showAuths = qFilter === "all" || qFilter === "approved";
     var body = "";
-    if (!reqs.length && !auths.length) {
+    if ((!showReqs || !reqs.length) && (!showAuths || !auths.length)) {
       body = '<div class="uh-tl-empty">' + esc(state.loading ? tr("home.timeline.loading") : tr("home.quotes.empty")) + "</div>";
     } else {
-      if (reqs.length) body += '<div class="uh-section-subhead">' + esc(tr("home.quotes.pending_heading", { count: reqs.length })) + "</div>" + reqs.map(function (q) { return rowHtml(q, false); }).join("");
-      if (auths.length) body += '<div class="uh-section-subhead">' + esc(tr("home.quotes.approved_heading", { count: auths.length })) + "</div>" + auths.map(function (q) { return rowHtml(q, true); }).join("");
+      if (showReqs && reqs.length) body += '<div class="uh-section-subhead">' + esc(tr("home.quotes.pending_heading", { count: reqs.length })) + "</div>" + reqs.map(function (q) { return rowHtml(q, false); }).join("");
+      if (showAuths && auths.length) body += '<div class="uh-section-subhead">' + esc(tr("home.quotes.approved_heading", { count: auths.length })) + "</div>" + auths.map(function (q) { return rowHtml(q, true); }).join("");
     }
     return '<section class="uh-tl-card" aria-label="' + esc(tr("home.quotes.title")) + '">'
-      + '<div class="uh-tl-head"><div class="uh-tl-title-wrap"><h2 class="uh-tl-title">' + icon("quote") + esc(tr("home.quotes.title")) + "</h2></div></div>"
+      + '<div class="uh-tl-head"><div class="uh-tl-title-wrap"><h2 class="uh-tl-title">' + icon("quote") + esc(tr("home.quotes.title")) + '</h2>' + (reqs.length ? '<span class="uh-chip ap">' + esc(tr("home.quotes.filter_pending")) + " " + reqs.length + "</span>" : "") + "</div></div>"
+      + filterBar
       + '<div id="uh-status-toast" class="uh-status-toast" role="status" aria-live="polite"' + (state.toastText ? "" : " hidden") + ">" + esc(state.toastText) + "</div>"
       + '<div class="uh-tl-feed">' + body + "</div>"
       + "</section>";
@@ -1492,11 +1562,22 @@
       var curList = state.lists.find(function (l) { return String(l.id) === String(state.activeListId); });
       if (curList) {
         var polKey = "home.lists.replies_" + (curList.replies_policy || "list");
+        var cachedMembers = state.listMembersCache[String(curList.id)] || [];
+        var avaStackHtml = cachedMembers.length
+          ? '<span class="uh-ava-stack" aria-hidden="true">' + cachedMembers.slice(0, 4).map(function (m) {
+              var mUrl = safeMediaUrl(m.avatar_url || m.icon);
+              var mInit = String((m.display_name || m.name || m.handle || "?").replace(/^@/, "").trim().charAt(0) || "?").toUpperCase();
+              return mUrl
+                ? '<span class="uh-sb-actor-ava"><img src="' + esc(mUrl) + '" alt="" loading="lazy"/></span>'
+                : '<span class="uh-sb-actor-ava">' + esc(mInit) + "</span>";
+            }).join("") + "</span>"
+          : "";
         listBannerHtml = '<div class="uh-list-banner">'
           + '<div class="uh-list-banner-info">'
+          + avaStackHtml
           + '<span class="uh-chip">' + esc(tr("home.lists.members_count", { count: curList.member_count || 0 })) + "</span>"
           + '<span class="uh-chip">' + esc(tr(polKey)) + "</span>"
-          + (curList.exclusive ? '<span class="uh-chip ap">' + esc(tr("home.lists.exclusive_badge")) + "</span>" : "")
+          + (curList.exclusive ? '<span class="uh-chip warn">' + esc(tr("home.lists.exclusive_badge")) + "</span>" : "")
           + "</div>"
           + '<button type="button" class="uh-btn sm" data-uh-edit-list="' + esc(String(curList.id)) + '">' + icon("settings") + "<span>" + esc(tr("home.lists.edit_btn")) + "</span></button>"
           + "</div>";
@@ -1576,6 +1657,7 @@
     // A new draw makes new bars: they get the known state of the viewer again.
     if (window.ClaireApInteractions) window.ClaireApInteractions.refresh(host);
     observeTranslations(host);
+    scheduleStickyGeometry();
   }
 
   function expandIntentTemplate(template, values) {
@@ -1798,6 +1880,10 @@
         state.items = append ? state.items.concat(incoming) : incoming;
         state.total = typeof data.total === "number" ? data.total : state.items.length;
         state.nextMaxId = data.next_max_id || null;
+        if (isOwner && view === "own-posts" && !state.excludeReplies && (!k || k === "all") && state.actor && typeof data.total === "number") {
+          state.actor.outbox_count = data.total;
+          renderSidebarNav();
+        }
         renderTimeline();
         loadInteractionStates(incoming);
       });
@@ -1815,7 +1901,18 @@
     else if (view === "facet-poll") fp.set("kind", "poll");
     else if (view === "facet-boost") fp.set("boosted", "1");
     else if (view === "facet-fav") fp.set("favourited", "1");
-    else if (view === "list" && state.activeListId) fp.set("list_id", String(state.activeListId));
+    else if (view === "list" && state.activeListId) {
+      fp.set("list_id", String(state.activeListId));
+      var lidStr = String(state.activeListId);
+      if (!append) {
+        fetchJson("/api/federation/lists/" + encodeURIComponent(lidStr) + "/members?limit=5").then(function (mData) {
+          if (mData && Array.isArray(mData.items)) {
+            state.listMembersCache[lidStr] = mData.items;
+            if (state.activeView === "list" && String(state.activeListId) === lidStr) renderTimeline();
+          }
+        });
+      }
+    }
     else if (view === "tag" && state.activeTag) fp.set("tag", state.activeTag);
     else if (view === "actor" && state.activeAuthor) fp.set("author", state.activeAuthor);
     else if (view === "saved" && state.activeSavedId) {
@@ -1884,6 +1981,9 @@
     var isOwner = isOwnerHome();
     var drawerWasOpen = Boolean(state.drawer && typeof state.drawer.isOpen === "function" && state.drawer.isOpen());
     if (state.drawer && typeof state.drawer.close === "function") state.drawer.close(false);
+    if (window.ClaireUserHomeSidebar && typeof window.ClaireUserHomeSidebar.closeRailFlyout === "function") {
+      window.ClaireUserHomeSidebar.closeRailFlyout();
+    }
     if (state.mediumRightOpen) setMediumRight(false);
 
     if (viewName === "following" || viewName === "followers" || viewName === "posts-stats") {
@@ -1929,8 +2029,8 @@
           author: targetView === "actor" ? state.activeAuthor : null
         }, o.history || "push");
       }
-      var homewrap = document.getElementById("homewrap");
-      if (homewrap) homewrap.scrollTop = 0;
+      var stage = getHomeStage();
+      if (stage) stage.scrollTop = 0;
       fetchActiveView(false);
     };
 
@@ -1939,6 +2039,8 @@
   }
 
   function closeLookup(restoreFocus) {
+    var stage = getHomeStage();
+    var prevScroll = stage ? stage.scrollTop : 0;
     state.lookupOpen = false;
     state.lookupTarget = "";
     state.lookupData = null;
@@ -1949,9 +2051,11 @@
       host.hidden = true;
       host.replaceChildren();
     }
+    if (stage && stage.scrollTop !== prevScroll) stage.scrollTop = prevScroll;
+    scheduleStickyGeometry();
     if (restoreFocus) {
       var trig = document.getElementById("palettetrigger");
-      if (trig) trig.focus();
+      if (trig) trig.focus({ preventScroll: true });
     }
   }
 
@@ -1961,7 +2065,9 @@
     var scope = document.querySelector(".home-b-scope");
     var sb = window.ClaireUserHomeSidebar;
     if (!host || !scope || !sb) return false;
-    if (state.threadPostId || state.fedThreadItemId) closeThread({ history: "none", restoreFocus: false });
+    var stage = getHomeStage();
+    var prevScroll = stage ? stage.scrollTop : 0;
+    if (state.threadPostId || state.fedThreadItemId || state.dmThreadConvId) closeThread({ history: "none", restoreFocus: false });
     if (state.mediumRightOpen) setMediumRight(false);
     state.lookupOpen = true;
     state.lookupTarget = String(target || "");
@@ -1983,22 +2089,283 @@
         openFedThread(itemId);
       }
     });
+    if (stage && stage.scrollTop !== prevScroll) stage.scrollTop = prevScroll;
+    var lkTitle = host.querySelector("[data-uh-lookup-title]");
+    if (lkTitle) lkTitle.focus({ preventScroll: true });
+    scheduleStickyGeometry();
     return true;
   }
 
-  function openFedThread(itemId) {
-    if (!itemId || !state.actor || !isOwnerHome()) return;
+  function renderThreadQuickReply(opts) {
+    var slot = document.querySelector("#home-ap-thread .uh-th-quickreply-slot");
+    if (!slot) return;
+    if (!isOwnerHome() || !opts) {
+      slot.replaceChildren();
+      return;
+    }
+    var isDm = opts.kind === "dm";
+    var placeholder = isDm
+      ? tr("home.thread.quick_reply_dm_placeholder")
+      : tr("home.thread.quick_reply_placeholder", { target: opts.target || (state.actor && state.actor.handle) || "" });
+    var sendLabel = tr(isDm ? "home.thread.quick_reply_dm_send" : "home.thread.quick_reply_send");
+    slot.innerHTML =
+      '<form id="uh-th-quickreply-form" class="uh-th-quickreply" data-uh-qr-kind="' + esc(opts.kind || "own") + '">'
+      + '<label class="sr-only" for="uh-th-quickreply-input">' + esc(placeholder) + "</label>"
+      + '<input id="uh-th-quickreply-input" type="text" required autocomplete="off" placeholder="' + esc(placeholder) + '"/>'
+      + '<button type="submit" id="uh-th-quickreply-submit" class="uh-btn sm pri">' + icon("send") + "<span>" + esc(sendLabel) + "</span></button>"
+      + "</form>"
+      + '<p id="uh-th-quickreply-err" class="uh-th-quickreply-err" role="alert"></p>';
+  }
+
+  function collectDirectRecipientsForItem(item, conv) {
+    var ownIri = state.actor && state.actor.actor_url ? String(state.actor.actor_url) : "";
+    var ownHandle = state.actor && state.actor.handle ? String(state.actor.handle).toLowerCase() : "";
+    var out = [];
+    var pushVal = function (val) {
+      var s = String(val || "").trim();
+      if (!s) return;
+      if (ownIri && s === ownIri) return;
+      if (ownHandle && s.toLowerCase() === ownHandle) return;
+      if (out.indexOf(s) === -1) out.push(s);
+    };
+    if (conv && Array.isArray(conv.accounts)) {
+      conv.accounts.forEach(function (a) { pushVal((a && (a.iri || a.handle)) || ""); });
+    }
+    if (item) {
+      if (item.author) pushVal(item.author.iri || item.author.handle);
+      if (Array.isArray(item.direct_recipients)) item.direct_recipients.forEach(pushVal);
+    }
+    return out;
+  }
+
+  function submitThreadQuickReply() {
+    if (!isOwnerHome() || state.quickReplyBusy) return;
+    var input = document.getElementById("uh-th-quickreply-input");
+    var submitBtn = document.getElementById("uh-th-quickreply-submit");
+    var errEl = document.getElementById("uh-th-quickreply-err");
+    var form = document.getElementById("uh-th-quickreply-form");
+    if (!input || !form) return;
+    var content = String(input.value || "").trim();
+    if (!content) return;
+    var kind = form.getAttribute("data-uh-qr-kind") || "own";
+    var payload = { content: content };
+
+    if (kind === "own") {
+      var post = state.threadData && state.threadData.post;
+      if (!post || !post.object_url) return;
+      payload.in_reply_to_object = post.object_url;
+      if (post.visibility === "unlisted" || post.visibility === "followers") payload.visibility = post.visibility;
+    } else if (kind === "dm") {
+      var conv = state.dmThreadConv;
+      var dmItem = (state.fedThreadData && state.fedThreadData.item) || (conv && conv.last_item) || null;
+      var recips = collectDirectRecipientsForItem(dmItem, conv);
+      if (!recips.length) {
+        if (errEl) errEl.textContent = tr("synd.compose.error.direct_recipients_required");
+        return;
+      }
+      payload.visibility = "direct";
+      payload.direct_recipients = recips;
+      if (dmItem && dmItem.id) payload.in_reply_to = String(dmItem.id);
+    } else {
+      var fItem = state.fedThreadData && state.fedThreadData.item;
+      if (!fItem || !fItem.id) return;
+      payload.in_reply_to = String(fItem.id);
+      if (fItem.visibility === "direct") {
+        var directRecips = collectDirectRecipientsForItem(fItem, state.dmThreadConv);
+        if (!directRecips.length) {
+          if (errEl) errEl.textContent = tr("synd.compose.error.direct_recipients_required");
+          return;
+        }
+        payload.visibility = "direct";
+        payload.direct_recipients = directRecips;
+      } else if (fItem.visibility === "unlisted" || fItem.visibility === "followers") {
+        payload.visibility = fItem.visibility;
+      }
+    }
+
+    state.quickReplyBusy = true;
+    if (submitBtn) submitBtn.disabled = true;
+    if (errEl) errEl.textContent = "";
+
+    fetch("/api/federation/notes", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(payload)
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (body) { return { ok: r.ok, status: r.status, body: body || {} }; });
+    }).then(function (res) {
+      state.quickReplyBusy = false;
+      if (submitBtn) submitBtn.disabled = false;
+      if (!res.ok) {
+        if (errEl) errEl.textContent = (res.body && res.body.error) ? noteErrorText(res.body) : tr("home.connections.action_failed");
+        return;
+      }
+      input.value = "";
+      showToast(tr(kind === "dm" ? "home.thread.quick_reply_dm_sent" : "home.thread.quick_reply_sent"));
+      loadOwnerSidebarMeta(true);
+      if (kind === "own" && state.threadPostId) {
+        loadThread(state.threadPostId, true);
+      } else if (kind === "dm" && state.dmThreadConvId) {
+        var noteBody = res.body && res.body.note;
+        if (noteBody) {
+          var newEntry = {
+            id: String(noteBody.id || ("local-" + Date.now())),
+            object_iri: noteBody.url || "",
+            type: "Note",
+            author: { iri: state.actor && state.actor.actor_url, name: state.actor && state.actor.display_name, handle: state.actor && state.actor.handle, avatar_url: actorAvatarUrl(state.actor) },
+            text: noteBody.content || content,
+            visibility: "direct",
+            published_at: noteBody.published_at || Math.floor(Date.now() / 1000)
+          };
+          if (state.dmThreadConv) {
+            state.dmThreadConv.last_item = newEntry;
+            state.dmThreadConv.message_count = (state.dmThreadConv.message_count || 1) + 1;
+          }
+          var repHost = document.querySelector("#home-ap-thread .uh-th-replies");
+          if (repHost) {
+            var emptyNode = repHost.querySelector(".uh-th-empty");
+            if (emptyNode) emptyNode.remove();
+            repHost.insertAdjacentHTML("beforeend", postItemHtml(Object.assign({ _source: "fed", object_url: newEntry.object_iri || "" }, newEntry)));
+          }
+          var thScroll = document.querySelector("#home-ap-thread .uh-th-body");
+          if (thScroll) thScroll.scrollTop = thScroll.scrollHeight;
+        }
+        if (state.activeView === "conversations") fetchActiveView(false);
+      } else if (state.fedThreadItemId) {
+        var postedNote = res.body && res.body.note;
+        var repliesEl = document.querySelector("#home-ap-thread .uh-th-replies");
+        if (postedNote && repliesEl) {
+          var emptyReply = repliesEl.querySelector(".uh-th-empty");
+          if (emptyReply) emptyReply.remove();
+          repliesEl.insertAdjacentHTML("beforeend", postItemHtml({
+            _source: "fed",
+            id: String(postedNote.id || ("local-" + Date.now())),
+            object_url: postedNote.url || "",
+            type: "Note",
+            author: { iri: state.actor && state.actor.actor_url, name: state.actor && state.actor.display_name, handle: state.actor && state.actor.handle, avatar_url: actorAvatarUrl(state.actor) },
+            text: postedNote.content || content,
+            visibility: postedNote.visibility || "public",
+            published_at: postedNote.published_at || Math.floor(Date.now() / 1000)
+          }));
+          var bodyBox = document.querySelector("#home-ap-thread .uh-th-body");
+          if (bodyBox) bodyBox.scrollTop = bodyBox.scrollHeight;
+        }
+        openFedThread(state.fedThreadItemId, { isRefresh: true });
+      }
+    }).catch(function () {
+      state.quickReplyBusy = false;
+      if (submitBtn) submitBtn.disabled = false;
+      if (errEl) errEl.textContent = tr("home.connections.action_failed");
+    });
+  }
+
+  function openDmThread(convId, opts) {
+    if (!convId || !state.actor || !isOwnerHome()) return;
+    var o = opts || {};
+    var conv = state.conversations.find(function (c) { return String(c.id) === String(convId); }) || state.dmThreadConv;
+    if (!conv) return;
     var host = document.getElementById("home-ap-thread");
     var scope = document.querySelector(".home-b-scope");
     if (!host || !scope) return;
+    var stage = getHomeStage();
+    var prevScroll = stage ? stage.scrollTop : 0;
     closeLookup(false);
     clearThreadTimer();
     state.threadPostId = null;
+    state.dmThreadConvId = String(conv.id);
+    state.dmThreadConv = conv;
+    var lastItem = conv.last_item || null;
+    state.fedThreadItemId = lastItem && lastItem.id ? String(lastItem.id) : null;
+    state.fedThreadLoading = Boolean(state.fedThreadItemId);
+    scope.setAttribute("data-thread-open", "1");
+    host.hidden = false;
+    syncTimelineCurrent();
+    var shell = ensureThreadShell();
+    var titleEl = document.getElementById("uh-thread-title");
+    var accs = Array.isArray(conv.accounts) ? conv.accounts : [];
+    var names = accs.map(function (a) { return a.name || a.handle || a.iri || ""; }).filter(Boolean).join(", ") || tr("home.conversations.title");
+    if (titleEl) titleEl.textContent = tr("home.thread.dm_title", { names: names });
+    var linkEl = shell && shell.querySelector("[data-uh-th-permalink]");
+    if (linkEl) linkEl.hidden = true;
+    renderThreadQuickReply({ kind: "dm", target: names });
+
+    var paintMessages = function (entries) {
+      var sh = ensureThreadShell();
+      if (!sh) return;
+      var statusEl = sh.querySelector(".uh-th-status-slot");
+      var ancEl = sh.querySelector(".uh-th-ancestors");
+      var focusEl = sh.querySelector(".uh-th-focus-slot");
+      var headEl = sh.querySelector(".uh-th-replies-head");
+      var repliesEl = sh.querySelector(".uh-th-replies");
+      if (statusEl) statusEl.replaceChildren();
+      if (ancEl) ancEl.replaceChildren();
+      if (focusEl) focusEl.replaceChildren();
+      if (headEl) headEl.innerHTML = '<span>' + esc(tr("home.conversations.messages_count", { count: entries.length })) + '</span><span class="uh-chip ap">' + esc(tr("home.post.vis_direct")) + "</span>";
+      if (repliesEl) {
+        repliesEl.innerHTML = entries.length
+          ? entries.map(function (entry) {
+              return postItemHtml(Object.assign({ _source: "fed", object_url: entry.object_iri || entry.url || "" }, entry));
+            }).join("")
+          : '<div class="uh-th-empty">' + esc(tr("home.conversations.empty")) + "</div>";
+      }
+      var bodyBox = sh.querySelector(".uh-th-body");
+      if (bodyBox) bodyBox.scrollTop = bodyBox.scrollHeight;
+      if (stage && stage.scrollTop !== prevScroll) stage.scrollTop = prevScroll;
+      scheduleStickyGeometry();
+    };
+
+    var fallbackList = lastItem ? [lastItem] : [];
+    paintMessages(fallbackList);
+    if (o.focusInput) {
+      var qrIn = document.getElementById("uh-th-quickreply-input");
+      if (qrIn) qrIn.focus({ preventScroll: true });
+    } else if (titleEl && !o.isRefresh) {
+      titleEl.focus({ preventScroll: true });
+    }
+
+    if (state.fedThreadItemId) {
+      var reqSeq = ++state.threadRequestSeq;
+      fetch("/api/federation/timeline/" + encodeURIComponent(state.fedThreadItemId), { cache: "no-store", credentials: "same-origin", headers: { Accept: "application/json" } })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .catch(function () { return null; })
+        .then(function (data) {
+          if (reqSeq !== state.threadRequestSeq || state.dmThreadConvId !== String(conv.id)) return;
+          state.fedThreadLoading = false;
+          if (data && data.item) {
+            state.fedThreadData = data;
+            var list = Array.isArray(data.thread) && data.thread.length ? data.thread : [data.item];
+            paintMessages(list);
+          }
+        });
+    }
+  }
+
+  function openFedThread(itemId, opts) {
+    if (!itemId || !state.actor || !isOwnerHome()) return;
+    var o = opts || {};
+    var host = document.getElementById("home-ap-thread");
+    var scope = document.querySelector(".home-b-scope");
+    if (!host || !scope) return;
+    var stage = getHomeStage();
+    var prevScroll = stage ? stage.scrollTop : 0;
+    closeLookup(false);
+    clearThreadTimer();
+    state.threadPostId = null;
+    state.dmThreadConvId = null;
+    state.dmThreadConv = null;
     state.fedThreadItemId = String(itemId);
     state.fedThreadLoading = true;
     scope.setAttribute("data-thread-open", "1");
     host.hidden = false;
-    renderThreadLoading();
+    syncTimelineCurrent();
+    if (!o.isRefresh) {
+      renderThreadLoading();
+      var titleInit = document.getElementById("uh-thread-title");
+      if (titleInit) titleInit.textContent = tr("home.thread.title");
+    }
+    if (stage && stage.scrollTop !== prevScroll) stage.scrollTop = prevScroll;
+    scheduleStickyGeometry();
     var reqSeq = ++state.threadRequestSeq;
 
     var fetchItem = function () {
@@ -2024,6 +2391,7 @@
         if (focusEl) focusEl.innerHTML = '<div class="uh-th-empty">' + esc(tr("home.thread.empty")) + "</div>";
         if (headEl) headEl.replaceChildren();
         if (repliesEl) repliesEl.replaceChildren();
+        renderThreadQuickReply(null);
         return;
       }
       state.fedThreadData = data;
@@ -2065,12 +2433,21 @@
           ? replies.map(renderMini).join("")
           : '<div class="uh-th-empty">' + esc(tr("home.thread.empty")) + "</div>";
       }
+      var targetLabel = (item.author && (item.author.handle || item.author.name)) || "";
+      renderThreadQuickReply({ kind: item.visibility === "direct" ? "dm" : "fed", target: targetLabel });
       if (window.ClaireApInteractions) window.ClaireApInteractions.refresh(shell);
       loadInteractionStates([item].concat(ancestors, replies).map(function (e) { return { object_url: e.object_iri || e.url || "" }; }));
       observeTranslations(shell);
-      var titleEl = document.getElementById("uh-thread-title");
-      if (titleEl) titleEl.focus({ preventScroll: true });
+      if (stage && stage.scrollTop !== prevScroll) stage.scrollTop = prevScroll;
+      if (!o.isRefresh) {
+        var titleEl = document.getElementById("uh-thread-title");
+        if (titleEl) titleEl.focus({ preventScroll: true });
+      }
+      scheduleStickyGeometry();
       if (item.unread) {
+        item.unread = false;
+        var cardEl = document.querySelector('#home-ap-timeline .uh-post[data-uh-fed-id="' + String(item.id) + '"]');
+        if (cardEl) cardEl.classList.remove("is-unread");
         fetch("/api/federation/timeline/" + encodeURIComponent(String(item.id)), {
           method: "PATCH",
           credentials: "same-origin",
@@ -2078,11 +2455,13 @@
           body: JSON.stringify({ unread: false })
         }).then(function () { loadOwnerSidebarMeta(true); }).catch(function () {});
       }
-      fetch("/api/federation/timeline/" + encodeURIComponent(String(item.id)) + "/context", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { Accept: "application/json" }
-      }).catch(function () {});
+      if (!o.isRefresh) {
+        fetch("/api/federation/timeline/" + encodeURIComponent(String(item.id)) + "/context", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { Accept: "application/json" }
+        }).catch(function () {});
+      }
     });
   }
 
@@ -2256,6 +2635,18 @@
       if (active) el.setAttribute("aria-current", "true");
       else el.removeAttribute("aria-current");
     });
+    feed.querySelectorAll(".uh-post[data-uh-fed-id]").forEach(function (el) {
+      var active = state.fedThreadItemId !== null && state.dmThreadConvId === null && el.getAttribute("data-uh-fed-id") === String(state.fedThreadItemId);
+      el.classList.toggle("is-current", active);
+      if (active) el.setAttribute("aria-current", "true");
+      else el.removeAttribute("aria-current");
+    });
+    feed.querySelectorAll(".uh-dm-row[data-uh-dm-id]").forEach(function (el) {
+      var active = state.dmThreadConvId !== null && el.getAttribute("data-uh-dm-id") === String(state.dmThreadConvId);
+      el.classList.toggle("is-current", active);
+      if (active) el.setAttribute("aria-current", "true");
+      else el.removeAttribute("aria-current");
+    });
   }
 
   function threadStatusHtml(refresh) {
@@ -2409,7 +2800,7 @@
     var actionType = tr("home.thread.published");
     var quoteHtml = post.quote && post.quote.iri
       ? '<div class="uh-quote-box' + (post.quote.state === "pending" ? " pending" : "") + '">'
-        + esc(tr("home.timeline.quote_label", { state: post.quote.state || "pending" }))
+        + esc(tr("home.timeline.quote_label", { state: quoteStateLabel(post.quote.state || "pending") }))
         + ": <code>" + esc(post.quote.iri) + "</code></div>"
       : "";
 
@@ -2572,6 +2963,7 @@
         + '<div class="uh-th-replies-head"></div>'
         + '<div class="uh-th-replies"></div>'
         + "</div>"
+        + '<div class="uh-th-quickreply-slot"></div>'
         + "</section>";
     }
     return host;
@@ -2653,6 +3045,7 @@
       if (window.ClaireApInteractions) window.ClaireApInteractions.refresh(focusEl);
       observeTranslations(focusEl);
       loadInteractionStates([post]);
+      renderThreadQuickReply(isOwnerHome() ? { kind: "own", target: (state.actor && state.actor.handle) || "" } : null);
     }
 
     var headEl = host.querySelector(".uh-th-replies-head");
@@ -2755,12 +3148,16 @@
     var host = document.getElementById("home-ap-thread");
     var scope = document.querySelector(".home-b-scope");
     if (!host || !scope) return;
+    var stage = getHomeStage();
+    var prevScroll = stage ? stage.scrollTop : 0;
     if (state.connectionsTab) {
       closeConnections({ history: "none", restoreFocus: false });
     }
     if (state.lookupOpen) closeLookup(false);
     state.fedThreadItemId = null;
     state.fedThreadData = null;
+    state.dmThreadConvId = null;
+    state.dmThreadConv = null;
     clearThreadTimer();
     if (state.threadPostId !== id) {
       state.threadOpenFrames = {};
@@ -2777,22 +3174,29 @@
 
     scope.setAttribute("data-thread-open", "1");
     host.hidden = false;
-    if (state.mode === "workspace" && typeof window.setCenterView === "function") {
+    if (state.mode === "workspace" && typeof window.setCenterView === "function" && (!document.body.dataset || document.body.dataset.centerView !== "home")) {
       window.setCenterView("home");
     }
     syncTimelineCurrent();
     renderThreadLoading();
+    var titleInit = document.getElementById("uh-thread-title");
+    if (titleInit) titleInit.textContent = tr("home.thread.title");
+    renderThreadQuickReply(null);
+    if (stage && stage.scrollTop !== prevScroll) stage.scrollTop = prevScroll;
     if (o.history !== "none") syncUserHomeUrl({ post: id, connections: null }, o.history || "push");
     if (o.focusTitle !== false) {
       var titleEl = document.getElementById("uh-thread-title");
-      if (titleEl) titleEl.focus();
+      if (titleEl) titleEl.focus({ preventScroll: true });
     }
+    scheduleStickyGeometry();
     loadUserBlocks();
     loadThread(id, false, reqSeq);
   }
 
   function closeThread(opts) {
     var o = opts || {};
+    var stage = getHomeStage();
+    var prevScroll = stage ? stage.scrollTop : 0;
     clearThreadTimer();
     state.threadRequestSeq += 1;
     var originId = state.threadOriginPostId || state.threadPostId;
@@ -2802,6 +3206,8 @@
     state.fedThreadItemId = null;
     state.fedThreadData = null;
     state.fedThreadLoading = false;
+    state.dmThreadConvId = null;
+    state.dmThreadConv = null;
     state.threadLoading = false;
     state.threadError = false;
     state.threadPolls = 0;
@@ -2815,11 +3221,13 @@
       host.replaceChildren();
     }
     syncTimelineCurrent();
+    if (stage && stage.scrollTop !== prevScroll) stage.scrollTop = prevScroll;
+    scheduleStickyGeometry();
     if (o.history !== "none") syncUserHomeUrl({ post: null, connections: state.connectionsTab }, o.history || "push");
     if (o.restoreFocus !== false && originId) {
       if (state.mobileTab !== "timeline") setMobileTab("timeline", false);
       var postEl = findTimelinePostEl(originId);
-      if (postEl) postEl.focus();
+      if (postEl) postEl.focus({ preventScroll: true });
     }
   }
 
@@ -3014,7 +3422,13 @@
       removeHtml = '<button type="button" class="uh-btn sm danger" data-uh-cx-arm="' + esc(rowKey) + '"' + (isBusy ? " disabled" : "") + ">" + esc(removeLabel) + "</button>";
     }
 
-    return followBackHtml + profileHtml + removeHtml;
+    var followingExtrasHtml = "";
+    if (isOwner && tab === "following" && item.state === "accepted" && item.actor_iri) {
+      followingExtrasHtml = '<button type="button" class="uh-btn sm" data-uh-nav-author="' + esc(item.actor_iri) + '" data-uh-author-name="' + esc(displayName) + '">' + esc(tr("home.connections.view_posts")) + "</button>"
+        + '<button type="button" class="uh-btn sm" data-uh-cx-list-assign="' + esc(item.actor_iri) + '" data-uh-cx-list-name="' + esc(displayName) + '" data-uh-cx-list-handle="' + esc(item.handle || "") + '">' + icon("list") + "<span>" + esc(tr("home.lists.assign_btn")) + "</span></button>";
+    }
+
+    return followBackHtml + followingExtrasHtml + profileHtml + removeHtml;
   }
 
   function connectionsListRegionHtml(tab) {
@@ -3425,7 +3839,7 @@
       var showSearch = canViewCollections() && !list.hidden;
       var stateTabsHtml = "";
       if (isOwnerHome() && tab === "following") {
-        var states = ["accepted", "pending", "all"];
+        var states = ["all", "accepted", "pending", "rejected"];
         stateTabsHtml = '<div class="uh-cx-state-tabs" role="group">'
           + states.map(function (st) {
             return '<button type="button" class="uh-filter-chip" data-uh-following-state="' + st + '" aria-pressed="' + (state.followingState === st ? "true" : "false") + '">' + esc(tr("home.connections.state_" + st)) + "</button>";
@@ -4169,6 +4583,12 @@
         return;
       }
 
+      var railFlyoutBtn = e.target.closest("[data-uh-rail-flyout]");
+      if (railFlyoutBtn && window.ClaireUserHomeSidebar && typeof window.ClaireUserHomeSidebar.openRailFlyout === "function") {
+        window.ClaireUserHomeSidebar.openRailFlyout(railFlyoutBtn.getAttribute("data-uh-rail-flyout"), railFlyoutBtn, buildSidebarCtx());
+        return;
+      }
+
       var navViewBtn = e.target.closest("[data-uh-nav-view]");
       if (navViewBtn) {
         selectView(navViewBtn.getAttribute("data-uh-nav-view") || "own-posts");
@@ -4204,6 +4624,9 @@
       var delSavedBtn = e.target.closest("[data-uh-del-saved]");
       if (delSavedBtn && isOwnerHome()) {
         var delId = delSavedBtn.getAttribute("data-uh-del-saved");
+        if (window.ClaireUserHomeSidebar && typeof window.ClaireUserHomeSidebar.closeRailFlyout === "function") {
+          window.ClaireUserHomeSidebar.closeRailFlyout();
+        }
         fetch("/api/federation/saved-views/" + encodeURIComponent(String(delId)), { method: "DELETE", credentials: "same-origin", headers: { Accept: "application/json" } })
           .then(function (r) {
             if (!r.ok) return;
@@ -4259,6 +4682,9 @@
         }
         if (act === "new-list") {
           if (state.drawer && typeof state.drawer.close === "function") state.drawer.close(false);
+          if (window.ClaireUserHomeSidebar && typeof window.ClaireUserHomeSidebar.closeRailFlyout === "function") {
+            window.ClaireUserHomeSidebar.closeRailFlyout();
+          }
           openListEditor(null);
           return;
         }
@@ -4411,16 +4837,31 @@
         return;
       }
 
+      var cxListAssignBtn = e.target.closest("[data-uh-cx-list-assign]");
+      if (cxListAssignBtn && isOwnerHome() && window.ClaireUserHomeSidebar) {
+        var assignIri = cxListAssignBtn.getAttribute("data-uh-cx-list-assign") || "";
+        var assignName = cxListAssignBtn.getAttribute("data-uh-cx-list-name") || assignIri;
+        var assignHandle = cxListAssignBtn.getAttribute("data-uh-cx-list-handle") || "";
+        window.ClaireUserHomeSidebar.openPostPopover(cxListAssignBtn, {
+          _source: "fed",
+          author: { iri: assignIri, name: assignName, handle: assignHandle }
+        }, {
+          isOwner: true,
+          ownActorIri: state.actor && state.actor.actor_url,
+          lists: state.lists,
+          toast: showToast,
+          onListsChanged: function () { loadOwnerSidebarMeta(true); },
+          onNewList: function () { openListEditor(null); },
+          onMutated: function () { loadOwnerSidebarMeta(true); },
+          onViewAuthor: function (iri, name) { selectView("actor", { author: iri, authorName: name }); }
+        });
+        return;
+      }
+
       var dmReplyBtn = e.target.closest("[data-uh-dm-reply]");
       if (dmReplyBtn && isOwnerHome()) {
         var dmId = dmReplyBtn.getAttribute("data-uh-dm-reply");
-        var conv = state.conversations.find(function (c) { return String(c.id) === String(dmId); });
-        if (conv && conv.last_item) {
-          openCompose({ mode: "reply", item: conv.last_item, opener: dmReplyBtn });
-        } else {
-          var recips = (conv && Array.isArray(conv.accounts)) ? conv.accounts.map(function (a) { return a.handle || a.iri; }).filter(Boolean) : [];
-          openCompose({ mode: "new", visibility: "direct", directRecipients: recips, opener: dmReplyBtn });
-        }
+        openDmThread(dmId, { focusInput: true });
         return;
       }
 
@@ -4480,6 +4921,13 @@
       var fedReplyBtn = e.target.closest("[data-uh-fed-reply]");
       if (fedReplyBtn && state.fedThreadData && state.fedThreadData.item) {
         openCompose({ mode: "reply", item: state.fedThreadData.item, opener: fedReplyBtn });
+        return;
+      }
+
+      var quoteFilterBtn = e.target.closest("[data-uh-quote-filter]");
+      if (quoteFilterBtn) {
+        state.quotesFilter = quoteFilterBtn.getAttribute("data-uh-quote-filter") || "all";
+        renderTimeline();
         return;
       }
 
@@ -4629,6 +5077,20 @@
         var sel2 = window.getSelection ? window.getSelection().toString().trim() : "";
         if (sel2) return;
         openFedThread(fedCard.getAttribute("data-uh-fed-id"));
+        return;
+      }
+
+      var dmRow = e.target.closest("#home-ap-timeline .uh-dm-row.is-clickable[data-uh-dm-id]");
+      if (dmRow && isOwnerHome()) {
+        if (e.target.closest("a, button, summary, details, input, textarea, label")) return;
+        openDmThread(dmRow.getAttribute("data-uh-dm-id"));
+        return;
+      }
+
+      var actRow = e.target.closest("#home-ap-timeline .uh-act-row.is-clickable[data-uh-act-thread]");
+      if (actRow && isOwnerHome()) {
+        if (e.target.closest("a, button, summary, details, input, textarea, label")) return;
+        openFedThread(actRow.getAttribute("data-uh-act-thread"));
       }
     });
 
@@ -4773,6 +5235,11 @@
 
     document.addEventListener("submit", function (e) {
       if (!e.target) return;
+      if (e.target.id === "uh-th-quickreply-form") {
+        e.preventDefault();
+        submitThreadQuickReply();
+        return;
+      }
       if (e.target.id === "uh-th-edit-form") {
         e.preventDefault();
         submitOwnNoteEdit();
@@ -4880,8 +5347,18 @@
         scope._uhShellObserved = true;
         new window.ResizeObserver(function () {
           if (state.drawer && typeof state.drawer.syncMount === "function") state.drawer.syncMount();
+          updateStickyGeometry();
         }).observe(scope);
       }
+      var stageEl = getHomeStage();
+      var kbEl = stageEl && stageEl.querySelector(".home-b-kb");
+      if (stageEl && typeof window.ResizeObserver === "function" && !stageEl._uhStickyObserved) {
+        stageEl._uhStickyObserved = true;
+        var stickyRo = new window.ResizeObserver(function () { updateStickyGeometry(); });
+        stickyRo.observe(stageEl);
+        if (kbEl) stickyRo.observe(kbEl);
+      }
+      scheduleStickyGeometry();
     }
     if (active && state.drawer && typeof state.drawer.syncMount === "function") {
       state.drawer.syncMount();

@@ -88,8 +88,11 @@
     return `<button type="button" class="uh-sb-btn" title="${esc(opts.label)}" aria-label="${esc(opts.label)}"${cur}${attrs}>${lead}<span class="uh-sb-label">${esc(opts.label)}</span>${badge}${railDot}</button>`;
   }
 
+  let lastSidebarCtx = null;
+
   function renderSidebar(el, ctx) {
     if (!el || !ctx) return;
+    lastSidebarCtx = ctx;
     const isOwner = Boolean(ctx.isOwner);
     const isRail = Boolean(ctx.isRail);
     const actor = ctx.actor || {};
@@ -133,9 +136,24 @@
         `</nav>`
       );
 
-      // Group 2: Post Types (collapsible, auto-open if active)
+      // Compact 56px Rail Anchored Flyout Triggers (visible only in desktop rail mode; zero omitted features)
       const facetViews = ["facet-note", "facet-article", "facet-pinned", "facet-media", "facet-poll", "facet-boost", "facet-fav"];
-      const typesOpen = Boolean(ctx.typesExpanded || facetViews.includes(activeView));
+      const facetActive = facetViews.includes(activeView);
+      const viewsActive = activeView === "saved" || activeView === "tag";
+      const railFlyouts = [
+        `<button type="button" class="uh-sb-btn uh-rail-flyout-btn${facetActive ? " is-group-active" : ""}" data-uh-rail-flyout="types" aria-haspopup="menu" title="${esc(t("home.sidebar.rail_types_title"))}" aria-label="${esc(t("home.sidebar.group_types"))}">${ic("filter")}<span class="uh-rail-caret" aria-hidden="true"></span></button>`,
+        `<button type="button" class="uh-sb-btn uh-rail-flyout-btn${activeView === "list" ? " is-group-active" : ""}" data-uh-rail-flyout="lists" aria-haspopup="menu" title="${esc(t("home.sidebar.rail_lists_title"))}" aria-label="${esc(t("home.sidebar.group_lists"))}">${ic("list")}${lists.length ? '<span class="uh-sb-rail-dot" aria-hidden="true"></span>' : ""}<span class="uh-rail-caret" aria-hidden="true"></span></button>`,
+        `<button type="button" class="uh-sb-btn uh-rail-flyout-btn${viewsActive ? " is-group-active" : ""}" data-uh-rail-flyout="views" aria-haspopup="menu" title="${esc(t("home.sidebar.rail_views_title"))}" aria-label="${esc(t("home.sidebar.group_views"))}">${ic("tag")}<span class="uh-rail-caret" aria-hidden="true"></span></button>`
+      ];
+      if (quickFollowing.length) {
+        railFlyouts.push(
+          `<button type="button" class="uh-sb-btn uh-rail-flyout-btn${activeView === "actor" ? " is-group-active" : ""}" data-uh-rail-flyout="actors" aria-haspopup="menu" title="${esc(t("home.sidebar.rail_actors_title"))}" aria-label="${esc(t("home.sidebar.group_following_quick"))}">${ic("users")}<span class="uh-rail-caret" aria-hidden="true"></span></button>`
+        );
+      }
+      parts.push(`<div class="uh-rail-flyout-triggers" role="group" aria-label="${esc(t("home.sidebar.rail_flyout_aria"))}">${railFlyouts.join("")}</div>`);
+
+      // Group 2: Post Types (collapsible, auto-open if active)
+      const typesOpen = Boolean(ctx.typesExpanded || facetActive);
       const pinnedCount = Number(actor.pinned_count || 0);
       parts.push(
         `<div class="uh-sb-group uh-sb-group-types">` +
@@ -162,7 +180,7 @@
             const isAct = activeView === "list" && activeListId === lid;
             const unread = Number(lst.unread_count || 0);
             const badge = unread > 0 ? unread : (Number(lst.member_count || 0) > 0 ? lst.member_count : "");
-            return `<div class="uh-sb-row">${navBtn({ icon: "list", label: lst.title, active: isAct, badge, badgeTone: unread > 0 ? "is-unread" : "", attrs: { "data-uh-nav-list": lid } })}</div>`;
+            return `<div class="uh-sb-row">${navBtn({ icon: "list", label: lst.title, active: isAct, badge, badgeTone: unread > 0 ? "is-unread" : "", dot: Boolean(lst.exclusive && !badge), attrs: { "data-uh-nav-list": lid } })}</div>`;
           }).join("")
         : `<p class="uh-sb-empty">${esc(t("home.sidebar.lists_empty"))}</p>`;
 
@@ -172,7 +190,6 @@
             `<span class="uh-sb-head-label">${esc(t("home.sidebar.group_lists"))}</span>` +
             `<button type="button" id="uh-new-list-btn" class="uh-sb-head-action" data-uh-action="new-list" title="${esc(t("home.sidebar.new_list"))}" aria-label="${esc(t("home.sidebar.new_list"))}">${ic("plus")}</button>` +
           `</div>` +
-          `<button type="button" class="uh-sb-btn uh-sb-rail-add-btn" data-uh-action="new-list" title="${esc(t("home.sidebar.new_list"))}" aria-label="${esc(t("home.sidebar.new_list"))}">${ic("plus")}</button>` +
           `<div class="uh-sb-list" id="uh-sb-lists">${listRows}</div>` +
         `</div>`
       );
@@ -279,6 +296,9 @@
         }).filter(Boolean).join("");
         if (tagBtns) {
           parts.push(
+            `<div class="uh-rail-flyout-triggers" role="group" aria-label="${esc(t("home.sidebar.rail_flyout_aria"))}">` +
+              `<button type="button" class="uh-sb-btn uh-rail-flyout-btn${activeView === "tag" ? " is-group-active" : ""}" data-uh-rail-flyout="v-tags" aria-haspopup="menu" title="${esc(t("home.sidebar.rail_tags_title"))}" aria-label="${esc(t("home.sidebar.group_tags"))}">${ic("tag")}<span class="uh-rail-caret" aria-hidden="true"></span></button>` +
+            `</div>` +
             `<div class="uh-sb-group uh-sb-group-views">` +
               `<div class="uh-sb-head"><span class="uh-sb-head-label">${esc(t("home.sidebar.group_tags"))}</span></div>` +
               `<div class="uh-sb-list">${tagBtns}</div>` +
@@ -305,6 +325,143 @@
     }
 
     el.innerHTML = parts.join("");
+  }
+
+  /* --- 1b. Compact 56px Rail Anchored Flyout Popovers --- */
+
+  function ensureRailFlyoutEl() {
+    let pop = document.getElementById("uh-rail-flyout");
+    if (!pop) {
+      pop = document.createElement("div");
+      pop.id = "uh-rail-flyout";
+      pop.className = "uh-rail-flyout";
+      pop.setAttribute("popover", "auto");
+      pop.setAttribute("role", "menu");
+      document.body.appendChild(pop);
+    }
+    return pop;
+  }
+
+  function closeRailFlyout() {
+    const pop = document.getElementById("uh-rail-flyout");
+    if (!pop) return;
+    if (typeof pop.hidePopover === "function") {
+      try { if (pop.matches(":popover-open")) pop.hidePopover(); } catch (_) {}
+    } else {
+      pop.style.display = "none";
+    }
+  }
+
+  function openRailFlyout(kind, anchorBtn, givenCtx) {
+    const pop = ensureRailFlyoutEl();
+    const ctx = givenCtx || lastSidebarCtx;
+    if (!pop || !anchorBtn || !ctx) return;
+    const isCurrentlyOpen = typeof pop.matches === "function" && pop.matches(":popover-open");
+    if (isCurrentlyOpen && pop.getAttribute("data-flyout-kind") === kind) {
+      closeRailFlyout();
+      return;
+    }
+
+    const actor = ctx.actor || {};
+    const counts = ctx.counts || {};
+    const lists = Array.isArray(ctx.lists) ? ctx.lists : [];
+    const savedViews = Array.isArray(ctx.savedViews) ? ctx.savedViews : [];
+    const quickFollowing = Array.isArray(ctx.quickFollowing) ? ctx.quickFollowing : [];
+    const featuredTags = Array.isArray(actor.featured_tags) ? actor.featured_tags : [];
+    const activeView = ctx.activeView || "own-posts";
+    const activeListId = ctx.activeListId ? String(ctx.activeListId) : "";
+    const activeSavedId = ctx.activeSavedId ? String(ctx.activeSavedId) : "";
+    const activeTag = ctx.activeTag ? String(ctx.activeTag).toLowerCase() : "";
+    const activeAuthor = ctx.activeAuthor ? String(ctx.activeAuthor) : "";
+    const pinnedCount = Number(actor.pinned_count || 0);
+
+    let title = "";
+    let headExtra = "";
+    let bodyHtml = "";
+
+    if (kind === "types") {
+      title = t("home.sidebar.rail_types_title");
+      bodyHtml = [
+        navBtn({ icon: "edit", label: t("home.sidebar.type_note"), active: activeView === "facet-note", attrs: { "data-uh-nav-view": "facet-note" } }),
+        navBtn({ icon: "doc", label: t("home.sidebar.type_article"), active: activeView === "facet-article", badge: Number(counts.articles) > 0 ? counts.articles : "", attrs: { "data-uh-nav-view": "facet-article" } }),
+        navBtn({ icon: "pin", label: t("home.sidebar.type_pinned"), active: activeView === "facet-pinned", badge: pinnedCount > 0 ? pinnedCount : "", attrs: { "data-uh-nav-view": "facet-pinned" } }),
+        navBtn({ icon: "image", label: t("home.sidebar.type_media"), active: activeView === "facet-media", badge: Number(counts.media) > 0 ? counts.media : "", attrs: { "data-uh-nav-view": "facet-media" } }),
+        navBtn({ icon: "chart", label: t("home.sidebar.type_poll"), active: activeView === "facet-poll", badge: Number(counts.polls) > 0 ? counts.polls : "", attrs: { "data-uh-nav-view": "facet-poll" } }),
+        navBtn({ icon: "repeat", label: t("home.sidebar.type_boost"), active: activeView === "facet-boost", attrs: { "data-uh-nav-view": "facet-boost" } }),
+        navBtn({ icon: "heart", label: t("home.sidebar.type_fav"), active: activeView === "facet-fav", badge: Number(counts.favourited) > 0 ? counts.favourited : "", attrs: { "data-uh-nav-view": "facet-fav" } })
+      ].join("");
+    } else if (kind === "lists") {
+      title = t("home.sidebar.rail_lists_title");
+      headExtra = `<button type="button" class="uh-btn sm" data-uh-action="new-list">${ic("plus")} <span>${esc(t("home.sidebar.new_list"))}</span></button>`;
+      bodyHtml = lists.length
+        ? lists.map((lst) => {
+            const lid = String(lst.id);
+            const isAct = activeView === "list" && activeListId === lid;
+            const unread = Number(lst.unread_count || 0);
+            const badge = unread > 0 ? unread : (Number(lst.member_count || 0) > 0 ? lst.member_count : "");
+            const exclChip = lst.exclusive ? `<span class="uh-chip warn">${esc(t("home.lists.exclusive_short"))}</span>` : "";
+            return `<button type="button" class="uh-sb-btn" title="${esc(lst.title)}"${isAct ? ' aria-current="page"' : ""} data-uh-nav-list="${esc(lid)}">${ic("list")}<span class="uh-sb-label">${esc(lst.title)}</span>${exclChip}${badge !== "" ? `<span class="uh-sb-badge${unread > 0 ? " is-unread" : ""}">${esc(badge)}</span>` : ""}</button>`;
+          }).join("")
+        : `<p class="uh-sb-empty">${esc(t("home.sidebar.lists_empty"))}</p>`;
+    } else if (kind === "views") {
+      title = t("home.sidebar.rail_views_title");
+      const savedTagSet = new Set();
+      const svHtml = savedViews.map((sv) => {
+        const sid = String(sv.id);
+        const cfg = sv.config || {};
+        if (sv.view_kind === "tag" && cfg.tag) savedTagSet.add(String(cfg.tag).toLowerCase());
+        const icName = sv.view_kind === "tag" ? "tag" : sv.view_kind === "actor" ? "user" : "layers";
+        const isAct = activeView === "saved" && activeSavedId === sid;
+        return `<div class="uh-sb-row">${navBtn({ icon: icName, label: sv.title, active: isAct, attrs: { "data-uh-nav-saved": sid } })}<button type="button" class="uh-sb-del-btn" data-uh-del-saved="${esc(sid)}" title="${esc(t("home.filters.delete_view"))}" aria-label="${esc(t("home.filters.delete_view"))}">${ic("close")}</button></div>`;
+      }).join("");
+      const tagHtml = featuredTags.slice(0, 8).map((ft) => {
+        const name = String((ft && ft.name) || "").trim();
+        if (!name || savedTagSet.has(name.toLowerCase())) return "";
+        const isAct = activeView === "tag" && activeTag === name.toLowerCase();
+        return navBtn({ icon: "tag", label: `#${name}`, active: isAct, badge: ft.count || "", attrs: { "data-uh-nav-tag": name } });
+      }).filter(Boolean).join("");
+      bodyHtml = (svHtml || tagHtml)
+        ? (svHtml + (svHtml && tagHtml ? `<hr class="uh-pop-sep"/>` : "") + tagHtml)
+        : `<p class="uh-sb-empty">${esc(t("home.sidebar.views_empty"))}</p>`;
+    } else if (kind === "actors") {
+      title = t("home.sidebar.rail_actors_title");
+      bodyHtml = quickFollowing.length
+        ? quickFollowing.slice(0, 8).map((acc) => {
+            const iri = String(acc.actor_iri || acc.iri || "");
+            if (!iri) return "";
+            const label = acc.display_name || acc.name || acc.handle || iri;
+            const isAct = activeView === "actor" && activeAuthor === iri;
+            return navBtn({ leadHtml: avatarMiniHtml(acc.avatar_url || acc.icon, label, acc.handle), label, active: isAct, attrs: { "data-uh-nav-author": iri, "data-uh-author-name": label } });
+          }).filter(Boolean).join("")
+        : `<p class="uh-sb-empty">${esc(t("home.connections.following_empty"))}</p>`;
+    } else if (kind === "v-tags") {
+      title = t("home.sidebar.rail_tags_title");
+      bodyHtml = featuredTags.slice(0, 8).map((ft) => {
+        const name = String((ft && ft.name) || "").trim();
+        if (!name) return "";
+        const isAct = activeView === "tag" && activeTag === name.toLowerCase();
+        return navBtn({ icon: "tag", label: `#${name}`, active: isAct, badge: ft.count || "", attrs: { "data-uh-nav-tag": name } });
+      }).filter(Boolean).join("");
+    }
+
+    pop.setAttribute("data-flyout-kind", kind);
+    pop.innerHTML = `<div class="uh-flyout-head"><span>${esc(title)}</span>${headExtra}</div><div class="uh-flyout-body">${bodyHtml}</div>`;
+    if (typeof pop.showPopover === "function") {
+      try { if (!pop.matches(":popover-open")) pop.showPopover(); } catch (_) {}
+    } else {
+      pop.style.display = "flex";
+    }
+    const r = anchorBtn.getBoundingClientRect();
+    const sbSlot = document.getElementById("uh-sidebar-desktop-slot");
+    const anchorRight = sbSlot ? Math.max(sbSlot.getBoundingClientRect().right, r.right) : r.right;
+    const vw = root.innerWidth || 1024;
+    const vh = root.innerHeight || 768;
+    const popW = pop.offsetWidth || 256;
+    const popH = pop.offsetHeight || 240;
+    const left = Math.max(8, Math.min(anchorRight + 8, vw - popW - 8));
+    const top = Math.max(8, Math.min(r.top, vh - popH - 12));
+    pop.style.left = `${Math.round(left)}px`;
+    pop.style.top = `${Math.round(top)}px`;
   }
 
   /* --- 2. Mobile Off-Canvas Navigation Drawer (Single-DOM Reparenting) --- */
@@ -487,13 +644,14 @@
             `<option value="list"${repliesVal === "list" ? " selected" : ""}>${esc(t("home.lists.replies_list"))}</option>` +
             `<option value="none"${repliesVal === "none" ? " selected" : ""}>${esc(t("home.lists.replies_none"))}</option>` +
           `</select>` +
+          `<p id="uh-list-replies-help" class="uh-list-replies-help">${esc(t(`home.lists.replies_help_${repliesVal}`))}</p>` +
         `</div>` +
         `<label class="uh-list-switch-row" for="uh-list-exclusive-input">` +
-          `<span>${esc(t("home.lists.exclusive_label"))}</span>` +
+          `<span class="uh-list-switch-text"><span>${esc(t("home.lists.exclusive_label"))}</span><span class="uh-list-switch-desc">${esc(t("home.lists.exclusive_desc"))}</span></span>` +
           `<input id="uh-list-exclusive-input" type="checkbox" switch${exclusiveVal ? " checked" : ""}/>` +
         `</label>` +
         `<div class="uh-dialog-field">` +
-          `<label class="uh-dialog-label" for="uh-list-member-search">${esc(t("home.lists.members_label"))}</label>` +
+          `<div class="uh-list-member-head"><label class="uh-dialog-label" for="uh-list-member-search">${esc(t("home.lists.members_label"))}</label><span id="uh-list-member-count" class="uh-list-member-count">${esc(t("home.lists.members_selected", { count: 0 }))}</span></div>` +
           `<input id="uh-list-member-search" type="search" autocomplete="off" placeholder="${esc(t("home.lists.members_search"))}"/>` +
           `<div id="uh-list-members-box" class="uh-list-members-box"><p class="uh-sb-empty">${esc(t("home.timeline.loading"))}</p></div>` +
         `</div>` +
@@ -557,7 +715,20 @@
 
     const box = document.getElementById("uh-list-members-box");
     const searchEl = document.getElementById("uh-list-member-search");
+    const countEl = document.getElementById("uh-list-member-count");
+    const repliesSel = document.getElementById("uh-list-replies-select");
+    const repliesHelp = document.getElementById("uh-list-replies-help");
+    if (repliesSel && repliesHelp) {
+      repliesSel.addEventListener("change", () => {
+        const key = `home.lists.replies_help_${repliesSel.value}`;
+        repliesHelp.textContent = t(key);
+      });
+    }
+    function syncMemberCount() {
+      if (countEl) countEl.textContent = t("home.lists.members_selected", { count: selectedSet.size });
+    }
     function paintMembers() {
+      syncMemberCount();
       if (!box) return;
       const q = String((searchEl && searchEl.value) || "").trim().toLowerCase();
       const filtered = q
@@ -587,6 +758,7 @@
         const iri = cb.getAttribute("data-member-iri");
         if (cb.checked) selectedSet.add(iri);
         else selectedSet.delete(iri);
+        syncMemberCount();
       });
     }
 
@@ -947,17 +1119,29 @@
           `<button type="button" data-close-compose="1" class="tt-btn" aria-label="${esc(t("common.action.cancel"))}">${ic("close")}</button>` +
         `</div>` +
         `<p id="note-compose-context" class="synd-note" hidden></p>` +
-        `<div id="note-compose-visibility-wrap">` +
-          `<label for="note-compose-visibility">${esc(t("synd.compose.visibility_label"))}</label>` +
-          `<select id="note-compose-visibility" class="tt-search">` +
-            `<option value="public">${esc(t("synd.compose.visibility.public"))}</option>` +
-            `<option value="unlisted">${esc(t("synd.compose.visibility.unlisted"))}</option>` +
-            `<option value="followers">${esc(t("synd.compose.visibility.followers"))}</option>` +
-            `<option value="direct">${esc(t("synd.compose.visibility.direct"))}</option>` +
-            `<option value="kb">${esc(t("synd.compose.visibility.kb"))}</option>` +
-          `</select>` +
-          `<p id="note-compose-ceiling-hint" class="synd-note synd-compose-ceiling-hint" hidden></p>` +
+        `<div class="uh-compose-grid-2">` +
+          `<div id="note-compose-visibility-wrap">` +
+            `<label for="note-compose-visibility">${esc(t("synd.compose.visibility_label"))}</label>` +
+            `<select id="note-compose-visibility" class="tt-search">` +
+              `<option value="public">${esc(t("synd.compose.visibility.public"))}</option>` +
+              `<option value="unlisted">${esc(t("synd.compose.visibility.unlisted"))}</option>` +
+              `<option value="followers">${esc(t("synd.compose.visibility.followers"))}</option>` +
+              `<option value="direct">${esc(t("synd.compose.visibility.direct"))}</option>` +
+              `<option value="kb">${esc(t("synd.compose.visibility.kb"))}</option>` +
+            `</select>` +
+            `<p id="note-compose-ceiling-hint" class="synd-note synd-compose-ceiling-hint" hidden></p>` +
+          `</div>` +
+          `<div id="note-compose-quote-policy-wrap">` +
+            `<label for="note-compose-quote-policy">${esc(t("synd.quote.policy_label"))}</label>` +
+            `<select id="note-compose-quote-policy" class="tt-search">` +
+              `<option value="public">${esc(t("synd.quote.policy.public"))}</option>` +
+              `<option value="followers">${esc(t("synd.quote.policy.followers"))}</option>` +
+              `<option value="manual">${esc(t("synd.quote.policy.manual"))}</option>` +
+              `<option value="nobody">${esc(t("synd.quote.policy.nobody"))}</option>` +
+            `</select>` +
+          `</div>` +
         `</div>` +
+        `<p id="note-compose-audience-note" class="uh-audience-hint">${esc(t("synd.compose.note.public"))}</p>` +
         `<div id="note-compose-direct-wrap" hidden><div id="note-compose-direct-mentions"></div></div>` +
         `<div id="note-compose-kb-wrap" hidden>` +
           `<label for="note-compose-kb">${esc(t("synd.compose.kb_target_label"))}</label>` +
@@ -965,29 +1149,21 @@
           `<div id="note-compose-kb-meta" class="synd-compose-kb-meta"></div>` +
         `</div>` +
         `<div id="note-compose-mentions"></div>` +
+        `<div class="uh-compose-grid-2">` +
+          `<div>` +
+            `<label for="note-compose-summary">${esc(t("synd.compose.summary_label"))}</label>` +
+            `<input id="note-compose-summary" type="text" class="tt-search" maxlength="500" autocomplete="off" placeholder="${esc(t("synd.compose.summary_placeholder"))}"/>` +
+          `</div>` +
+          `<div>` +
+            `<label for="note-compose-language">${esc(t("synd.compose.language_label"))}</label>` +
+            `<input id="note-compose-language" type="text" class="tt-search" maxlength="35" autocomplete="off" spellcheck="false" placeholder="${esc(t("synd.compose.language_placeholder"))}"/>` +
+          `</div>` +
+        `</div>` +
         `<div>` +
           `<label for="note-compose-text">${esc(t("synd.compose.text_label"))}</label>` +
           `<textarea id="note-compose-text" class="synd-compose-text" rows="5" required placeholder="${esc(t("synd.compose.text_placeholder"))}"></textarea>` +
           `<div id="note-compose-count" class="synd-note" aria-live="polite"></div>` +
         `</div>` +
-        `<div>` +
-          `<label for="note-compose-summary">${esc(t("synd.compose.summary_label"))}</label>` +
-          `<input id="note-compose-summary" type="text" class="tt-search" maxlength="500" autocomplete="off" placeholder="${esc(t("synd.compose.summary_placeholder"))}"/>` +
-        `</div>` +
-        `<div>` +
-          `<label for="note-compose-language">${esc(t("synd.compose.language_label"))}</label>` +
-          `<input id="note-compose-language" type="text" class="tt-search" maxlength="35" autocomplete="off" spellcheck="false" placeholder="${esc(t("synd.compose.language_placeholder"))}"/>` +
-        `</div>` +
-        `<div id="note-compose-quote-policy-wrap">` +
-          `<label for="note-compose-quote-policy">${esc(t("synd.quote.policy_label"))}</label>` +
-          `<select id="note-compose-quote-policy" class="tt-search">` +
-            `<option value="public">${esc(t("synd.quote.policy.public"))}</option>` +
-            `<option value="followers">${esc(t("synd.quote.policy.followers"))}</option>` +
-            `<option value="manual">${esc(t("synd.quote.policy.manual"))}</option>` +
-            `<option value="nobody">${esc(t("synd.quote.policy.nobody"))}</option>` +
-          `</select>` +
-        `</div>` +
-        `<p id="note-compose-audience-note" class="synd-note">${esc(t("synd.compose.note.public"))}</p>` +
         `<div id="note-compose-msg" class="synd-note" role="status"></div>` +
         `<div class="synd-dialog-foot">` +
           `<button type="button" data-close-compose="1" class="tt-btn">${esc(t("common.action.cancel"))}</button>` +
@@ -1012,7 +1188,7 @@
     const isActor = data.kind === "actor";
     const head =
       `<div class="uh-lookup-head">` +
-        `<h2>${ic("search")} <span>${esc(t("home.lookup.title"))}</span></h2>` +
+        `<h2 data-uh-lookup-title="1" tabindex="-1">${ic("search")} <span>${esc(t("home.lookup.title"))}</span></h2>` +
         `<button type="button" class="uh-btn sm" data-uh-lookup-close="1">${ic("close")} <span>${esc(t("home.lookup.back"))}</span></button>` +
       `</div>`;
 
@@ -1135,14 +1311,23 @@
       }
       const blockBtn = e.target.closest("[data-uh-lookup-block]");
       if (blockBtn) {
+        if (blockBtn.getAttribute("data-confirmed") !== "1") {
+          blockBtn.setAttribute("data-confirmed", "1");
+          blockBtn.innerHTML = `${ic("block")} <span>${esc(t("home.lookup.block_confirm"))}</span>`;
+          return;
+        }
         const iri = blockBtn.getAttribute("data-uh-lookup-block");
         blockBtn.disabled = true;
         const res = await apiJson("POST", "/api/account/federation/blocks", { target: iri });
         if (res.ok) {
+          blockBtn.removeAttribute("data-confirmed");
+          blockBtn.innerHTML = `${ic("block")} <span>${esc(t("home.lookup.blocked_btn"))}</span>`;
           if (msgEl) msgEl.textContent = t("home.menu.blocked_done");
           if (callbacks && callbacks.onFollowChanged) callbacks.onFollowChanged();
         } else {
           blockBtn.disabled = false;
+          blockBtn.removeAttribute("data-confirmed");
+          blockBtn.innerHTML = `${ic("block")} <span>${esc(t("home.lookup.block"))}</span>`;
           if (msgEl) msgEl.textContent = t("home.connections.action_failed");
         }
         return;
@@ -1165,6 +1350,8 @@
 
   root.ClaireUserHomeSidebar = {
     renderSidebar,
+    openRailFlyout,
+    closeRailFlyout,
     createDrawerController,
     readRailPref,
     writeRailPref,
