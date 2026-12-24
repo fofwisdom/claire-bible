@@ -60,11 +60,11 @@ def test_e2e_titles_of_contributions_and_submissions_and_the_contributions_of_th
     assert [(i["document"], i["title"]) for i in submission.json()["submission"]["items"]] == [(pending, _title(world, pending))]
     assert [i["title"] for i in client.get("/submissions", headers=world.ben).json()["submissions"][0]["items"]] == [_title(world, pending)]
 
-    # ``GET /api/contributions``: each contribution with the credit of the requester, the newest first, with the knowledge base and the title.
+    # ``GET /api/contributions``: each contribution with the credit of the requester, the newest first, with the knowledge base, title, and source_document_id.
     mine = client.get("/api/contributions", headers=world.ben).json()["contributions"]
-    assert [(c["origin"], c["state"], c["label"], c["knowledge_base"], c["title"]) for c in mine] == [
-        ("bulk", "pending", "Cities", world.kb["number"], _title(world, pending)),
-        ("direct", "visible", "Cities", world.kb["number"], "Cities of Korea"),
+    assert [(c["origin"], c["state"], c["label"], c["knowledge_base"], c["source_document_id"], c["title"]) for c in mine] == [
+        ("bulk", "pending", "Cities", world.kb["number"], pending, _title(world, pending)),
+        ("direct", "visible", "Cities", world.kb["number"], direct, "Cities of Korea"),
     ]
     assert "reason" in mine[0] and "revisions" in mine[0]
     assert [c["origin"] for c in client.get("/api/contributions?origin=direct", headers=world.ben).json()["contributions"]] == ["direct"]
@@ -76,11 +76,11 @@ def test_e2e_titles_of_contributions_and_submissions_and_the_contributions_of_th
     # The old path is closed.
     assert client.get("/api/auto-contributions", headers=world.ben).status_code == 404
 
-    # A rejected contribution has no copy: a full view (the contributor, a reviewer) gets the title of the source document.
+    # A rejected contribution has no copy: a full view (the contributor, a reviewer) gets the title of the source document and keeps source_document_id.
     number = mine[0]["number"]
     assert client.patch(f"{world.base}/contributions/{number}", json={"action": "reject", "reason": "low_quality"}, headers=world.ann).status_code == 200
     rejected = client.get("/api/contributions?origin=bulk", headers=world.ben).json()["contributions"]
-    assert [(c["state"], c["document"], c["title"]) for c in rejected] == [("rejected", None, _title(world, pending))]
+    assert [(c["state"], c["document"], c["source_document_id"], c["title"]) for c in rejected] == [("rejected", None, pending, _title(world, pending))]
 
 
 def test_membership_state_in_the_collection_and_in_the_knowledge_base(world) -> None:  # noqa: F811

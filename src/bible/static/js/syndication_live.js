@@ -65,6 +65,8 @@
       label: srv.label || tr("synd.kb.theme_number", { id: srv.id }),
       isPublic: srv.is_public !== false,
       isPersonal: !!srv.is_personal,
+      isShared: srv.account_id === null || Boolean(srv.is_shared),
+      knowledgeType: srv.knowledge_type === "fictional" ? "fictional" : (srv.knowledge_type === "real" ? "real" : null),
       documents: [],
       entities: [],
       dispatches: [],
@@ -231,6 +233,7 @@
     activeRenditionByDoc: {},
     routableKbs: [],
     routedDocIds: new Set(),
+    routedKbsByDoc: new Map(),
     layersData: { subscriptions: [], available_themes: [], available_kbs: [] },
     latestExtractionModes: null,
     pendingGuardrail: null
@@ -286,9 +289,27 @@
     return window.ClaireTime.date(num);
   }
 
-  // Cross-theme dispatch needs a target theme that is not the current theme.
+  function personalThemeKey() {
+    const k = Object.keys(THEMES).find((id) => THEMES[id] && THEMES[id].isPersonal);
+    return k || Object.keys(THEMES)[0] || "0";
+  }
+
+  function syncKbUrlParam(themeKey) {
+    const url = new URL(window.location.href);
+    const t = THEMES[String(themeKey)];
+    if (t && !t.isPersonal && t.number != null) url.searchParams.set("kb", String(t.number));
+    else url.searchParams.delete("kb");
+    window.history.replaceState(null, "", url);
+  }
+
+  function personalThemes() {
+    return Object.values(THEMES).filter((t) => !t.isShared);
+  }
+
+  // Cross-theme dispatch needs a personal target theme that is not the current theme (never targets shared KBs).
   function hasOtherTheme() {
-    return Object.keys(THEMES).length > 1;
+    const cur = curTheme();
+    return Boolean(cur && !cur.isShared && personalThemes().length > 1);
   }
 
   function isPublished(theme, doc) {
@@ -339,7 +360,7 @@
     }
     const note = document.getElementById("synd-onestop-disabled-note");
     if (note) note.hidden = avail;
-    ["synd-onestop-url", "synd-onestop-target", "synd-onestop-submit"].forEach((id) => {
+    ["synd-onestop-url", "synd-onestop-submit"].forEach((id) => {
       const el = document.getElementById(id);
       if (!el) return;
       el.disabled = !avail;
@@ -530,7 +551,43 @@
     const prev = sel.value;
     const kbs = state.routableKbs || [];
     sel.innerHTML = `<option value="">${esc(tr("synd.onestop.target_personal"))}</option>` + kbs.map((k) => `<option value="${esc(k.number)}">${esc(k.label)} (${esc(tr(k.knowledge_type === "fictional" ? "kb.knowledge_type.fictional" : "kb.knowledge_type.real"))})</option>`).join("");
-    if (prev && kbs.some((k) => String(k.number) === String(prev))) sel.value = prev;
+    const cur = curTheme();
+    if (cur && !cur.isPersonal && cur.isShared && kbs.some((k) => String(k.number) === String(cur.number))) {
+      sel.value = String(cur.number);
+    } else if (cur && cur.isPersonal) {
+      sel.value = "";
+    } else if (prev && kbs.some((k) => String(k.number) === String(prev))) {
+      sel.value = prev;
+    } else {
+      sel.value = "";
+    }
+  }
+
+  function mergeSharedKbsIntoThemes(kbs) {
+    let added = false;
+    (kbs || []).forEach((k) => {
+      if (!k || !k.number) return;
+      const existing = Object.values(THEMES).find((t) => t.isShared && String(t.number) === String(k.number));
+      if (!existing) {
+        const key = String(k.id || `kb:${k.number}`);
+        THEMES[key] = {
+          id: k.id || key,
+          seq: k.id || 0,
+          number: String(k.number),
+          label: k.label,
+          isPublic: true,
+          isPersonal: false,
+          isShared: true,
+          knowledgeType: k.knowledge_type === "fictional" ? "fictional" : (k.knowledge_type === "real" ? "real" : null),
+          documents: [],
+          entities: [],
+          dispatches: [],
+          loaded: false
+        };
+        added = true;
+      }
+    });
+    return added;
   }
 
   async function loadRoutableKbs() {
@@ -540,10 +597,23 @@
       if (!resp.ok) return;
       const data = await resp.json().catch(() => ({}));
       const list = Array.isArray(data.knowledge_bases) ? data.knowledge_bases : [];
-      state.routableKbs = list.filter((k) => k && k.state !== "archived" && k.number).map((k) => ({ number: String(k.number), label: k.label || String(k.number), knowledge_type: k.knowledge_type === "fictional" ? "fictional" : "real", doc_count: Number((k.stats && k.stats.documents) || 0) }));
+      state.routableKbs = list.filter((k) => k && k.state !== "archived" && k.number).map((k) => ({ id: k.id, number: String(k.number), label: k.label || String(k.number), knowledge_type: k.knowledge_type === "fictional" ? "fictional" : "real", doc_count: Number((k.stats && k.stats.documents) || 0) }));
+      const addedNewTheme = mergeSharedKbsIntoThemes(state.routableKbs);
+      const reqKb = new URLSearchParams(window.location.search).get("kb");
+      const reqMatchKey = reqKb ? Object.keys(THEMES).find((k) => THEMES[k] && !THEMES[k].isPersonal && String(THEMES[k].number) === String(reqKb)) : null;
+      if (reqMatchKey && String(state.themeId) !== String(reqMatchKey)) {
+        selectTheme(reqMatchKey);
+        syncOneStopTargetSelect();
+        renderTopBar();
+        await syncLiveThemeDb();
+        loadReferenceLayers();
+        return;
+      }
       syncOneStopTargetSelect();
+      if (addedNewTheme) renderTopBar();
       renderTree();
       renderBatchBar();
+      renderStreamAndReader();
     } catch (_) {}
   }
 
@@ -554,7 +624,24 @@
       if (!resp.ok) return;
       const data = await resp.json().catch(() => ({}));
       const items = Array.isArray(data.contributions) ? data.contributions : [];
-      items.forEach((c) => { if (c && c.source_document_id) state.routedDocIds.add(String(c.source_document_id)); });
+      const nextDocs = new Set();
+      const nextByDoc = new Map();
+      items.forEach((c) => {
+        if (!c) return;
+        const docId = c.source_document_id || (c.origin === "auto" ? c.document : null);
+        if (!docId) return;
+        const st = String(c.state || "").toLowerCase();
+        if (st === "rejected" || st === "withdrawn" || st === "failed") return;
+        const docKey = String(docId);
+        nextDocs.add(docKey);
+        const kbNum = c.knowledge_base || c.kb_number || c.number;
+        if (kbNum) {
+          if (!nextByDoc.has(docKey)) nextByDoc.set(docKey, new Set());
+          nextByDoc.get(docKey).add(String(kbNum));
+        }
+      });
+      state.routedDocIds = nextDocs;
+      state.routedKbsByDoc = nextByDoc;
       renderTree();
       renderStreamAndReader();
     } catch (_) {}
@@ -665,14 +752,15 @@
     const box = document.getElementById("synd-route-guardrail");
     if (!box) return;
     const g = state.pendingGuardrail;
-    if (!g || !g.docIds || !g.docIds.length) {
+    if (!g || !g.docIds || !g.docIds.length || !g.targets || !g.targets.length) {
       box.hidden = true;
       box.replaceChildren();
       return;
     }
     box.replaceChildren();
+    const kbSummary = g.targets.map((t) => t.label || t.number).join(", ");
     const span = document.createElement("span");
-    span.textContent = tr("synd.route.blocked_refused", { kb: g.kbLabel || g.kbNumber, reason: errorTextOf("worldview_unjudged") });
+    span.textContent = tr("synd.route.blocked_refused", { kb: kbSummary, reason: errorTextOf("worldview_unjudged") });
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "tt-btn tt-btn-pri";
@@ -709,48 +797,62 @@
     return true;
   }
 
-  async function judgeDocsAndRoute(docIds, kbNumber, kbLabel) {
+  async function judgeDocsAndRoute(docIds, targetsOrKbNum, kbLabel) {
     const ok = await judgeDocuments(docIds);
     if (!ok) return false;
     state.pendingGuardrail = null;
     renderGuardrailBanner();
-    return routeDocumentsToKb(docIds, kbNumber, kbLabel);
+    return routeDocumentsToKbs(docIds, targetsOrKbNum, kbLabel);
   }
 
-  async function routeDocumentsToKb(docIds, kbNumber, kbLabel) {
-    if (!docIds || !docIds.length || !kbNumber) return false;
+  async function routeDocumentsToKbs(docIds, targetsOrKbNum, kbLabel) {
+    const targets = Array.isArray(targetsOrKbNum)
+      ? targetsOrKbNum.filter((t) => t && t.number).map((t) => ({ number: String(t.number), label: t.label || String(t.number) }))
+      : (targetsOrKbNum ? [{ number: String(targetsOrKbNum), label: kbLabel || String(targetsOrKbNum) }] : []);
+    if (!docIds || !docIds.length || !targets.length) return false;
     let okCount = 0;
     let kept = 0;
     let dropped = 0;
-    const unjudgedIds = [];
+    const unjudgedDocIds = new Set();
+    const unjudgedTargets = [];
     const errors = [];
-    for (const docId of docIds) {
-      const resp = await fetch(`/kb/${encodeURIComponent(kbNumber)}/contributions`, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ document: docId }) });
-      const data = await resp.json().catch(() => ({}));
-      if (resp.ok) {
-        okCount += 1;
-        kept += Number(data.kept_statements) || 0;
-        dropped += Number(data.dropped_statements) || 0;
-        state.routedDocIds.add(String(docId));
-      } else if (data && data.error === "worldview_unjudged") {
-        unjudgedIds.push(docId);
-      } else {
-        errors.push(errorTextOf(data.error || `HTTP ${resp.status}`));
+    for (const target of targets) {
+      let targetNeedsJudge = false;
+      for (const docId of docIds) {
+        const resp = await fetch(`/kb/${encodeURIComponent(target.number)}/contributions`, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify({ document: docId }) });
+        const data = await resp.json().catch(() => ({}));
+        if (resp.ok) {
+          okCount += 1;
+          kept += Number(data.kept_statements) || 0;
+          dropped += Number(data.dropped_statements) || 0;
+          const docKey = String(docId);
+          state.routedDocIds.add(docKey);
+          if (!state.routedKbsByDoc.has(docKey)) state.routedKbsByDoc.set(docKey, new Set());
+          state.routedKbsByDoc.get(docKey).add(target.number);
+        } else if (data && data.error === "worldview_unjudged") {
+          unjudgedDocIds.add(String(docId));
+          targetNeedsJudge = true;
+        } else {
+          errors.push(errorTextOf(data.error || `HTTP ${resp.status}`));
+        }
       }
+      if (targetNeedsJudge) unjudgedTargets.push(target);
     }
     if (okCount > 0) {
       // The counts of the firewall: the statements that went in and the fictional statements that stayed out.
-      let msg = tr("synd.route.sent_ok", { count: okCount, kb: kbLabel || kbNumber }) + " " + tr("kb.dlg.contrib_counts", { kept, dropped });
+      const kbSummary = targets.map((t) => t.label || t.number).join(", ");
+      let msg = tr("synd.route.sent_ok", { count: okCount, kb: kbSummary }) + " " + tr("kb.dlg.contrib_counts", { kept, dropped });
       if (dropped > 0) msg += " " + tr("synd.route.projection_notice", { dropped });
       ticker(msg);
       if (window.ClaireUi && typeof window.ClaireUi.toast === "function") window.ClaireUi.toast(msg, dropped > 0 ? "warn" : "ok");
       state.checkedIds.clear();
+      loadRoutableKbs();
       if (window.ClaireSyndicationMediation && typeof window.ClaireSyndicationMediation.load === "function") window.ClaireSyndicationMediation.load();
     }
-    if (unjudgedIds.length > 0) {
-      state.pendingGuardrail = { docIds: unjudgedIds, kbNumber, kbLabel };
+    if (unjudgedDocIds.size > 0) {
+      state.pendingGuardrail = { docIds: Array.from(unjudgedDocIds), targets: unjudgedTargets };
       renderGuardrailBanner();
-      ticker(tr("synd.route.blocked_refused", { kb: kbLabel || kbNumber, reason: errorTextOf("worldview_unjudged") }));
+      ticker(tr("synd.route.blocked_refused", { kb: unjudgedTargets.map((t) => t.label || t.number).join(", "), reason: errorTextOf("worldview_unjudged") }));
     } else if (errors.length > 0) {
       const msg = tr("synd.route.failed", { reason: errors[0] });
       ticker(msg);
@@ -859,25 +961,21 @@
     const specials = [
       { v: "all", icon: ic("inbox"), label: tr("synd.kb.stream.all"), cnt: docs.length, fresh: false },
       { v: "unread", icon: ic("dot"), label: tr("synd.kb.stream.unread"), cnt: unreadCnt, fresh: unreadCnt > 0 },
-      { v: "starred", icon: "★", label: tr("synd.kb.stream.starred"), cnt: starredCnt, fresh: false },
-      { v: "published", icon: ic("megaphone"), label: tr("synd.kb.stream.published"), cnt: publishedCnt, fresh: false },
-      { v: "unrouted", icon: ic("folder-arrow"), label: tr("synd.kb.stream.unrouted"), cnt: unroutedCnt, fresh: false },
-      { v: "dispatches", icon: ic("merge"), label: tr("synd.kb.stream.dispatches"), cnt: dispatchCnt, fresh: false }
+      { v: "starred", icon: "★", label: tr("synd.kb.stream.starred"), cnt: starredCnt, fresh: false }
     ];
+    if (theme.isPersonal) {
+      specials.push(
+        { v: "published", icon: ic("megaphone"), label: tr("synd.kb.stream.published"), cnt: publishedCnt, fresh: false },
+        { v: "unrouted", icon: ic("folder-arrow"), label: tr("synd.kb.stream.unrouted"), cnt: unroutedCnt, fresh: false },
+        { v: "dispatches", icon: ic("merge"), label: tr("synd.kb.stream.dispatches"), cnt: dispatchCnt, fresh: false }
+      );
+    }
     const specEl = document.getElementById("tree-specials");
     if (specEl) {
       specEl.innerHTML = specials.map((s) => {
         const act = state.treeSel.kind === "virtual" && state.treeSel.value === s.v ? "active" : "";
         return `<button type="button" class="tt-tree-item ${act}" data-tree-kind="virtual" data-tree-val="${esc(s.v)}" data-tree-lbl="${esc(s.label)}"><span>${s.icon} ${esc(s.label)}</span><span class="tt-count-pill ${s.fresh ? "fresh" : ""}">${s.cnt}</span></button>`;
       }).join("");
-    }
-
-    const routeKbsEl = document.getElementById("tree-route-kbs");
-    if (routeKbsEl) {
-      const kbs = state.routableKbs || [];
-      routeKbsEl.innerHTML = kbs.length
-        ? kbs.map((k) => `<button type="button" class="tt-tree-item synd-drop-kb" data-drop-kb="${esc(k.number)}" data-drop-kb-label="${esc(k.label)}" data-drop-kb-type="${esc(k.knowledge_type)}" title="${esc(tr("synd.route.drop_hint"))}"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(k.label)}</span><span style="display:inline-flex;align-items:center;gap:4px;flex-shrink:0"><span class="claire-tag ${k.knowledge_type === "fictional" ? "fic" : "acc"}">${esc(tr(k.knowledge_type === "fictional" ? "kb.knowledge_type.fictional" : "kb.knowledge_type.real"))}</span><span class="tt-count-pill">${esc(k.doc_count)}</span></span></button>`).join("")
-        : `<div class="synd-note">${esc(tr("synd.route.no_kbs"))}</div>`;
     }
     renderRefLayersTree();
 
@@ -915,31 +1013,6 @@
         state.treeSel = { kind, value, label: btn.getAttribute("data-tree-lbl") };
         state.pubFilter = (kind === "virtual" && value === "published") ? "published" : "all";
         renderAll();
-      });
-    });
-
-    document.querySelectorAll("[data-drop-kb]").forEach((btn) => {
-      const kbNum = btn.getAttribute("data-drop-kb");
-      const kbLbl = btn.getAttribute("data-drop-kb-label") || kbNum;
-      btn.addEventListener("dragover", (ev) => { ev.preventDefault(); btn.classList.add("is-dragover"); });
-      btn.addEventListener("dragleave", () => btn.classList.remove("is-dragover"));
-      btn.addEventListener("drop", (ev) => {
-        ev.preventDefault();
-        btn.classList.remove("is-dragover");
-        let ids = [];
-        try {
-          const parsed = JSON.parse(ev.dataTransfer.getData("text/plain") || "[]");
-          ids = Array.isArray(parsed) ? parsed : [String(parsed)];
-        } catch (_) {
-          const raw = ev.dataTransfer.getData("text/plain");
-          if (raw) ids = [raw];
-        }
-        ids = ids.filter(Boolean);
-        if (ids.length) routeDocumentsToKb(ids, kbNum, kbLbl);
-      });
-      btn.addEventListener("click", () => {
-        const ids = state.checkedIds.size > 0 ? Array.from(state.checkedIds) : (state.selectedDocId ? [state.selectedDocId] : []);
-        if (ids.length) routeDocumentsToKb(ids, kbNum, kbLbl);
       });
     });
 
@@ -1092,6 +1165,38 @@
     });
   }
 
+  function entityWorldviewLabel(ent) {
+    if (!ent) return "";
+    if (ent.mixed) return tr("worldview.unit.mixed");
+    if (ent.worldview === "real") return tr("worldview.unit.real");
+    if (ent.worldview === "fictional") return tr("worldview.unit.fictional");
+    return "";
+  }
+
+  function readerWorldviewHtml(theme, doc) {
+    const counts = doc && doc.statementCounts && typeof doc.statementCounts === "object" ? doc.statementCounts : null;
+    const real = counts ? (Number(counts.real) || 0) : 0;
+    const fictional = counts ? (Number(counts.fictional) || 0) : 0;
+    const unjudged = counts ? (Number(counts.unjudged) || 0) : 0;
+    const total = real + fictional + unjudged;
+    let kind = "";
+    if (total > 0) {
+      if (real > 0 && fictional > 0) kind = "mixed";
+      else if (real > 0) kind = "real";
+      else if (fictional > 0) kind = "fictional";
+      else kind = "unjudged";
+    } else if (theme && theme.isShared && (theme.knowledgeType === "real" || theme.knowledgeType === "fictional")) {
+      kind = theme.knowledgeType;
+    } else {
+      return "";
+    }
+    const labelKey = kind === "unjudged" ? "synd.kb.reader.worldview_unjudged" : `worldview.unit.${kind}`;
+    const countsHtml = (total > 0 && window.ClaireUi && typeof window.ClaireUi.statementCountsHtml === "function")
+      ? window.ClaireUi.statementCountsHtml(counts)
+      : "";
+    return `<span class="synd-reader-wv" data-reader-worldview="${esc(kind)}"><span class="synd-reader-wv-label">${esc(tr("synd.kb.reader.worldview_label"))}</span><strong class="synd-reader-wv-kind" data-reader-worldview-kind="${esc(kind)}">${esc(tr(labelKey))}</strong>${countsHtml ? `<span class="synd-reader-wv-sep" aria-hidden="true">·</span>${countsHtml}` : ""}</span>`;
+  }
+
   function buildReaderHtml(doc) {
     const theme = curTheme();
     const docView = window.ClaireDocView;
@@ -1130,7 +1235,12 @@
       : bodyHtml;
 
     const entities = doc.entities || [];
-    const entChips = entities.map((ent) => `<button type="button" class="doc-ent-chip tt-entity-chip resolved" data-filter-entity="${esc(ent.name)}"${ent.id ? ` data-ent-id="${esc(ent.id)}"` : ""} title="${esc(tr("synd.kb.entity_filter_title"))}">[[${esc(ent.name)}]] <small style="opacity:0.8">(${esc(ent.type || "Concept")})</small></button>`).join("");
+    const entChips = entities.map((ent) => {
+      const wvLbl = entityWorldviewLabel(ent);
+      const entMeta = wvLbl ? `${ent.type || "Concept"} · ${wvLbl}` : (ent.type || "Concept");
+      const wvAttr = ent.mixed ? ' data-entity-worldview="mixed"' : (ent.worldview ? ` data-entity-worldview="${esc(ent.worldview)}"` : "");
+      return `<button type="button" class="doc-ent-chip tt-entity-chip resolved" data-filter-entity="${esc(ent.name)}"${ent.id ? ` data-ent-id="${esc(ent.id)}"` : ""}${wvAttr} title="${esc(tr("synd.kb.entity_filter_title"))}">[[${esc(ent.name)}]] <small style="opacity:0.8">(${esc(entMeta)})</small></button>`;
+    }).join("");
     const sourceTags = doc.sourceTags || [];
     const tagChips = sourceTags.map((tag) => `<span class="doc-tag-chip tt-entity-chip candidate">#${esc(tag)}</span>`).join("");
 
@@ -1145,6 +1255,9 @@
 
     const dispatchBtn = hasOtherTheme()
       ? `<button type="button" class="tt-btn" data-open-dispatch="${esc(doc.id)}" title="${esc(tr("synd.kb.dispatch.action_title"))}">${ic("folder-arrow")} ${esc(tr("synd.kb.dispatch.action"))}</button>`
+      : "";
+    const contributeBtn = (theme.isPersonal && (state.routableKbs || []).length > 0)
+      ? `<button type="button" class="tt-btn" id="btn-reader-contribute-kb" popovertarget="pop-contribute-kb" data-contribute-doc="${esc(doc.id)}" title="${esc(tr("synd.route.quick_title"))}">${ic("merge")} ${esc(tr("synd.route.reader_btn"))} ▾</button>`
       : "";
 
     const titleHtml = webUrl(doc.url)
@@ -1169,6 +1282,7 @@
           <div class="doc-sub-context tt-art-meta">
             <span><strong>${esc(theme.label)}</strong> · ${esc(tr("synd.kb.reader.author"))}: ${esc(doc.author)} · ${esc(doc.timeAgo)} · ${esc(tr("synd.kb.reader.type"))}: <code>${esc((doc.sourceType || "web").toUpperCase())}</code></span>
           </div>
+          ${readerWorldviewHtml(theme, doc) ? `<div class="synd-reader-wv-row">${readerWorldviewHtml(theme, doc)}</div>` : ""}
           ${docMetaHtml}
         </header>
 
@@ -1179,6 +1293,7 @@
           </div>
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
             ${dispatchBtn}
+            ${contributeBtn}
             ${publishButtonHtml(theme, doc)}
           </div>
         </div>
@@ -1388,11 +1503,7 @@
           } else if (state.listStyle === "roomy") {
             summaryHtml = `<p class="tt-card-snippet is-full cb-prose"${langAttr(doc.summary_language || doc.lang)}>${esc(doc.summary || "")}</p>`;
           }
-          const quickRouteBtn = (theme.isPersonal && (state.routableKbs || []).length)
-            ? `<button type="button" data-quick-route-doc="${esc(doc.id)}" class="tt-btn synd-mini" title="${esc(tr("synd.route.quick_title"))}">${esc(tr("synd.route.quick_btn"))}</button>`
-            : "";
-
-          return `<article class="tt-card-row ${doc.unread ? "is-unread" : ""} ${isSel ? "is-selected" : ""}" data-card-id="${esc(doc.id)}" draggable="true" data-drag-doc-id="${esc(doc.id)}">
+          return `<article class="tt-card-row ${doc.unread ? "is-unread" : ""} ${isSel ? "is-selected" : ""}" data-card-id="${esc(doc.id)}">
             <div class="tt-card-topbar">
               <div class="tt-card-meta-left">
                 <input type="checkbox" class="tt-row-check" data-check-id="${esc(doc.id)}" ${checked} aria-label="${esc(tr("synd.kb.row.select", { title: doc.title }))}"/>
@@ -1412,7 +1523,6 @@
             <div class="tt-card-bottom">
               <div class="tt-card-tags">${entChips || `<span style="font-size:11px;color:var(--muted)">${esc(tr("synd.kb.row.entity_count", { count: doc.entityCount || 0 }))}</span>`}</div>
               <div class="tt-card-actions">
-                ${quickRouteBtn}
                 ${hasOtherTheme() ? `<button type="button" data-quick-dispatch="${esc(doc.id)}" class="tt-btn" style="height:23px;padding:0 7px;font-size:11px" title="${esc(tr("synd.kb.dispatch.action"))}">${ic("folder-arrow")} ${esc(tr("synd.kb.row.dispatch_short"))}</button>` : ""}
                 ${webUrl(doc.url) ? `<a class="tt-ext-link" href="${esc(webUrl(doc.url))}" target="_blank" rel="noopener noreferrer" title="${esc(tr("synd.kb.row.open_new_tab"))}">↗</a>` : ""}
               </div>
@@ -1421,10 +1531,7 @@
         }
 
         const excerptHtml = prefs.showExcerpt ? `<span class="tt-flat-excerpt">— ${esc(doc.summary || "")}</span>` : "";
-        const quickRouteFlat = (theme.isPersonal && (state.routableKbs || []).length)
-          ? `<button type="button" class="tt-btn synd-mini" data-quick-route-doc="${esc(doc.id)}" title="${esc(tr("synd.route.quick_title"))}">${esc(tr("synd.route.quick_btn"))}</button>`
-          : "";
-        return `<div class="tt-row-wrap ${doc.unread ? "is-unread" : ""} ${isSel ? "is-selected" : ""}" data-row-id="${esc(doc.id)}" draggable="true" data-drag-doc-id="${esc(doc.id)}">
+        return `<div class="tt-row-wrap ${doc.unread ? "is-unread" : ""} ${isSel ? "is-selected" : ""}" data-row-id="${esc(doc.id)}">
           <div class="tt-flat-row" data-click-row="${esc(doc.id)}">
             <input type="checkbox" class="tt-row-check" data-check-id="${esc(doc.id)}" ${checked} aria-label="${esc(tr("synd.kb.row.select", { title: doc.title }))}"/>
             <button type="button" class="tt-icon-btn ${doc.starred ? "starred" : ""}" data-star-id="${esc(doc.id)}" title="${esc(tr("synd.kb.row.star"))}">${doc.starred ? "★" : "☆"}</button>
@@ -1437,7 +1544,6 @@
               ${excerptHtml}
             </div>
             <div class="tt-flat-right">
-              ${quickRouteFlat}
               <span class="tt-feed-pill proto-rss">${esc(srcLabel)}</span>
               <span class="tt-flat-time">${esc(doc.timeAgo)}</span>
               ${webUrl(doc.url) ? `<a class="tt-ext-link" href="${esc(webUrl(doc.url))}" target="_blank" rel="noopener noreferrer" title="${esc(tr("synd.kb.row.open_source"))}">→</a>` : ""}
@@ -1516,12 +1622,11 @@
   function openDispatchModal(docId) {
     const theme = curTheme();
     const doc = (theme.documents || []).find((x) => x.id === docId);
-    if (!doc || !hasOtherTheme()) return;
+    const targets = personalThemes().filter((t) => String(t.id) !== String(theme.id));
+    if (!doc || theme.isShared || !targets.length) return;
     const modal = document.getElementById("modal-dispatch");
     const body = document.getElementById("modal-dispatch-body");
     if (!modal || !body) return;
-
-    const targets = Object.values(THEMES).filter((t) => String(t.id) !== String(theme.id));
     const targetOptions = targets.map((t) => `<option value="${esc(t.id)}">${esc(themeOptionLabel(t))}</option>`).join("");
 
     body.innerHTML = `
@@ -1937,6 +2042,115 @@
     });
   });
 
+  function syncContributePopoverState(pop) {
+    if (!pop) return;
+    const inputs = Array.from(pop.querySelectorAll("input[data-contrib-kb-check]"));
+    const checked = inputs.filter((inp) => inp.checked);
+    const realChecked = checked.filter((inp) => inp.getAttribute("data-contrib-kb-type") === "real");
+    const ficChecked = checked.filter((inp) => inp.getAttribute("data-contrib-kb-type") === "fictional");
+    const hasConflict = realChecked.length > 0 && ficChecked.length > 0;
+    const lockNote = pop.querySelector("[data-contrib-lock-note]");
+    const conflictEl = pop.querySelector('[data-contrib-conflict="1"]');
+    const submitBtn = pop.querySelector("#btn-contribute-kb-submit");
+
+    inputs.forEach((inp) => {
+      const already = inp.getAttribute("data-already-contributed") === "1";
+      const type = inp.getAttribute("data-contrib-kb-type");
+      if (already) {
+        inp.disabled = true;
+        inp.removeAttribute("data-worldview-locked");
+      } else if (hasConflict) {
+        if (inp.checked) {
+          inp.disabled = false;
+          inp.removeAttribute("data-worldview-locked");
+        } else {
+          inp.disabled = true;
+          inp.setAttribute("data-worldview-locked", "1");
+        }
+      } else if (realChecked.length > 0 && type === "fictional" && !inp.checked) {
+        inp.disabled = true;
+        inp.setAttribute("data-worldview-locked", "1");
+      } else if (ficChecked.length > 0 && type === "real" && !inp.checked) {
+        inp.disabled = true;
+        inp.setAttribute("data-worldview-locked", "1");
+      } else {
+        inp.disabled = false;
+        inp.removeAttribute("data-worldview-locked");
+      }
+      const row = inp.closest(".synd-contrib-pop-row");
+      if (row) row.classList.toggle("is-disabled", inp.disabled);
+    });
+
+    if (conflictEl) conflictEl.hidden = !hasConflict;
+    if (lockNote) {
+      if (!hasConflict && realChecked.length > 0) {
+        lockNote.textContent = tr("synd.route.worldview_lock_real");
+        lockNote.hidden = false;
+      } else if (!hasConflict && ficChecked.length > 0) {
+        lockNote.textContent = tr("synd.route.worldview_lock_fictional");
+        lockNote.hidden = false;
+      } else {
+        lockNote.textContent = "";
+        lockNote.hidden = true;
+      }
+    }
+    if (submitBtn) {
+      submitBtn.disabled = checked.length === 0 || hasConflict;
+      submitBtn.textContent = checked.length > 0 ? tr("synd.route.picker_submit", { count: checked.length }) : tr("synd.route.picker_submit_empty");
+    }
+  }
+
+  function positionContributePopoverFallback(pop) {
+    if (typeof CSS !== "undefined" && CSS.supports && CSS.supports("position-area", "block-end")) return;
+    const anchor = document.getElementById("btn-reader-contribute-kb");
+    if (!anchor) return;
+    const rect = anchor.getBoundingClientRect();
+    const popW = pop.offsetWidth || 320;
+    const left = Math.max(8, Math.min(window.innerWidth - popW - 8, rect.right - popW));
+    const top = Math.max(8, Math.min(window.innerHeight - 240, rect.bottom + 4));
+    pop.style.position = "fixed";
+    pop.style.margin = "0";
+    pop.style.left = `${left}px`;
+    pop.style.top = `${top}px`;
+  }
+
+  function populateContributePopover(docId) {
+    const pop = document.getElementById("pop-contribute-kb");
+    if (!pop) return;
+    pop.dataset.docId = String(docId || "");
+    const kbs = state.routableKbs || [];
+    const routedSet = state.routedKbsByDoc.get(String(docId || "")) || new Set();
+    const rowsHtml = kbs.map((k) => {
+      const num = String(k.number);
+      const type = k.knowledge_type === "fictional" ? "fictional" : "real";
+      const already = routedSet.has(num);
+      const typeLabel = tr(type === "fictional" ? "kb.knowledge_type.fictional" : "kb.knowledge_type.real");
+      return `<label class="synd-contrib-pop-row${already ? " is-disabled" : ""}">
+        <span class="synd-contrib-pop-left">
+          <input type="checkbox" data-contrib-kb-check="${esc(num)}" data-contrib-kb-type="${esc(type)}"${already ? ' data-already-contributed="1" disabled' : ""}/>
+          <span class="synd-contrib-pop-name">${esc(k.label)}</span>
+        </span>
+        <span class="synd-contrib-pop-meta">
+          <span>${esc(typeLabel)}</span>
+          ${already ? `<span class="synd-contrib-pop-status">${esc(tr("synd.route.already_contributed"))}</span>` : ""}
+        </span>
+      </label>`;
+    }).join("");
+    const theme = curTheme();
+    const doc = (theme.documents || []).find((x) => String(x.id) === String(docId || "")) || null;
+    const docWvHtml = doc ? readerWorldviewHtml(theme, doc) : "";
+    pop.innerHTML = `<div class="synd-contrib-pop-head">${esc(tr("synd.route.picker_title"))}</div>
+      ${docWvHtml ? `<div class="synd-contrib-pop-doc-wv">${docWvHtml}</div>` : ""}
+      <div class="synd-contrib-pop-list">${rowsHtml}</div>
+      <div class="synd-contrib-pop-note" data-contrib-lock-note hidden></div>
+      <div class="synd-contrib-pop-alert" role="alert" data-contrib-conflict="1" hidden>${esc(tr("synd.route.worldview_conflict"))}</div>
+      <div class="synd-contrib-pop-foot">
+        <button type="button" class="tt-btn" data-contrib-cancel="1">${esc(tr("common.action.cancel"))}</button>
+        <button type="button" id="btn-contribute-kb-submit" class="tt-btn tt-btn-pri" disabled>${esc(tr("synd.route.picker_submit_empty"))}</button>
+      </div>`;
+    syncContributePopoverState(pop);
+  }
+
   function bindStreamAndReaderEvents() {
     document.querySelectorAll("[data-check-id]").forEach((chk) => {
       chk.addEventListener("click", (e) => e.stopPropagation());
@@ -1945,30 +2159,6 @@
         if (e.target.checked) state.checkedIds.add(id); else state.checkedIds.delete(id);
         renderTopBar();
         renderBatchBar();
-      });
-    });
-
-    document.querySelectorAll("[data-drag-doc-id]").forEach((el) => {
-      el.addEventListener("dragstart", (ev) => {
-        const docId = el.getAttribute("data-drag-doc-id");
-        const ids = (state.checkedIds.size > 0 && state.checkedIds.has(docId)) ? Array.from(state.checkedIds) : [docId];
-        if (ev.dataTransfer) {
-          ev.dataTransfer.setData("text/plain", JSON.stringify(ids));
-          ev.dataTransfer.effectAllowed = "copy";
-        }
-      });
-    });
-
-    document.querySelectorAll("[data-quick-route-doc]").forEach((btn) => {
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        const docId = btn.getAttribute("data-quick-route-doc");
-        const kbs = state.routableKbs || [];
-        if (!docId || !kbs.length) return;
-        const onestopSel = document.getElementById("synd-onestop-target");
-        const chosenNum = (onestopSel && onestopSel.value) || kbs[0].number;
-        const chosenKb = kbs.find((k) => String(k.number) === String(chosenNum)) || kbs[0];
-        routeDocumentsToKb([docId], chosenKb.number, chosenKb.label);
       });
     });
 
@@ -2100,7 +2290,9 @@
           label: String(n.label || n.name || n.id || "").trim(),
           name: String(n.label || n.name || n.id || "").trim(),
           type: n.group || n.type || "Concept",
-          aliases: Array.isArray(n.aliases) ? n.aliases : []
+          aliases: Array.isArray(n.aliases) ? n.aliases : [],
+          worldview: n.worldview === "real" || n.worldview === "fictional" ? n.worldview : null,
+          mixed: Boolean(n.mixed)
         })).filter((e) => e.name);
         doc.entityCount = doc.entities.length;
       }
@@ -2118,10 +2310,13 @@
     state.loading = true;
     renderStreamAndReader();
     try {
+      const dispPromise = theme.isShared
+        ? Promise.resolve(null)
+        : fetch(apiUrlFor("syndication.dispatches", null, { kb_id: theme.id }), { headers: { Accept: "application/json" } });
       const [gResp, dResp, dispResp] = await Promise.all([
         fetch(apiUrlFor("kb.graph", null, null, state.themeId), { headers: { Accept: "application/json" } }),
         fetch(apiUrlFor("kb.documents", null, null, state.themeId), { headers: { Accept: "application/json" } }),
-        fetch(apiUrlFor("syndication.dispatches", null, { kb_id: theme.id }), { headers: { Accept: "application/json" } })
+        dispPromise
       ]);
 
       if (gResp.ok) {
@@ -2162,7 +2357,9 @@
         }));
       }
 
-      if (dispResp.ok) {
+      if (theme.isShared) {
+        theme.dispatches = [];
+      } else if (dispResp && dispResp.ok) {
         const dispJson = await dispResp.json();
         theme.dispatches = Array.isArray(dispJson.dispatches) ? dispJson.dispatches : [];
       }
@@ -2229,8 +2426,65 @@
     if (themeSel) {
       themeSel.addEventListener("change", (e) => {
         selectTheme(e.target.value);
+        syncKbUrlParam(state.themeId);
+        syncOneStopTargetSelect();
         syncLiveThemeDb();
         loadReferenceLayers();
+      });
+    }
+
+    const onestopTarget = document.getElementById("synd-onestop-target");
+    if (onestopTarget) {
+      onestopTarget.addEventListener("change", (e) => {
+        const val = String(e.target.value || "");
+        const nextKey = val
+          ? (Object.keys(THEMES).find((k) => THEMES[k] && !THEMES[k].isPersonal && String(THEMES[k].number) === val) || val)
+          : personalThemeKey();
+        if (!THEMES[String(nextKey)]) return;
+        selectTheme(nextKey);
+        syncKbUrlParam(state.themeId);
+        renderTopBar();
+        syncOneStopTargetSelect();
+        syncLiveThemeDb();
+        loadReferenceLayers();
+      });
+    }
+
+    const contribPop = document.getElementById("pop-contribute-kb");
+    if (contribPop) {
+      const openPopulate = () => {
+        const btn = document.getElementById("btn-reader-contribute-kb");
+        const docId = (btn && btn.getAttribute("data-contribute-doc")) || state.selectedDocId || "";
+        populateContributePopover(docId);
+        positionContributePopoverFallback(contribPop);
+      };
+      contribPop.addEventListener("beforetoggle", (ev) => {
+        if (ev.newState === "open") openPopulate();
+      });
+      contribPop.addEventListener("toggle", (ev) => {
+        if (ev.newState === "open") positionContributePopoverFallback(contribPop);
+      });
+      contribPop.addEventListener("change", (ev) => {
+        if (ev.target && ev.target.matches("input[data-contrib-kb-check]")) syncContributePopoverState(contribPop);
+      });
+      contribPop.addEventListener("click", async (ev) => {
+        if (ev.target.closest("[data-contrib-cancel]")) {
+          try { contribPop.hidePopover(); } catch (_) {}
+          return;
+        }
+        const submitBtn = ev.target.closest("#btn-contribute-kb-submit");
+        if (!submitBtn || submitBtn.disabled) return;
+        const docId = contribPop.dataset.docId || state.selectedDocId || "";
+        const checked = Array.from(contribPop.querySelectorAll("input[data-contrib-kb-check]:checked"));
+        if (!docId || !checked.length) return;
+        const targets = checked.map((inp) => {
+          const num = inp.getAttribute("data-contrib-kb-check");
+          const kb = (state.routableKbs || []).find((k) => String(k.number) === String(num));
+          return { number: num, label: kb ? kb.label : num };
+        });
+        submitBtn.disabled = true;
+        await routeDocumentsToKbs([docId], targets);
+        try { contribPop.hidePopover(); } catch (_) {}
       });
     }
 
@@ -2259,7 +2513,7 @@
         const sel = document.getElementById("synd-batch-target");
         const kbNum = sel ? sel.value : "";
         const kb = (state.routableKbs || []).find((k) => String(k.number) === String(kbNum));
-        if (kbNum && state.checkedIds.size > 0) routeDocumentsToKb(Array.from(state.checkedIds), kbNum, kb ? kb.label : kbNum);
+        if (kbNum && state.checkedIds.size > 0) routeDocumentsToKbs(Array.from(state.checkedIds), [{ number: kbNum, label: kb ? kb.label : kbNum }]);
         return;
       }
       if (e.target.closest("#synd-batch-clear-btn")) {
@@ -2271,7 +2525,7 @@
       if (guardBtn && state.pendingGuardrail) {
         guardBtn.disabled = true;
         guardBtn.setAttribute("aria-busy", "true");
-        judgeDocsAndRoute(state.pendingGuardrail.docIds, state.pendingGuardrail.kbNumber, state.pendingGuardrail.kbLabel).then((ok) => {
+        judgeDocsAndRoute(state.pendingGuardrail.docIds, state.pendingGuardrail.targets).then((ok) => {
           if (!ok && guardBtn.isConnected) {
             guardBtn.disabled = false;
             guardBtn.removeAttribute("aria-busy");
@@ -2339,7 +2593,12 @@
             setOneStopStepState({ fetch: "done", extract: "done", contrib: "warn" });
             showOneStopStatus(tr("synd.onestop.contrib_failed", { reason: errorTextOf(data.contribution_error) }), "warn");
           } else if (data.contribution_number) {
-            state.routedDocIds.add(String(data.document_id));
+            const docKey = String(data.document_id);
+            state.routedDocIds.add(docKey);
+            if (targetKb) {
+              if (!state.routedKbsByDoc.has(docKey)) state.routedKbsByDoc.set(docKey, new Set());
+              state.routedKbsByDoc.get(docKey).add(String(targetKb));
+            }
             setOneStopStepState({ fetch: "done", extract: "done", contrib: "done" });
             const stLbl = (window.ClaireKbDialogs && typeof window.ClaireKbDialogs.stateLabel === "function") ? window.ClaireKbDialogs.stateLabel(data.contribution_state || "pending") : String(data.contribution_state || "pending");
             // The counts of the firewall of the copy: the statements that went in and the fictional statements that stayed out (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 9).
@@ -2811,10 +3070,13 @@
     syncRoutableKbs(list) {
       if (!Array.isArray(list) || !list.length) return;
       if (!state.routableKbs.length) {
-        state.routableKbs = list.map((k) => ({ number: String(k.number), label: k.label || String(k.number), knowledge_type: k.knowledge_type === "fictional" ? "fictional" : "real", doc_count: Number(k.doc_count || 0) }));
+        state.routableKbs = list.map((k) => ({ id: k.id, number: String(k.number), label: k.label || String(k.number), knowledge_type: k.knowledge_type === "fictional" ? "fictional" : "real", doc_count: Number(k.doc_count || 0) }));
+        mergeSharedKbsIntoThemes(state.routableKbs);
         syncOneStopTargetSelect();
+        renderTopBar();
         renderTree();
         renderBatchBar();
+        renderStreamAndReader();
       }
     },
     onRender: null,

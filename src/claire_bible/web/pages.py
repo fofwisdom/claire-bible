@@ -333,16 +333,6 @@ def _render_syndication_bundle(bundle_html: str, settings: Any = None, *, includ
             pass
 
     theme_mode = "multi"
-    from claire.store.knowledge_base import get_kb_manager
-
-    tm = get_kb_manager(s)
-    raw_themes = tm.list_kbs(include_private=include_private, host=host)
-    if is_network_mode and caller_account_id is not None:
-        raw_themes = [t_item for t_item in raw_themes if getattr(t_item, "account_id", 1) == caller_account_id]
-    themes_list = [t_item.to_dict() for t_item in raw_themes]
-    themes_json = _json.dumps(themes_list, ensure_ascii=False)
-    themes_json_safe = themes_json.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
-    active_kb_id = str(kb_id if kb_id is not None else (themes_list[0]["id"] if themes_list else 0))
     safe_scope = _html.escape(str(auth_scope or "owner"), quote=True)
     bootstrap: dict[str, str] | None = None
     if request is not None:
@@ -350,10 +340,12 @@ def _render_syndication_bundle(bundle_html: str, settings: Any = None, *, includ
 
         bootstrap = shell_bootstrap(request)
     raw_storage_key = (bootstrap or {}).get("storage-key", "anon")
+    joined_kb_ids: set[int] = set()
     if caller_account_id is not None and getattr(s, "db_file", None):
         try:
             from claire.store import accounts as accounts_store
             from claire.store import db as dbm
+            from claire.store import kb_collab
 
             conn = dbm.connect_existing(s.db_file, readonly=True)
             try:
@@ -361,12 +353,40 @@ def _render_syndication_bundle(bundle_html: str, settings: Any = None, *, includ
                 if raw_storage_key == "anon":
                     raw_storage_key = f"a{acc.public_id}"
                 account_username = acc.username
+                if is_network_mode:
+                    joined_kb_ids = set(kb_collab.account_memberships(conn, int(caller_account_id), state="active"))
             finally:
                 conn.close()
         except Exception:
             pass
     storage_key = _html.escape(raw_storage_key, quote=True)
     home_url = _html.escape(f"/@{account_username}/", quote=True) if (is_network_mode and account_username) else None
+
+    from claire.store.knowledge_base import get_kb_manager
+
+    tm = get_kb_manager(s)
+    raw_themes = tm.list_kbs(include_private=include_private, host=host)
+    if is_network_mode and caller_account_id is not None:
+        # Include caller-owned KBs first, then active joined shared KBs; exclude unjoined shared KBs.
+        owned_kbs = sorted(
+            (t_item for t_item in raw_themes if getattr(t_item, "account_id", 1) == caller_account_id),
+            key=lambda t_item: (0 if getattr(t_item, "is_personal", False) else 1, int(getattr(t_item, "id", 0))),
+        )
+        joined_kbs = [
+            t_item
+            for t_item in raw_themes
+            if getattr(t_item, "is_shared", False) and int(getattr(t_item, "id", -1)) in joined_kb_ids
+        ]
+        raw_themes = [*owned_kbs, *joined_kbs]
+    else:
+        raw_themes = sorted(
+            raw_themes,
+            key=lambda t_item: (0 if getattr(t_item, "is_personal", False) else 1, int(getattr(t_item, "id", 0))),
+        )
+    themes_list = [t_item.to_dict() for t_item in raw_themes]
+    themes_json = _json.dumps(themes_list, ensure_ascii=False)
+    themes_json_safe = themes_json.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+    active_kb_id = str(kb_id if kb_id is not None else (themes_list[0]["id"] if themes_list else 0))
 
     viewer_account_id: int | None = caller_account_id
     if request is not None:

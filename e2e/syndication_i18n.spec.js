@@ -28,6 +28,13 @@ test('the knowledge base view of /syndication shows English text for an English 
 
   // The reader controls of a document.
   await page.locator('#headlines-container [data-click-row]').first().click();
-  await expect(page.locator('[data-open-dispatch]')).toContainText('Send to another theme');
+  const contribBtn = page.locator('#btn-reader-contribute-kb');
+  await expect(contribBtn).toContainText('Contribute to KB');
+  await contribBtn.click();
+  const contribPop = page.locator('#pop-contribute-kb');
+  await expect(contribPop).toBeVisible();
+  expect(HANGUL.test(await contribPop.textContent())).toBe(false);
+  await contribPop.locator('[data-contrib-cancel="1"]').click();
+  await expect(contribPop).toBeHidden();
   await expect(page.locator('[data-open-publish]')).toHaveText(/^\s*Publish\s*$/);
 });

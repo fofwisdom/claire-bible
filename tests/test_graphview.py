@@ -655,12 +655,17 @@ def test_rendered_document_uses_format_neutral_class_and_justifies_top_level_par
 
     for html in (main_html, _SHARED_HTML):
         assert 'class="doc-content' in html
-        assert ".cb-prose,\n.cb-prose [lang] {\n  --cb-prose-indent: 0;\n  --cb-prose-hyphens: none;\n  --cb-prose-justify: inter-word;\n}" in html
-        assert ".cb-prose:is(:lang(ko), :lang(ja)),\n.cb-prose :is(:lang(ko), :lang(ja)) {\n  --cb-prose-indent: 1em;\n  --cb-prose-hyphens: none;\n}" in html
-        assert ".cb-prose:is(:lang(zh), :lang(zh-Hans), :lang(zh-Hant)),\n.cb-prose :is(:lang(zh), :lang(zh-Hans), :lang(zh-Hant)) {\n  --cb-prose-indent: 2em;\n  --cb-prose-hyphens: none;\n}" in html
-        assert '.cb-prose[lang=""] {\n  --cb-prose-indent: 0;\n  --cb-prose-hyphens: none;\n  --cb-prose-justify: inter-word;\n}' in html
+        assert ".cb-prose,\n.cb-prose [lang] {\n  --cb-prose-indent: 0;\n  --cb-prose-cont-indent: 0;\n  --cb-prose-hyphens: none;\n  --cb-prose-justify: inter-word;\n}" in html
+        assert ".cb-prose:is(:lang(ko), :lang(ja)),\n.cb-prose :is(:lang(ko), :lang(ja)) {\n  --cb-prose-indent: 1em;\n  --cb-prose-cont-indent: 1em;\n  --cb-prose-hyphens: none;\n}" in html
+        assert ".cb-prose:is(:lang(zh), :lang(zh-Hans), :lang(zh-Hant)),\n.cb-prose :is(:lang(zh), :lang(zh-Hans), :lang(zh-Hant)) {\n  --cb-prose-indent: 2em;\n  --cb-prose-cont-indent: 2em;\n  --cb-prose-hyphens: none;\n}" in html
+        assert "--cb-prose-indent: 0;\n  --cb-prose-cont-indent: 1.5em;" in html
+        assert '.cb-prose[lang=""] {\n  --cb-prose-indent: 0;\n  --cb-prose-cont-indent: 0;\n  --cb-prose-hyphens: none;\n  --cb-prose-justify: inter-word;\n}' in html
         assert ".cb-prose p {\n  text-align: justify;\n  text-align-last: start;\n  text-justify: var(--cb-prose-justify);\n  text-indent: var(--cb-prose-indent);\n  hyphens: var(--cb-prose-hyphens);\n}" in html
+        assert ".cb-prose p + p {\n  text-indent: var(--cb-prose-cont-indent);\n}" in html
+        assert ".cb-prose p:has(> img:only-child) + p,\n.cb-prose p:has(> a:only-child > img:only-child) + p {\n  text-indent: var(--cb-prose-indent);\n}" in html
         assert ".cb-prose p:has(> img:only-child),\n.cb-prose p:has(> a:only-child > img:only-child)," in html
+        assert ".cb-prose a[href] {\n  overflow-wrap: anywhere;\n}" in html
+        assert ".cb-prose a.cb-prose-url {\n  word-break: break-all;\n  hyphens: none;\n}" in html
         assert ".doc-content > p{text-align:justify" not in html
         assert 'class="md"' not in html
         assert ".md{" not in html

@@ -5336,13 +5336,14 @@ def create_app(
             kb_label = _t("home.kb_summary.title")
             kb_stats_html = ""
 
+        from . import usercontent
         from ..translation.detect import normalize_bcp47
 
         ssr_items = timeline_data.get("items") or []
         if ssr_items:
             ssr_timeline_html = "".join(
                 f'<article class="uh-post"><div class="uh-post-meta"><span class="uh-post-author">{html.escape(display_name)}</span><span>{html.escape(handle)}</span></div>'
-                f'<div class="uh-post-body cb-prose" lang="{html.escape(normalize_bcp47(item.get("language")) or "", quote=True)}">{item["content_html"]}</div></article>'
+                f'<div class="uh-post-body cb-prose" lang="{html.escape(normalize_bcp47(item.get("language")) or "", quote=True)}">{usercontent.mark_bare_url_links(item["content_html"])}</div></article>'
                 for item in ssr_items
             )
         else:
@@ -8106,10 +8107,11 @@ def create_app(
         # The row is made here with escaped values and http(s) addresses only; the rest of the note goes through nh3 as before.
         row = lead_mentions_html(lead, label=_t("post.mention.row_label"))
         # The body element names the language of the note for browsers and assistive technology, or lang="" to isolate unlabelled notes from <html lang>. The script of the page changes it while a translation shows (silvercord_opinions.js).
+        from . import usercontent
         from ..translation.detect import normalize_bcp47
 
         lang_attr = f' lang="{html.escape(normalize_bcp47(note.language) or "", quote=True)}"'
-        body = f'<div class="ni-body cb-prose" id="ni-body"{lang_attr}>{nh3.clean(rest if lead else note.content_html)}</div>'
+        body = f'<div class="ni-body cb-prose" id="ni-body"{lang_attr}>{usercontent.mark_bare_url_links(nh3.clean(rest if lead else note.content_html))}</div>'
         if note.sensitive:
             # ``data-cw-template`` is the text of the content warning with the slot of the summary: the script of the page puts the translated summary into it.
             body = f'<details class="ni-cw" data-cw-template="{html.escape(_t("home.timeline.cw_prefix", summary="{summary}"), quote=True)}"><summary>{html.escape(_t("home.timeline.cw_prefix", summary=note.summary or ""))}</summary>{body}</details>'

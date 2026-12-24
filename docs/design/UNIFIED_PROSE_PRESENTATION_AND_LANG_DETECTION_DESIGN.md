@@ -32,10 +32,11 @@ This specification defines four coordinated architectural decisions (`D1`–`D4`
   - **Zero backfill**: Existing stored documents, renditions, notes, timeline items, opinions, and feed items with `NULL`/empty `lang` MUST NOT be backfilled by migrations or read queries; they stay `None` (`lang=""`) and receive universal neutral rules.
 
 - **`D4` — Language Profiles & Baseline Widely Available Selectors**:
-  - **Korean (`ko`) & Japanese (`ja`)**: `text-indent: 1em`, `hyphens: none`.
-  - **Chinese (`zh`, `zh-Hans`, `zh-Hant`)**: `text-indent: 2em`, `hyphens: none`.
-  - **English & Western European Latin (`en`, `fr`, `de`, `es`, `pt`, `it`, `nl`, `ca`, `gl`, `da`, `sv`, `nb`, `nn`, `no`, `fi`, `is`, `ga`, `cy`, `eu`)**: `text-indent: 0`, `hyphens: auto`.
-  - **Universal neutral fallback (`lang=""` or unlisted language)**: `text-indent: 0`, `hyphens: none`, `text-justify: inter-word`, `text-align: justify`, `text-align-last: start`, `word-break: normal`, `overflow-wrap: break-word`, `line-break: strict`, `text-autospace: normal`.
+  - **Korean (`ko`) & Japanese (`ja`)**: `text-indent: 1em`, `hyphens: none` on all paragraphs (HWP & W3C JLREQ).
+  - **Chinese (`zh`, `zh-Hans`, `zh-Hant`)**: `text-indent: 2em`, `hyphens: none` on all paragraphs (W3C CLREQ).
+  - **Latin print/book style (`en`, `fr`, `de`, `es`, `pt`, `it`, `nl`, `ca`, `gl`, `da`, `sv`, `nb`, `nn`, `no`, `fi`, `is`, `ga`, `cy`, `eu`, `pl`, `ro`, `hu`, `cs`, `tr`, `id`, `vi`)**: first paragraph `text-indent: 0`, continuation `p + p` `text-indent: 1.5em` with zero inter-paragraph vertical margin (`margin-block-end: 0` / `margin-block-start: 0`), restoring first-paragraph indent after an image-only paragraph. European Latin languages (all above except `id`, `vi`) enable `hyphens: auto`.
+  - **Universal neutral fallback (`lang=""` or unlisted language)**: `text-indent: 0`, `--cb-prose-cont-indent: 0`, `hyphens: none`, `text-justify: inter-word`, `text-align: justify`, `text-align-last: start`, `word-break: normal`, `overflow-wrap: break-word`, `line-break: strict`, `text-autospace: normal`.
+  - **Bare URL link wrapping**: `.cb-prose a[href]` sets `overflow-wrap: anywhere` and render-time-tagged `.cb-prose a.cb-prose-url` sets `word-break: break-all; hyphens: none;` (skipping `@mention`, `#hashtag`, and `xref` links) so long bare URLs break cleanly instead of creating wide justification rivers on the preceding line.
   - **Baseline Widely Available (`G2`)**: Use `:is(:lang(a), :lang(b))` (Baseline Widely Available since 2021) instead of Selectors Level 4 multi-argument `:lang(a, b)` (Newly Available, Chromium 122+), and verify against `biome.json` (`noUnknownProperty: "error"`, `noUnknownPseudoClass: "error"`, `Biome 2.6.9`). `text-autospace: normal` passes `Biome 2.6.9` cleanly and acts as non-breaking progressive enhancement on older engines.
 
 ---
@@ -64,6 +65,7 @@ Create `src/bible/static/css/prose.css` and load it immediately after base theme
 .cb-prose,
 .cb-prose [lang] {
   --cb-prose-indent: 0;
+  --cb-prose-cont-indent: 0;
   --cb-prose-hyphens: none;
   --cb-prose-justify: inter-word;
 }
@@ -79,24 +81,32 @@ Create `src/bible/static/css/prose.css` and load it immediately after base theme
 .cb-prose:is(:lang(ko), :lang(ja)),
 .cb-prose :is(:lang(ko), :lang(ja)) {
   --cb-prose-indent: 1em;
+  --cb-prose-cont-indent: 1em;
   --cb-prose-hyphens: none;
 }
 
 .cb-prose:is(:lang(zh), :lang(zh-Hans), :lang(zh-Hant)),
 .cb-prose :is(:lang(zh), :lang(zh-Hans), :lang(zh-Hant)) {
   --cb-prose-indent: 2em;
+  --cb-prose-cont-indent: 2em;
   --cb-prose-hyphens: none;
 }
 
-.cb-prose:is(:lang(en), :lang(fr), :lang(de), :lang(es), :lang(pt), :lang(it), :lang(nl), :lang(ca), :lang(gl), :lang(da), :lang(sv), :lang(nb), :lang(nn), :lang(no), :lang(fi), :lang(is), :lang(ga), :lang(cy), :lang(eu)),
-.cb-prose :is(:lang(en), :lang(fr), :lang(de), :lang(es), :lang(pt), :lang(it), :lang(nl), :lang(ca), :lang(gl), :lang(da), :lang(sv), :lang(nb), :lang(nn), :lang(no), :lang(fi), :lang(is), :lang(ga), :lang(cy), :lang(eu)) {
+.cb-prose:is(:lang(en), :lang(fr), :lang(de), :lang(es), :lang(pt), :lang(it), :lang(nl), :lang(ca), :lang(gl), :lang(da), :lang(sv), :lang(nb), :lang(nn), :lang(no), :lang(fi), :lang(is), :lang(ga), :lang(cy), :lang(eu), :lang(pl), :lang(ro), :lang(hu), :lang(cs), :lang(tr), :lang(id), :lang(vi)),
+.cb-prose :is(:lang(en), :lang(fr), :lang(de), :lang(es), :lang(pt), :lang(it), :lang(nl), :lang(ca), :lang(gl), :lang(da), :lang(sv), :lang(nb), :lang(nn), :lang(no), :lang(fi), :lang(is), :lang(ga), :lang(cy), :lang(eu), :lang(pl), :lang(ro), :lang(hu), :lang(cs), :lang(tr), :lang(id), :lang(vi)) {
   --cb-prose-indent: 0;
+  --cb-prose-cont-indent: 1.5em;
+}
+
+.cb-prose:is(:lang(en), :lang(fr), :lang(de), :lang(es), :lang(pt), :lang(it), :lang(nl), :lang(ca), :lang(gl), :lang(da), :lang(sv), :lang(nb), :lang(nn), :lang(no), :lang(fi), :lang(is), :lang(ga), :lang(cy), :lang(eu), :lang(pl), :lang(ro), :lang(hu), :lang(cs), :lang(tr)),
+.cb-prose :is(:lang(en), :lang(fr), :lang(de), :lang(es), :lang(pt), :lang(it), :lang(nl), :lang(ca), :lang(gl), :lang(da), :lang(sv), :lang(nb), :lang(nn), :lang(no), :lang(fi), :lang(is), :lang(ga), :lang(cy), :lang(eu), :lang(pl), :lang(ro), :lang(hu), :lang(cs), :lang(tr)) {
   --cb-prose-hyphens: auto;
 }
 
 /* Explicit empty lang on .cb-prose itself neutralizes any inherited custom properties. */
 .cb-prose[lang=""] {
   --cb-prose-indent: 0;
+  --cb-prose-cont-indent: 0;
   --cb-prose-hyphens: none;
   --cb-prose-justify: inter-word;
 }
@@ -110,10 +120,28 @@ Create `src/bible/static/css/prose.css` and load it immediately after base theme
   hyphens: var(--cb-prose-hyphens);
 }
 
+.cb-prose p + p {
+  text-indent: var(--cb-prose-cont-indent);
+}
+
+.cb-prose p:has(> img:only-child) + p,
+.cb-prose p:has(> a:only-child > img:only-child) + p {
+  text-indent: var(--cb-prose-indent);
+}
+
+:is(.cb-prose, .cb-prose > .sc-body-part, .cb-prose > article) > p:not(:has(> img:only-child)):not(:has(> a:only-child > img:only-child)):is(:lang(en), :lang(fr), :lang(de), :lang(es), :lang(pt), :lang(it), :lang(nl), :lang(ca), :lang(gl), :lang(da), :lang(sv), :lang(nb), :lang(nn), :lang(no), :lang(fi), :lang(is), :lang(ga), :lang(cy), :lang(eu), :lang(pl), :lang(ro), :lang(hu), :lang(cs), :lang(tr), :lang(id), :lang(vi)):has(+ p) {
+  margin-block-end: 0;
+}
+
+:is(.cb-prose, .cb-prose > .sc-body-part, .cb-prose > article) > p:not(:has(> img:only-child)):not(:has(> a:only-child > img:only-child)) + p:not(:has(> img:only-child)):not(:has(> a:only-child > img:only-child)):is(:lang(en), :lang(fr), :lang(de), :lang(es), :lang(pt), :lang(it), :lang(nl), :lang(ca), :lang(gl), :lang(da), :lang(sv), :lang(nb), :lang(nn), :lang(no), :lang(fi), :lang(is), :lang(ga), :lang(cy), :lang(eu), :lang(pl), :lang(ro), :lang(hu), :lang(cs), :lang(tr), :lang(id), :lang(vi)) {
+  margin-block-start: 0;
+}
+
 /* Clamp / preview modifier: same Card B justification & line breaking, zero first-line indent. */
 .cb-prose.cb-prose-clamp,
 .cb-prose.cb-prose-clamp p {
   --cb-prose-indent: 0;
+  --cb-prose-cont-indent: 0;
   text-align: justify;
   text-align-last: start;
   text-justify: var(--cb-prose-justify);
@@ -141,6 +169,15 @@ Create `src/bible/static/css/prose.css` and load it immediately after base theme
 .cb-prose :is(pre, code, kbd, samp, .listingblock pre, .literalblock pre) {
   line-break: auto;
   overflow-wrap: normal;
+}
+
+.cb-prose a[href] {
+  overflow-wrap: anywhere;
+}
+
+.cb-prose a.cb-prose-url {
+  word-break: break-all;
+  hyphens: none;
 }
 ```
 
@@ -371,8 +408,8 @@ Expose three pure, deterministic, zero-I/O, zero-LLM functions:
    - Document ingest (API + Agent Client `submit_client_extraction`), `regenerate_components`, `add_renditions`, `feed_items`, `reply_to` excerpts, API v1 `EntitySourceDocument` / `FeedItemSummary` / `DocumentDetailResponse`, and `usercontent.py` routes (`render_doc_route`, `render_remote_rendition_route`, `render_feed_route`, `remote_item_response`).
    - Zero-backfill verification: open a pre-change SQLite DB fixture containing `NULL` language rows across `documents`, `document_renditions`, `federation_notes`, `federation_timeline_items`, `federation_opinions`, and `feed_items`; migrate to `SCHEMA_VERSION = 99` / `CLIENT_SCHEMA_VERSION = 28`; assert every pre-existing row remains `NULL` (`None` in API, `lang=""` in SSR/HTML).
 3. **Playwright E2E — `e2e/prose_typography_and_lang.spec.js`**:
-   - Under `<html lang="ko">`, verify computed styles on `.cb-prose` containers across `lang="ko"` (`textIndent` `16px` / `1em`, `hyphens: none`), `lang="ja"` (`1em`, `hyphens: none`), `lang="zh"` / `lang="zh-Hans"` / `lang="zh-Hant"` (`2em`, `hyphens: none`), `lang="en"` / `lang="fr"` (`0px`, `hyphens: auto`), nested `[lang="ru"]` and `[lang=""]` inside `lang="ko"` (`0px`, `hyphens: none`), and top-level `lang=""` (`0px`, `hyphens: none` — proving `<html lang="ko">` isolation).
-   - Verify Card B properties (`wordBreak: normal`, `overflowWrap: break-word`, `lineBreak: strict`, `textAlign: justify`, `textAlignLast: start`), 1-line note `<p>` layout, `line-clamp` preview surfaces (`.synd-post-text`, `.uh-article-summary`, `#panel .srcsum`), `.srcsum.srcnone` UI exclusion, and `<pre>` / `.mathblock` / `<table>` / `<blockquote>` exclusions (`textIndent: 0px`, `hyphens: none`).
+   - Under `<html lang="ko">`, verify computed styles on `.cb-prose` containers across `lang="ko"` (`textIndent` `16px` / `1em`, `hyphens: none`), `lang="ja"` (`1em`, `hyphens: none`), `lang="zh"` / `lang="zh-Hans"` / `lang="zh-Hant"` (`2em`, `hyphens: none`), `lang="en"` / `lang="fr"` (first `<p>` `0px`, continuation `p + p` `24px` / `1.5em` with zero inter-paragraph margin, `hyphens: auto`), nested `[lang="ru"]` and `[lang=""]` inside `lang="ko"` (`0px`, `hyphens: none`), and top-level `lang=""` (`0px`, `hyphens: none` — proving `<html lang="ko">` isolation).
+   - Verify Card B properties (`wordBreak: normal`, `overflowWrap: break-word`, `lineBreak: strict`, `textAlign: justify`, `textAlignLast: start`), 1-line note `<p>` layout, `line-clamp` preview surfaces (`.synd-post-text`, `.uh-article-summary`, `#panel .srcsum`), `.srcsum.srcnone` UI exclusion, `<pre>` / `.mathblock` / `<table>` / `<blockquote>` exclusions (`textIndent: 0px`, `hyphens: none`), and bare URL link wrapping (`a.cb-prose-url` `wordBreak: break-all; hyphens: none;` vs normal prose link `a[href]` `overflowWrap: anywhere; wordBreak: normal;`).
 
 ---
 

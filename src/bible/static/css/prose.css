@@ -3,6 +3,7 @@
 .cb-prose,
 .cb-prose [lang] {
   --cb-prose-indent: 0;
+  --cb-prose-cont-indent: 0;
   --cb-prose-hyphens: none;
   --cb-prose-justify: inter-word;
 }
@@ -15,27 +16,39 @@
 }
 
 /* Baseline Widely Available language profiles (:is(:lang(...)) avoids Selectors L4 multi-arg :lang(a, b)). */
+/* Korean (HWP) & Japanese (W3C JLREQ): 1em full-width indent on all paragraphs. */
 .cb-prose:is(:lang(ko), :lang(ja)),
 .cb-prose :is(:lang(ko), :lang(ja)) {
   --cb-prose-indent: 1em;
+  --cb-prose-cont-indent: 1em;
   --cb-prose-hyphens: none;
 }
 
+/* Chinese (W3C CLREQ): 2em full-width indent on all paragraphs. */
 .cb-prose:is(:lang(zh), :lang(zh-Hans), :lang(zh-Hant)),
 .cb-prose :is(:lang(zh), :lang(zh-Hans), :lang(zh-Hant)) {
   --cb-prose-indent: 2em;
+  --cb-prose-cont-indent: 2em;
   --cb-prose-hyphens: none;
 }
 
-.cb-prose:is(:lang(en), :lang(fr), :lang(de), :lang(es), :lang(pt), :lang(it), :lang(nl), :lang(ca), :lang(gl), :lang(da), :lang(sv), :lang(nb), :lang(nn), :lang(no), :lang(fi), :lang(is), :lang(ga), :lang(cy), :lang(eu)),
-.cb-prose :is(:lang(en), :lang(fr), :lang(de), :lang(es), :lang(pt), :lang(it), :lang(nl), :lang(ca), :lang(gl), :lang(da), :lang(sv), :lang(nb), :lang(nn), :lang(no), :lang(fi), :lang(is), :lang(ga), :lang(cy), :lang(eu)) {
+/* Latin print/book style: first paragraph 0, continuation p + p 1.5em with no blank line between consecutive paragraphs. */
+.cb-prose:is(:lang(en), :lang(fr), :lang(de), :lang(es), :lang(pt), :lang(it), :lang(nl), :lang(ca), :lang(gl), :lang(da), :lang(sv), :lang(nb), :lang(nn), :lang(no), :lang(fi), :lang(is), :lang(ga), :lang(cy), :lang(eu), :lang(pl), :lang(ro), :lang(hu), :lang(cs), :lang(tr), :lang(id), :lang(vi)),
+.cb-prose :is(:lang(en), :lang(fr), :lang(de), :lang(es), :lang(pt), :lang(it), :lang(nl), :lang(ca), :lang(gl), :lang(da), :lang(sv), :lang(nb), :lang(nn), :lang(no), :lang(fi), :lang(is), :lang(ga), :lang(cy), :lang(eu), :lang(pl), :lang(ro), :lang(hu), :lang(cs), :lang(tr), :lang(id), :lang(vi)) {
   --cb-prose-indent: 0;
+  --cb-prose-cont-indent: 1.5em;
+}
+
+/* European Latin languages enable automatic hyphenation (Indonesian and Vietnamese excluded). */
+.cb-prose:is(:lang(en), :lang(fr), :lang(de), :lang(es), :lang(pt), :lang(it), :lang(nl), :lang(ca), :lang(gl), :lang(da), :lang(sv), :lang(nb), :lang(nn), :lang(no), :lang(fi), :lang(is), :lang(ga), :lang(cy), :lang(eu), :lang(pl), :lang(ro), :lang(hu), :lang(cs), :lang(tr)),
+.cb-prose :is(:lang(en), :lang(fr), :lang(de), :lang(es), :lang(pt), :lang(it), :lang(nl), :lang(ca), :lang(gl), :lang(da), :lang(sv), :lang(nb), :lang(nn), :lang(no), :lang(fi), :lang(is), :lang(ga), :lang(cy), :lang(eu), :lang(pl), :lang(ro), :lang(hu), :lang(cs), :lang(tr)) {
   --cb-prose-hyphens: auto;
 }
 
 /* Explicit empty lang on .cb-prose itself neutralizes any inherited custom properties. */
 .cb-prose[lang=""] {
   --cb-prose-indent: 0;
+  --cb-prose-cont-indent: 0;
   --cb-prose-hyphens: none;
   --cb-prose-justify: inter-word;
 }
@@ -49,10 +62,30 @@
   hyphens: var(--cb-prose-hyphens);
 }
 
+.cb-prose p + p {
+  text-indent: var(--cb-prose-cont-indent);
+}
+
+/* Restore first-paragraph indent after an image-only paragraph so Latin text following an image is not treated as a continuation paragraph. */
+.cb-prose p:has(> img:only-child) + p,
+.cb-prose p:has(> a:only-child > img:only-child) + p {
+  text-indent: var(--cb-prose-indent);
+}
+
+/* Latin print/book consecutive paragraph margin collapse (scoped to direct prose containers and each <p>'s own resolved language; no nested :has()). */
+:is(.cb-prose, .cb-prose > .sc-body-part, .cb-prose > article) > p:not(:has(> img:only-child)):not(:has(> a:only-child > img:only-child)):is(:lang(en), :lang(fr), :lang(de), :lang(es), :lang(pt), :lang(it), :lang(nl), :lang(ca), :lang(gl), :lang(da), :lang(sv), :lang(nb), :lang(nn), :lang(no), :lang(fi), :lang(is), :lang(ga), :lang(cy), :lang(eu), :lang(pl), :lang(ro), :lang(hu), :lang(cs), :lang(tr), :lang(id), :lang(vi)):has(+ p) {
+  margin-block-end: 0;
+}
+
+:is(.cb-prose, .cb-prose > .sc-body-part, .cb-prose > article) > p:not(:has(> img:only-child)):not(:has(> a:only-child > img:only-child)) + p:not(:has(> img:only-child)):not(:has(> a:only-child > img:only-child)):is(:lang(en), :lang(fr), :lang(de), :lang(es), :lang(pt), :lang(it), :lang(nl), :lang(ca), :lang(gl), :lang(da), :lang(sv), :lang(nb), :lang(nn), :lang(no), :lang(fi), :lang(is), :lang(ga), :lang(cy), :lang(eu), :lang(pl), :lang(ro), :lang(hu), :lang(cs), :lang(tr), :lang(id), :lang(vi)) {
+  margin-block-start: 0;
+}
+
 /* Clamp / preview modifier: same Card B justification & line breaking, zero first-line indent. */
 .cb-prose.cb-prose-clamp,
 .cb-prose.cb-prose-clamp p {
   --cb-prose-indent: 0;
+  --cb-prose-cont-indent: 0;
   text-align: justify;
   text-align-last: start;
   text-justify: var(--cb-prose-justify);
@@ -80,4 +113,14 @@
 .cb-prose :is(pre, code, kbd, samp, .listingblock pre, .literalblock pre) {
   line-break: auto;
   overflow-wrap: normal;
+}
+
+/* Link wrapping inside .cb-prose: avoid overflowing prose links and break long bare URLs to prevent justification rivers on preceding lines. */
+.cb-prose a[href] {
+  overflow-wrap: anywhere;
+}
+
+.cb-prose a.cb-prose-url {
+  word-break: break-all;
+  hyphens: none;
 }

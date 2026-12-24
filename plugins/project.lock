@@ -43,8 +43,8 @@ digest = "sha256:3f2896338940695c37e16d0ae247d9a0a6a05c2642a77f8ae34e96a57845922
 
 [[plugin]]
 id = "claire.xcom"
-revision = 2
-digest = "sha256:ce45cda7c49e2c18dfa1831a02ee77ddba381706e3a9c01664a1b19e76e11e92"
+revision = 3
+digest = "sha256:02b9ba2707d2338dff3c31b0d324a8a8a17b95ff695993185ef9625b04806cf4"
 
 [[plugin]]
 id = "claire.youtube"

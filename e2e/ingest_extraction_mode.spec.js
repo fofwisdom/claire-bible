@@ -138,7 +138,7 @@ test('without an API ingest buttons, syndication one-stop bar, rendition add, an
   await expect(page.locator('#synd-onestop-url')).toBeVisible();
   await expect(page.locator('#synd-onestop-url')).toBeDisabled();
   await expect(page.locator('#synd-onestop-target')).toBeVisible();
-  await expect(page.locator('#synd-onestop-target')).toBeDisabled();
+  await expect(page.locator('#synd-onestop-target')).toBeEnabled();
   await expect(page.locator('#synd-onestop-submit')).toBeVisible();
   await expect(page.locator('#synd-onestop-submit')).toBeDisabled();
   await expect(page.locator('#synd-onestop-disabled-note')).toBeVisible();

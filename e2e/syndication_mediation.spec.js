@@ -76,10 +76,14 @@ test.describe('3-Stage Syndication, Direct KB Reference Layers, and Unified Medi
     const memberCookie = srv.manifest.accounts.member.cookie_token;
     const memberWrite = srv.manifest.accounts.member.oauth_write;
 
-    // 1. Create curated real KB "제과" and fictional KB "Reverse: 1999" with ZERO themes.
+    // 1. Create curated real KBs "제과" and "제빵" and fictional KB "Reverse: 1999" with ZERO themes.
     const pastryKb = await srv.cookieRequest('POST', '/api/v1/kbs', adminCookie, { label: '제과', knowledge_type: 'real', is_public: true });
     expect(pastryKb.status).toBe(201);
     const pastryNum = pastryKb.json.knowledge_base.number;
+
+    const bakeryKb = await srv.cookieRequest('POST', '/api/v1/kbs', adminCookie, { label: '제빵', knowledge_type: 'real', is_public: true });
+    expect(bakeryKb.status).toBe(201);
+    const bakeryNum = bakeryKb.json.knowledge_base.number;
 
     const revKb = await srv.cookieRequest('POST', '/api/v1/kbs', adminCookie, { label: 'Reverse: 1999', knowledge_type: 'fictional', is_public: true });
     expect(revKb.status).toBe(201);
@@ -116,6 +120,13 @@ test.describe('3-Stage Syndication, Direct KB Reference Layers, and Unified Medi
     });
     expect(docStage2Unjudged.submitStatus).toBe(200);
     srv.runSeeder(['unjudge-document', docStage2Unjudged.documentId]);
+
+    const docStage2Multi = await srv.stageAndSubmit(request, adminWrite, {
+      title: 'Stage2 Multi-KB Brioche Note',
+      text: 'Brioche dough enriches Viennese pastry and bakery traditions.',
+      payload: buildValidPayload('Stage2 Multi-KB Brioche Note', 'Brioche dough enriches Viennese pastry and bakery traditions.', [{ name: 'Brioche', type: 'Concept', worldview: 'real', aliases: [], observations: ['Enriched yeast bread and pastry dough.'] }]),
+    });
+    expect(docStage2Multi.submitStatus).toBe(200);
 
     // Seed member's real doc + pending contribution to 제과 + pending direct-KB based_on_real bridge suggestion (Reverse: 1999 -> 제과).
     const memberRealDoc = await srv.stageAndSubmit(request, memberWrite, {
@@ -212,14 +223,40 @@ test.describe('3-Stage Syndication, Direct KB Reference Layers, and Unified Medi
       await expect(page.locator('[data-stage-btn="ingest"]')).toHaveAttribute('aria-current', 'page');
       await expect(page.locator('#synd-onestop-url')).toHaveValue('https://vienna.example/sachertorte');
 
-      // ── (b) Stage 2: Direct KB Reference Layer (Reverse: 1999 -> 제과, zero themes), One-Stop Ingest, Click-Route Judgement Guardrail ──
-      // First test click-route + inline worldview judgement guardrail on admin's personal KB for docStage2Unjudged -> 제과.
+      // ── (b) Stage 2: One-Stop KB Switcher (left of URL), Multi-Select Reader Contribution Popover & Exclusivity, Guardrail ──
+      // Verify #synd-onestop-target sits strictly to the left of #synd-onestop-url, and sidebar drag-route / list +KB buttons are gone.
+      const targetBox = await page.locator('#synd-onestop-target').boundingBox();
+      const urlBox = await page.locator('#synd-onestop-url').boundingBox();
+      expect(targetBox).not.toBeNull();
+      expect(urlBox).not.toBeNull();
+      expect(targetBox.x).toBeLessThan(urlBox.x);
+      await expect(page.locator('#folder-route-kbs')).toHaveCount(0);
+      await expect(page.locator('#tree-route-kbs')).toHaveCount(0);
+      await expect(page.locator('[data-quick-route-doc]')).toHaveCount(0);
+
+      // Select unjudged personal doc, open reader #btn-reader-contribute-kb popover next to [data-open-publish], and trigger worldview_unjudged guardrail for 제과.
       await expect(page.locator(`#synd-onestop-target option[value="${pastryNum}"]`)).toBeAttached({ timeout: 15_000 });
-      await page.locator('#synd-onestop-target').selectOption(pastryNum);
-      const quickRouteBtn = page.locator(`[data-quick-route-doc="${docStage2Unjudged.documentId}"]`);
-      await expect(quickRouteBtn).toBeVisible({ timeout: 15_000 });
+      const unjudgedRow = page.locator(`#headlines-container [data-row-id="${docStage2Unjudged.documentId}"] [data-click-row]`);
+      await expect(unjudgedRow).toBeVisible({ timeout: 15_000 });
+      await unjudgedRow.click();
+
+      const contribBtn = page.locator('#btn-reader-contribute-kb');
+      await expect(contribBtn).toBeVisible();
+      await expect(page.locator('#reader-content .doc-host-strip [data-open-publish]')).toBeVisible();
+      const unjudgedWv = page.locator('#reader-content [data-reader-worldview="unjudged"]');
+      await expect(unjudgedWv).toBeVisible();
+      await expect(unjudgedWv.locator('[data-reader-worldview-kind="unjudged"]')).toHaveText('미판정');
+      await expect(unjudgedWv.locator('[data-statement-counts]')).toBeVisible();
+      await contribBtn.click();
+      const contribPop = page.locator('#pop-contribute-kb');
+      await expect(contribPop).toBeVisible();
+      await expect(contribPop.locator('.synd-contrib-pop-doc-wv [data-reader-worldview="unjudged"]')).toBeVisible();
+
+      const pastryCheck = contribPop.locator(`[data-contrib-kb-check="${pastryNum}"]`);
+      await expect(pastryCheck).toBeVisible();
+      await pastryCheck.check();
       const blockedRouteResp = page.waitForResponse((res) => res.url().includes(`/kb/${pastryNum}/contributions`) && res.request().method() === 'POST');
-      await quickRouteBtn.click();
+      await contribPop.locator('#btn-contribute-kb-submit').click();
       const blockedRoute = await blockedRouteResp;
       expect(blockedRoute.status()).toBe(403);
       expect((await blockedRoute.json()).error).toBe('worldview_unjudged');
@@ -238,12 +275,83 @@ test.describe('3-Stage Syndication, Direct KB Reference Layers, and Unified Medi
       expect((await retryRoutePromise).status()).toBe(201);
       await expect(guardrail).toBeHidden();
 
+      // Test real/fictional exclusivity, conflict correction gate, multi-select same-worldview submit, and already-contributed state on docStage2Multi.
+      const multiRow = page.locator(`#headlines-container [data-row-id="${docStage2Multi.documentId}"] [data-click-row]`);
+      await expect(multiRow).toBeVisible({ timeout: 15_000 });
+      await multiRow.click();
+      const multiWv = page.locator('#reader-content [data-reader-worldview="real"]');
+      await expect(multiWv).toBeVisible();
+      await expect(multiWv.locator('[data-reader-worldview-kind="real"]')).toHaveText('현실');
+      await expect(multiWv.locator('[data-statement-counts]')).toBeVisible();
+      await expect(page.locator('#reader-content .doc-ent-chip[data-entity-worldview="real"]').first()).toContainText('현실');
+      await page.locator('#btn-reader-contribute-kb').click();
+      await expect(contribPop).toBeVisible();
+      await expect(contribPop.locator('.synd-contrib-pop-doc-wv [data-reader-worldview="real"]')).toBeVisible();
+
+      const multiPastry = contribPop.locator(`[data-contrib-kb-check="${pastryNum}"]`);
+      const multiBakery = contribPop.locator(`[data-contrib-kb-check="${bakeryNum}"]`);
+      const multiRev = contribPop.locator(`[data-contrib-kb-check="${revNum}"]`);
+      const lockNote = contribPop.locator('[data-contrib-lock-note]');
+      const conflictAlert = contribPop.locator('[data-contrib-conflict="1"]');
+      const submitBtn = contribPop.locator('#btn-contribute-kb-submit');
+
+      // Exclusivity: checking a real KB locks fictional checkboxes and shows lock note; unchecking unlocks.
+      await multiPastry.check();
+      await expect(multiRev).toBeDisabled();
+      await expect(multiRev).toHaveAttribute('data-worldview-locked', '1');
+      await expect(lockNote).toBeVisible();
+      await multiPastry.uncheck();
+      await expect(multiRev).toBeEnabled();
+      await expect(lockNote).toBeHidden();
+
+      // Conflict correction gate: force-check real + fictional simultaneously -> conflict alert + disabled submit; uncheck fictional -> enabled submit.
+      await multiPastry.check();
+      await page.evaluate((rNum) => {
+        const cb = document.querySelector(`#pop-contribute-kb [data-contrib-kb-check="${rNum}"]`);
+        if (cb) {
+          cb.disabled = false;
+          cb.checked = true;
+          cb.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      }, revNum);
+      await expect(conflictAlert).toBeVisible();
+      await expect(submitBtn).toBeDisabled();
+      await multiRev.uncheck();
+      await expect(conflictAlert).toBeHidden();
+      await expect(submitBtn).toBeEnabled();
+
+      // Multi-select same worldview (제과 + 제빵) and submit in one action.
+      await multiBakery.check();
+      const contribP1 = page.waitForResponse((res) => res.url().includes(`/kb/${pastryNum}/contributions`) && res.request().method() === 'POST');
+      const contribP2 = page.waitForResponse((res) => res.url().includes(`/kb/${bakeryNum}/contributions`) && res.request().method() === 'POST');
+      await submitBtn.click();
+      expect((await contribP1).status()).toBe(201);
+      expect((await contribP2).status()).toBe(201);
+      await expect(contribPop).toBeHidden();
+
+      // Reopening popover shows 제과 & 제빵 marked as already contributed and disabled.
+      await page.locator('#btn-reader-contribute-kb').click();
+      await expect(contribPop).toBeVisible();
+      await expect(contribPop.locator(`[data-contrib-kb-check="${pastryNum}"]`)).toHaveAttribute('data-already-contributed', '1');
+      await expect(contribPop.locator(`[data-contrib-kb-check="${pastryNum}"]`)).toBeDisabled();
+      await expect(contribPop.locator(`[data-contrib-kb-check="${bakeryNum}"]`)).toHaveAttribute('data-already-contributed', '1');
+      await expect(contribPop.locator(`[data-contrib-kb-check="${bakeryNum}"]`)).toBeDisabled();
+      await contribPop.locator('[data-contrib-cancel="1"]').click();
+      await expect(contribPop).toBeHidden();
+
+      // One-stop KB switcher browsing: selecting 제과 switches Stage 2 list to 제과 docs; selecting "" restores personal KB docs.
+      await page.locator('#synd-onestop-target').selectOption(pastryNum);
+      await expect(page.locator('#headlines-container')).toContainText('Sachertorte 1832 Origin', { timeout: 15_000 });
+      await page.locator('#synd-onestop-target').selectOption('');
+      await expect(page.locator('#headlines-container')).toContainText('Stage2 Multi-KB Brioche Note', { timeout: 15_000 });
+
       // Test Stage 2 One-Stop Ingest bar submitting plain text directly targeting 제과.
       await page.locator('#synd-onestop-url').fill('Vienna 1885 pastry craft reference note');
       await page.locator('#synd-onestop-target').selectOption(pastryNum);
       const onestopPromise = page.waitForResponse((res) => res.url().includes('/api/v1/kbs/personal/ingest') && res.request().method() === 'POST');
       await page.locator('#synd-onestop-submit').click();
       expect((await onestopPromise).status()).toBe(200);
+      await page.locator('#synd-onestop-target').selectOption('');
 
       // Connect personal KB directly to Reverse: 1999 via Stage 2 "+ 직접 연결" modal (ZERO themes exist!).
       await page.locator('#btn-layer-connect').click();

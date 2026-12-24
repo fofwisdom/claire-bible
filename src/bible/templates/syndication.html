@@ -88,6 +88,8 @@
     <button type="button" class="tt-pop-item" data-art-cmd="export-md"><span data-i18n="synd.kb.menu.export_md">Markdown export</span></button>
   </div>
 
+  <div id="pop-contribute-kb" popover="auto" class="tt-popover tt-popover-end synd-kb-contrib-pop"></div>
+
   <!-- Context menu (right click) of one item of the knowledge base view (FP4-5, MD-3). The commands are those of the article menu. -->
   <div id="pop-doc-context" popover="manual" class="tt-popover synd-context-menu" role="menu" data-i18n-aria-label="synd.kb.menu.label">
     <button type="button" class="tt-pop-item" role="menuitem" data-art-cmd="open-url"><span data-i18n="synd.kb.menu.open_original">Open original in a new tab</span></button>
@@ -216,12 +218,12 @@
     <div id="panel-kb" class="tt-workspace synd-kb-workspace" data-app-panel="kb">
       <section id="synd-onestop-bar" class="synd-onestop-bar" data-i18n-aria-label="synd.onestop.label">
         <form id="synd-onestop-form" class="synd-onestop-form">
-          <label for="synd-onestop-url" class="sr-only" data-i18n="synd.onestop.label">One-stop ingest</label>
-          <input id="synd-onestop-url" type="text" class="tt-search synd-onestop-url" autocomplete="off" data-i18n-placeholder="synd.onestop.placeholder" data-i18n-aria-label="synd.onestop.label"/>
           <label for="synd-onestop-target" class="sr-only" data-i18n="synd.onestop.target_label">Destination knowledge base</label>
           <select id="synd-onestop-target" class="tt-search synd-onestop-target" data-i18n-aria-label="synd.onestop.target_label">
-            <option value="" data-i18n="synd.onestop.target_personal">Personal KB only</option>
+            <option value="" data-i18n="synd.onestop.target_personal">Personal KB</option>
           </select>
+          <label for="synd-onestop-url" class="sr-only" data-i18n="synd.onestop.label">One-stop ingest</label>
+          <input id="synd-onestop-url" type="text" class="tt-search synd-onestop-url" autocomplete="off" data-i18n-placeholder="synd.onestop.placeholder" data-i18n-aria-label="synd.onestop.label"/>
           <button type="submit" id="synd-onestop-submit" class="tt-btn tt-btn-pri" data-i18n="synd.onestop.submit">Ingest</button>
           <div id="synd-onestop-steps" class="synd-onestop-steps" aria-live="polite">
             <span class="synd-step-chip" data-onestop-step="fetch" data-i18n="synd.onestop.step_fetch">① Fetch</span>
@@ -237,11 +239,6 @@
         <details class="tt-folder" open>
           <summary><span><span class="tt-folder-marker"></span><span data-i18n="synd.kb.tree.streams">Streams</span></span></summary>
           <div id="tree-specials" class="tt-tree-children"></div>
-        </details>
-
-        <details class="tt-folder" open id="folder-route-kbs">
-          <summary><span><span class="tt-folder-marker"></span><span data-i18n="synd.route.folder_kbs">Shared KBs (drag to route)</span></span></summary>
-          <div id="tree-route-kbs" class="tt-tree-children"></div>
         </details>
 
         <details class="tt-folder" open id="folder-ref-layers">

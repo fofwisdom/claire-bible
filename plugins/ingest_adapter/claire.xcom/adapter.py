@@ -4,7 +4,7 @@
 
 x.com 은 로그인·JS 가드로 정적 스크랩이 거의 불가능하다. 그래서 공개 미러 API 인 fxtwitter(api.fxtwitter.com)를 1차로 쓴다. 트윗 JSON(text/author/created_at/quote /media)을 받아 제대로 된 Document 를 만든다. 실패 시 vxtwitter 로 폴백하고, 둘 다 죽으면 일반 web fetcher(scrapling 포함)로 최후 시도한다.
 
-제목: 트윗엔 제목이 없으므로 「작성자 — 본문 첫 줄 요약」으로 합성한다(빈약한 'x.com post' 대체). 인용(quote)·답글(replying_to)·이미지 alt 텍스트까지 본문에 합쳐 온톨로지 추출이 풍부해지도록 한다.
+제목: X 아티클은 정규화한 `article.title`을 작성자 접두사 없이 그대로 쓰고, 일반 트윗은 제목이 없으므로 「작성자 — 본문 첫 줄 요약」으로 합성한다(빈약한 'x.com post' 대체). 인용(quote)·답글(replying_to)·이미지 alt 텍스트까지 본문에 합쳐 온톨로지 추출이 풍부해지도록 한다.
 """
 
 from __future__ import annotations
@@ -283,6 +283,22 @@ def _normalize_vx(data: dict) -> dict:
     return out
 
 
+def _article_title(tweet: dict | None) -> str:
+    """Normalize an X Article title to a single line (capped at 200 chars), or return an empty string."""
+    if not isinstance(tweet, dict):
+        return ""
+    article = tweet.get("article")
+    if not isinstance(article, dict):
+        return ""
+    raw = article.get("title")
+    if not isinstance(raw, str):
+        return ""
+    normalized = " ".join(raw.split())
+    if len(normalized) > 200:
+        return normalized[:199].rstrip() + "…"
+    return normalized
+
+
 def _format_tweet_text(tweet: dict, *, include_reply_prefix: bool = True) -> str:
     """트윗 dict 에서 본문, 아티클, 이미지 alt, 인용을 조합하여 텍스트를 구성."""
     body = (tweet.get("text") or "").strip()
@@ -291,7 +307,7 @@ def _format_tweet_text(tweet: dict, *, include_reply_prefix: bool = True) -> str
     article_title = ""
     art_body = ""
     if isinstance(article, dict):
-        article_title = (article.get("title") or "").strip()
+        article_title = _article_title(tweet)
         art_body = _article_text(article)
         if body and re.fullmatch(r"https?://\S*/i/article/\d+\S*", body):
             body = ""
@@ -335,11 +351,10 @@ def _build_document(url: str, tweet: dict, *, via: str | None = None, full_conte
     if not text:
         raise FetchError(f"x.com 트윗 본문이 비어있음: {url}")
 
-    article = tweet.get("article")
-    article_title = (article.get("title") or "").strip() if isinstance(article, dict) else ""
+    article_title = _article_title(tweet)
     body = (tweet.get("text") or "").strip()
 
-    title = _make_title(who, article_title or body, tweet)
+    title = _make_title(who, body, tweet)
     published = _published_at(tweet)
     lang = tweet.get("lang")
 
@@ -414,12 +429,9 @@ def _build_thread_document(
         raise FetchError(f"x.com 글타래 본문이 비어있음: {url}")
 
     root_body = _format_tweet_text(root, include_reply_prefix=False)
-    article_title = ""
-    article = root.get("article")
-    if isinstance(article, dict):
-        article_title = (article.get("title") or "").strip()
+    article_title = _article_title(root)
 
-    base_title = _make_title(who, article_title or root_body, root)
+    base_title = _make_title(who, root_body, root)
     title = f"{base_title} [글타래 {total}건]"
 
     published = _published_at(root)
@@ -501,7 +513,10 @@ def _media_alts(tweet: dict) -> list[str]:
 
 
 def _make_title(who: str, body: str, tweet: dict) -> str:
-    """트윗엔 제목이 없으므로 「작성자 — 본문 첫 줄」로 합성. 빈약하면 작성자만."""
+    """Use normalized `article.title` directly for X Articles; otherwise synthesize `author: first_line`."""
+    article_title = _article_title(tweet)
+    if article_title:
+        return article_title
     first = ""
     for line in (body or "").splitlines():
         line = line.strip()

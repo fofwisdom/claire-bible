@@ -919,6 +919,12 @@
     return `<iframe class="synd-frame" sandbox="allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer" loading="lazy" title="${esc(tr("synd.client.frame_title", { name: authorName(entry.author) }))}" src="${esc(entry.render_url)}"></iframe>`;
   }
 
+  function isBareUrlText(text) {
+    const t = String(text || "").trim();
+    if (!t || /\s/.test(t)) return false;
+    return /^(?:https?:\/\/|www\.|[a-z0-9-]+(?:\.[a-z0-9-]+)+\/)/i.test(t);
+  }
+
   // The body paragraphs of the server (``segments``): text, line breaks, and http or https links.
   function segmentsHtml(entry) {
     const lang = langAttr(entry && entry.language);
@@ -927,7 +933,10 @@
     const html = paragraphs.map((para) => `<p>${(Array.isArray(para) ? para : []).map((seg) => {
       const text = String((seg && seg.text) || "");
       const href = seg && seg.href && /^https?:\/\//i.test(String(seg.href)) ? String(seg.href) : "";
-      if (href) return `<a href="${esc(href)}" target="_blank" rel="nofollow noopener noreferrer">${esc(text)}</a>`;
+      if (href) {
+        const cls = isBareUrlText(text) ? ' class="cb-prose-url"' : "";
+        return `<a href="${esc(href)}"${cls} target="_blank" rel="nofollow noopener noreferrer">${esc(text)}</a>`;
+      }
       return text === "\n" ? "<br>" : esc(text);
     }).join("")}</p>`).join("");
     return html ? `<div class="synd-th-body cb-prose"${lang}>${html}</div>` : "";

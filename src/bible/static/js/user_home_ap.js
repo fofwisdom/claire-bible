@@ -254,6 +254,28 @@
     return ' lang="' + esc(clean) + '"';
   }
 
+  function isBareUrlText(text) {
+    var t = String(text || "").trim();
+    if (!t || /\s/.test(t)) return false;
+    return /^(?:https?:\/\/|www\.|[a-z0-9-]+(?:\.[a-z0-9-]+)+\/)/i.test(t);
+  }
+
+  function markBareUrlLinks(rootEl) {
+    if (!rootEl || typeof rootEl.querySelectorAll !== "function") return;
+    rootEl.querySelectorAll("a[href]").forEach(function (a) {
+      if (a.classList.contains("mention") || a.classList.contains("hashtag") || a.classList.contains("xref")) return;
+      if (isBareUrlText(a.textContent)) a.classList.add("cb-prose-url");
+    });
+  }
+
+  function markBareUrlHtml(safeHtml) {
+    if (!safeHtml || String(safeHtml).toLowerCase().indexOf("<a") === -1) return safeHtml;
+    var holder = document.createElement("template");
+    holder.innerHTML = String(safeHtml);
+    markBareUrlLinks(holder.content);
+    return holder.innerHTML;
+  }
+
   function segmentsHtml(entry) {
     var langAttr = langAttrValue(entry && entry.language);
     var paras = Array.isArray(entry.text) ? entry.text : [];
@@ -263,7 +285,8 @@
         var text = String((seg && seg.text) || "");
         var href = seg && seg.href ? webUrl(seg.href) : null;
         if (href) {
-          return '<a href="' + esc(href) + '" target="_blank" rel="nofollow noopener noreferrer">' + esc(text) + "</a>";
+          var cls = isBareUrlText(text) ? ' class="cb-prose-url"' : "";
+          return '<a href="' + esc(href) + '"' + cls + ' target="_blank" rel="nofollow noopener noreferrer">' + esc(text) + "</a>";
         }
         if (text === "\n") return "<br>";
         return esc(text);
@@ -305,10 +328,11 @@
   function postBodyHtml(safeHtml, lang) {
     var attr = langAttrValue(lang);
     var MF = window.ClaireMentionField;
-    if (!MF) return { row: "", body: '<div class="uh-post-body cb-prose"' + attr + ">" + safeHtml + "</div>" };
+    if (!MF) return { row: "", body: '<div class="uh-post-body cb-prose"' + attr + ">" + markBareUrlHtml(safeHtml) + "</div>" };
     var holder = document.createElement("template");
     holder.innerHTML = safeHtml;
     var lead = MF.splitHtml(holder.content);
+    markBareUrlLinks(holder.content);
     return { row: lead.length ? MF.rowHtml(lead, tr) : "", body: '<div class="uh-post-body cb-prose"' + attr + ">" + holder.innerHTML + "</div>" };
   }
 
@@ -1061,7 +1085,7 @@
     }
     var safeContent = postBodyHtml(sanitizeHtml(item.content_html), item.language);
     // The translated text comes without the mentions at its start: the mention row of the original stays, and the translated text gets no second split.
-    var body = shown && shown.content_html ? '<div class="uh-post-body cb-prose"' + langAttrValue(shown.target_language) + ">" + sanitizeHtml(shown.content_html) + "</div>" : safeContent.body;
+    var body = shown && shown.content_html ? '<div class="uh-post-body cb-prose"' + langAttrValue(shown.target_language) + ">" + markBareUrlHtml(sanitizeHtml(shown.content_html)) + "</div>" : safeContent.body;
     if (item.sensitive) {
       var warning = shown && shown.summary ? shown.summary : item.cw_summary;
       return (
@@ -1275,7 +1299,7 @@
         var fedHtml = item.content_html
           ? sanitizeHtml(item.content_html)
           : (item.text ? String(item.text).split(/\n{2,}/).filter(Boolean).map(function (para) { return "<p>" + esc(para).replace(/\n/g, "<br/>") + "</p>"; }).join("") : "");
-        if (fedHtml) fedBodyBlock = '<div class="uh-post-body cb-prose"' + itemLang + ">" + fedHtml + "</div>";
+        if (fedHtml) fedBodyBlock = '<div class="uh-post-body cb-prose"' + itemLang + ">" + markBareUrlHtml(fedHtml) + "</div>";
       }
       if (isArticle && item.name) {
         bodyInner = '<div class="uh-article-card"><h3 class="uh-article-title">' + esc(item.name) + "</h3>"

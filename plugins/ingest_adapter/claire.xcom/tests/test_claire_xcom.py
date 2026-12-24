@@ -67,6 +67,12 @@ def test_make_title_fallback_when_empty_body():
     assert _make_title("", "", {}) == "x.com 트윗"
 
 
+def test_make_title_article_multiline_without_author_prefix():
+    tweet = {"article": {"title": "Unboxed! Behind the Scenes of Reverse: 1999\nVol. 1: Version 4.0 Design Talk | Part 1"}}
+    title = _make_title("Reverse: 1999 | Carnival Version Available NOW (@Reverse1999_GL)", "ignored body", tweet)
+    assert title == "Unboxed! Behind the Scenes of Reverse: 1999 Vol. 1: Version 4.0 Design Talk | Part 1"
+
+
 # --- Document 빌드 ---
 
 def _tweet(**over):
@@ -121,6 +127,42 @@ def test_build_document_empty_body_raises():
         _build_document("https://x.com/gildong/status/99", tw)
 
 
+def test_build_document_article_multiline_title():
+    tw = _tweet(
+        text="Unboxed! Behind the Scenes of Reverse: 1999\nVol. 1: Version 4.0 Design Talk | Part 1 https://x.com/i/article/2135668585947426816",
+        author={"name": "Reverse: 1999 | Carnival Version Available NOW", "screen_name": "Reverse1999_GL"},
+        article={
+            "title": "Unboxed! Behind the Scenes of Reverse: 1999\nVol. 1: Version 4.0 Design Talk | Part 1",
+            "preview_text": "Unboxed! Behind the Scenes of Reverse: 1999 is an occasional feature from the dev team.",
+        },
+        url="https://x.com/Reverse1999_GL/status/2135935543359996312",
+    )
+    d = _build_document("https://x.com/Reverse1999_GL/status/2135935543359996312", tw)
+    assert d.title == "Unboxed! Behind the Scenes of Reverse: 1999 Vol. 1: Version 4.0 Design Talk | Part 1"
+    assert d.author == "Reverse: 1999 | Carnival Version Available NOW (@Reverse1999_GL)"
+    assert d.meta["is_article"] is True
+
+
+def test_build_document_article_title_length_limits():
+    title_120 = "A" * 120
+    d_120 = _build_document("https://x.com/gildong/status/99", _tweet(article={"title": title_120, "preview_text": "body"}))
+    assert d_120.title == title_120
+    assert d_120.meta["is_article"] is True
+
+    title_220 = "B" * 220
+    d_220 = _build_document("https://x.com/gildong/status/99", _tweet(article={"title": title_220, "preview_text": "body"}))
+    assert len(d_220.title) == 200
+    assert d_220.title.endswith("…")
+    assert d_220.meta["is_article"] is True
+
+
+def test_build_document_article_whitespace_title_falls_back():
+    tw = _tweet(text="일반 트윗 본문", article={"title": "  \n ", "preview_text": "preview"})
+    d = _build_document("https://x.com/gildong/status/99", tw)
+    assert d.title == "홍길동 (@gildong): 일반 트윗 본문"
+    assert d.meta["is_article"] is False
+
+
 # --- Thread 빌드 ---
 
 
@@ -165,6 +207,21 @@ def test_build_thread_document_single_fallback():
     assert d.meta.get("is_thread") is None
     assert "[글타래" not in d.title
     assert d.raw_text == "단일 트윗 내용"
+
+
+def test_build_thread_document_article_multiline_title():
+    tw1 = _tweet(
+        id="101",
+        text="Unboxed! Behind the Scenes of Reverse: 1999\nVol. 1: Version 4.0 Design Talk | Part 1",
+        article={
+            "title": "Unboxed! Behind the Scenes of Reverse: 1999\nVol. 1: Version 4.0 Design Talk | Part 1",
+            "preview_text": "Part 1 preview.",
+        },
+    )
+    tw2 = _tweet(id="102", text="후속 타래입니다.")
+    d = _build_thread_document("https://x.com/gildong/status/102", [tw1, tw2])
+    assert d.title == "Unboxed! Behind the Scenes of Reverse: 1999 Vol. 1: Version 4.0 Design Talk | Part 1 [글타래 2건]"
+    assert d.meta["is_article"] is True
 
 
 def test_trace_upward_chain(monkeypatch, xmod):

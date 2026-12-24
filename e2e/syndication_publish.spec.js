@@ -86,10 +86,8 @@ test.describe('publication and cross-theme dispatch of /syndication', () => {
     await expect(badge).toHaveAttribute('aria-label', '발행됨');
     await expect(badge.locator('svg')).toHaveCount(1);
     await expect(page.locator('#headlines-container [data-published-badge]')).toHaveCount(1);
-    // The quick dispatch button of a row has the icon of a theme folder, not the broadcast icon of feeds.
-    // The markup of the icon as the browser writes it back (a parsed <path/> becomes <path></path>).
-    const folderArrow = await page.evaluate(() => { const box = document.createElement('div'); box.innerHTML = window.ClaireIcons.svg('folder-arrow'); return box.innerHTML; });
-    expect(await page.locator(`#headlines-container [data-row-id="${key.first}"] [data-quick-dispatch] svg`).evaluate(el => el.outerHTML)).toBe(folderArrow);
+    // With only 1 personal KB alongside a shared KB, cross-theme dispatch buttons are hidden.
+    await expect(page.locator('#headlines-container [data-quick-dispatch]')).toHaveCount(0);
 
     // The reader shows the ingested text only. It has no switch to a "collected source text".
     await page.locator(`#headlines-container [data-row-id="${key.first}"] [data-click-row]`).click();
@@ -99,22 +97,18 @@ test.describe('publication and cross-theme dispatch of /syndication', () => {
     await expect(reader).not.toContainText('수집 원문');
     await expect(page.locator('#activity-ticker')).not.toContainText('v(');
 
-    // Two actions with two names: publish to the followers, and send to another theme.
+    // Reader action bar: publish to followers and contribute to shared KB (no cross-theme dispatch).
     await expect(reader.locator('[data-open-publish]')).toHaveText(/^\s*발행\s*$/);
     await expect(reader.locator('[data-open-publish]')).toBeEnabled();
-    await expect(reader.locator('[data-open-dispatch]')).toHaveText(/다른 테마로 적재 전달/);
-    expect(await reader.locator('[data-open-dispatch] svg').evaluate(el => el.outerHTML)).toBe(folderArrow);
-
-    // The dispatch dialog has only the themes other than the current theme and no publish control.
-    await reader.locator('[data-open-dispatch]').click();
-    const dispatchDialog = page.locator('#modal-dispatch');
-    await expect(dispatchDialog).toBeVisible();
-    const targets = await dispatchDialog.locator('#dispatch-target-theme option').evaluateAll(opts => opts.map(o => o.value));
-    expect(targets.length).toBe(key.themes - 1);
-    expect(targets).not.toContain(String(key.kb_id));
-    await expect(dispatchDialog.locator('[data-publish-handle], #btn-confirm-publish, #publish-renditions')).toHaveCount(0);
-    await dispatchDialog.locator('#btn-cancel-dispatch').click();
-    await expect(dispatchDialog).toBeHidden();
+    await expect(reader.locator('[data-open-dispatch]')).toHaveCount(0);
+    const contribBtn = reader.locator('#btn-reader-contribute-kb');
+    await expect(contribBtn).toBeVisible();
+    await contribBtn.click();
+    const contribPop = page.locator('#pop-contribute-kb');
+    await expect(contribPop).toBeVisible();
+    await expect(contribPop).toContainText('Modern History');
+    await contribPop.locator('[data-contrib-cancel="1"]').click();
+    await expect(contribPop).toBeHidden();
 
     // Publish opens the publish view in place of the document list, not a dialog. Its text has no protocol words for the user.
     await reader.locator('[data-open-publish]').click();
@@ -140,11 +134,11 @@ test.describe('publication and cross-theme dispatch of /syndication', () => {
     await page.keyboard.press('Escape');
     await expect(view).toBeHidden();
 
-    // The context menu has the two functions as two commands.
+    // The context menu shows publish and hides cross-theme dispatch when no second personal KB exists.
     await page.locator(`#headlines-container [data-row-id="${key.first}"]`).click({ button: 'right' });
     const menu = page.locator('#pop-doc-context');
     await expect(menu.locator('[data-art-cmd="publish"]')).toHaveText('발행…');
-    await expect(menu.locator('[data-art-cmd="dispatch"]')).toHaveText('다른 테마로 적재 전달…');
+    await expect(menu.locator('[data-art-cmd="dispatch"]')).toBeHidden();
     await page.keyboard.press('Escape');
 
     // Stage 2 published stream lists only the published documents, with published count shown in the Stage 2 badge.

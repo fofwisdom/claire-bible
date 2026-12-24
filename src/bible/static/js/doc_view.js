@@ -910,11 +910,26 @@
     });
   }
 
+  function isBareUrlText(text) {
+    var t = String(text || "").trim();
+    if (!t || /\s/.test(t)) return false;
+    return /^(?:https?:\/\/|www\.|[a-z0-9-]+(?:\.[a-z0-9-]+)+\/)/i.test(t);
+  }
+
+  function markBareUrlLinks(root) {
+    if (!root || typeof root.querySelectorAll !== "function") return;
+    root.querySelectorAll(".cb-prose a[href]").forEach(function (a) {
+      if (a.classList.contains("mention") || a.classList.contains("hashtag") || a.classList.contains("xref")) return;
+      if (isBareUrlText(a.textContent)) a.classList.add("cb-prose-url");
+    });
+  }
+
   function enhanceDocumentBody(root, opts) {
     if (!root) return;
     deferLongBody(root);
     applyMathRendering(root);
     setupAccessibleBlocks(root, opts);
+    markBareUrlLinks(root);
   }
 
   /* --- Shared Heading Navigation Rail (.cb-heading-rail) --- */

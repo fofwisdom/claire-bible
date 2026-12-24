@@ -54,6 +54,7 @@ __all__ = [
     "create_remote_token",
     "create_viewing_token",
     "extract_external_links",
+    "mark_bare_url_links",
     "remote_item_list_fields",
     "remote_item_response",
     "remote_item_text",
@@ -391,21 +392,119 @@ def _attachment_list(attachments: list[dict[str, Any]], media_url: MediaUrlFn | 
     return f'<ul class="cb-remote-attachments">{"".join(rows)}</ul>' if rows else ""
 
 
+_BARE_URL_TEXT_RE = re.compile(r"^(?:https?://|www\.|[a-z0-9-]+(?:\.[a-z0-9-]+)+/)", re.I)
+_CLASS_ATTR_RE = re.compile(r"""(\bclass\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))""", re.I)
+_SKIP_URL_CLASSES = frozenset({"mention", "hashtag", "xref", "cb-prose-url"})
+
+
+def _append_cb_prose_url_class(start_tag: str) -> str:
+    """Append ``cb-prose-url`` to an HTML ``<a>`` start tag, preserving existing attributes and classes."""
+    match = _CLASS_ATTR_RE.search(start_tag)
+    if match:
+        prefix = match.group(1)
+        if match.group(2) is not None:
+            new_attr = f'{prefix}"{match.group(2)} cb-prose-url"'
+        elif match.group(3) is not None:
+            new_attr = f"{prefix}'{match.group(3)} cb-prose-url'"
+        else:
+            new_attr = f'{prefix}"{match.group(4)} cb-prose-url"'
+        return start_tag[: match.start()] + new_attr + start_tag[match.end() :]
+    if start_tag.endswith("/>"):
+        return start_tag[:-2] + ' class="cb-prose-url"/>'
+    return start_tag[:-1] + ' class="cb-prose-url">'
+
+
+class _BareUrlAnchorMarker(HTMLParser):
+    """Locate ``<a>`` start tags whose visible text is a single bare URL token."""
+
+    def __init__(self, line_offsets: list[int]) -> None:
+        super().__init__(convert_charrefs=True)
+        self._line_offsets = line_offsets
+        self._stack: list[dict[str, Any]] = []
+        self.replacements: list[tuple[int, int, str]] = []
+
+    def _char_offset(self) -> int:
+        line, col = self.getpos()
+        return self._line_offsets[line - 1] + col
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() != "a":
+            return
+        raw_tag = self.get_starttag_text() or ""
+        if not raw_tag:
+            return
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+        classes = set(attr_map.get("class", "").lower().split())
+        rels = set(attr_map.get("rel", "").lower().split())
+        start = self._char_offset()
+        self._stack.append({
+            "start": start,
+            "end": start + len(raw_tag),
+            "raw_tag": raw_tag,
+            "skip": bool(classes & _SKIP_URL_CLASSES) or ("tag" in rels),
+            "text_parts": [],
+        })
+
+    def handle_data(self, data: str) -> None:
+        if self._stack:
+            self._stack[-1]["text_parts"].append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() != "a" or not self._stack:
+            return
+        frame = self._stack.pop()
+        if frame["skip"]:
+            return
+        visible = "".join(frame["text_parts"]).strip()
+        if not visible or re.search(r"\s", visible) or not _BARE_URL_TEXT_RE.match(visible):
+            return
+        self.replacements.append((frame["start"], frame["end"], _append_cb_prose_url_class(frame["raw_tag"])))
+
+
+def mark_bare_url_links(raw_html: str) -> str:
+    """Add ``cb-prose-url`` to ``<a>`` elements whose visible text is a bare URL so CSS can break them cleanly."""
+    if not raw_html or "<a" not in raw_html.lower():
+        return raw_html
+    line_offsets = [0]
+    for idx, ch in enumerate(raw_html):
+        if ch == "\n":
+            line_offsets.append(idx + 1)
+    parser = _BareUrlAnchorMarker(line_offsets)
+    try:
+        parser.feed(raw_html)
+        parser.close()
+    except Exception:  # noqa: BLE001
+        return raw_html
+    if not parser.replacements:
+        return raw_html
+    out = raw_html
+    for start, end, new_tag in sorted(parser.replacements, key=lambda item: item[0], reverse=True):
+        out = out[:start] + new_tag + out[end:]
+    return out
+
+
 # One fixed light surface: the frame has an opaque origin and cannot read the theme of the page around it.
 # Includes the exact .cb-prose Card B rules, [lang]/[lang=""] isolation, :is(:lang(...)) profiles, and structural exclusions synchronized with src/bible/static/css/prose.css.
 _REMOTE_STYLE = (
     "body{margin:0;padding:12px 14px;font:15px/1.65 system-ui,-apple-system,'Segoe UI',sans-serif;color:#1f2328;background:#fff}"
-    ".cb-prose,.cb-prose [lang]{--cb-prose-indent:0;--cb-prose-hyphens:none;--cb-prose-justify:inter-word}"
+    ".cb-prose,.cb-prose [lang]{--cb-prose-indent:0;--cb-prose-cont-indent:0;--cb-prose-hyphens:none;--cb-prose-justify:inter-word}"
     ".cb-prose{word-break:normal;overflow-wrap:break-word;line-break:strict;text-autospace:normal}"
-    ".cb-prose:is(:lang(ko),:lang(ja)),.cb-prose :is(:lang(ko),:lang(ja)){--cb-prose-indent:1em;--cb-prose-hyphens:none}"
-    ".cb-prose:is(:lang(zh),:lang(zh-Hans),:lang(zh-Hant)),.cb-prose :is(:lang(zh),:lang(zh-Hans),:lang(zh-Hant)){--cb-prose-indent:2em;--cb-prose-hyphens:none}"
-    ".cb-prose:is(:lang(en),:lang(fr),:lang(de),:lang(es),:lang(pt),:lang(it),:lang(nl),:lang(ca),:lang(gl),:lang(da),:lang(sv),:lang(nb),:lang(nn),:lang(no),:lang(fi),:lang(is),:lang(ga),:lang(cy),:lang(eu)),.cb-prose :is(:lang(en),:lang(fr),:lang(de),:lang(es),:lang(pt),:lang(it),:lang(nl),:lang(ca),:lang(gl),:lang(da),:lang(sv),:lang(nb),:lang(nn),:lang(no),:lang(fi),:lang(is),:lang(ga),:lang(cy),:lang(eu)){--cb-prose-indent:0;--cb-prose-hyphens:auto}"
-    '.cb-prose[lang=""]{--cb-prose-indent:0;--cb-prose-hyphens:none;--cb-prose-justify:inter-word}'
+    ".cb-prose:is(:lang(ko),:lang(ja)),.cb-prose :is(:lang(ko),:lang(ja)){--cb-prose-indent:1em;--cb-prose-cont-indent:1em;--cb-prose-hyphens:none}"
+    ".cb-prose:is(:lang(zh),:lang(zh-Hans),:lang(zh-Hant)),.cb-prose :is(:lang(zh),:lang(zh-Hans),:lang(zh-Hant)){--cb-prose-indent:2em;--cb-prose-cont-indent:2em;--cb-prose-hyphens:none}"
+    ".cb-prose:is(:lang(en),:lang(fr),:lang(de),:lang(es),:lang(pt),:lang(it),:lang(nl),:lang(ca),:lang(gl),:lang(da),:lang(sv),:lang(nb),:lang(nn),:lang(no),:lang(fi),:lang(is),:lang(ga),:lang(cy),:lang(eu),:lang(pl),:lang(ro),:lang(hu),:lang(cs),:lang(tr),:lang(id),:lang(vi)),.cb-prose :is(:lang(en),:lang(fr),:lang(de),:lang(es),:lang(pt),:lang(it),:lang(nl),:lang(ca),:lang(gl),:lang(da),:lang(sv),:lang(nb),:lang(nn),:lang(no),:lang(fi),:lang(is),:lang(ga),:lang(cy),:lang(eu),:lang(pl),:lang(ro),:lang(hu),:lang(cs),:lang(tr),:lang(id),:lang(vi)){--cb-prose-indent:0;--cb-prose-cont-indent:1.5em}"
+    ".cb-prose:is(:lang(en),:lang(fr),:lang(de),:lang(es),:lang(pt),:lang(it),:lang(nl),:lang(ca),:lang(gl),:lang(da),:lang(sv),:lang(nb),:lang(nn),:lang(no),:lang(fi),:lang(is),:lang(ga),:lang(cy),:lang(eu),:lang(pl),:lang(ro),:lang(hu),:lang(cs),:lang(tr)),.cb-prose :is(:lang(en),:lang(fr),:lang(de),:lang(es),:lang(pt),:lang(it),:lang(nl),:lang(ca),:lang(gl),:lang(da),:lang(sv),:lang(nb),:lang(nn),:lang(no),:lang(fi),:lang(is),:lang(ga),:lang(cy),:lang(eu),:lang(pl),:lang(ro),:lang(hu),:lang(cs),:lang(tr)){--cb-prose-hyphens:auto}"
+    '.cb-prose[lang=""]{--cb-prose-indent:0;--cb-prose-cont-indent:0;--cb-prose-hyphens:none;--cb-prose-justify:inter-word}'
     ".cb-prose p{text-align:justify;text-align-last:start;text-justify:var(--cb-prose-justify);text-indent:var(--cb-prose-indent);hyphens:var(--cb-prose-hyphens)}"
-    ".cb-prose.cb-prose-clamp,.cb-prose.cb-prose-clamp p{--cb-prose-indent:0;text-align:justify;text-align-last:start;text-justify:var(--cb-prose-justify);text-indent:0;hyphens:var(--cb-prose-hyphens)}"
+    ".cb-prose p+p{text-indent:var(--cb-prose-cont-indent)}"
+    ".cb-prose p:has(> img:only-child)+p,.cb-prose p:has(> a:only-child > img:only-child)+p{text-indent:var(--cb-prose-indent)}"
+    ":is(.cb-prose,.cb-prose>.sc-body-part,.cb-prose>article)>p:not(:has(> img:only-child)):not(:has(> a:only-child > img:only-child)):is(:lang(en),:lang(fr),:lang(de),:lang(es),:lang(pt),:lang(it),:lang(nl),:lang(ca),:lang(gl),:lang(da),:lang(sv),:lang(nb),:lang(nn),:lang(no),:lang(fi),:lang(is),:lang(ga),:lang(cy),:lang(eu),:lang(pl),:lang(ro),:lang(hu),:lang(cs),:lang(tr),:lang(id),:lang(vi)):has(+ p){margin-block-end:0}"
+    ":is(.cb-prose,.cb-prose>.sc-body-part,.cb-prose>article)>p:not(:has(> img:only-child)):not(:has(> a:only-child > img:only-child))+p:not(:has(> img:only-child)):not(:has(> a:only-child > img:only-child)):is(:lang(en),:lang(fr),:lang(de),:lang(es),:lang(pt),:lang(it),:lang(nl),:lang(ca),:lang(gl),:lang(da),:lang(sv),:lang(nb),:lang(nn),:lang(no),:lang(fi),:lang(is),:lang(ga),:lang(cy),:lang(eu),:lang(pl),:lang(ro),:lang(hu),:lang(cs),:lang(tr),:lang(id),:lang(vi)){margin-block-start:0}"
+    ".cb-prose.cb-prose-clamp,.cb-prose.cb-prose-clamp p{--cb-prose-indent:0;--cb-prose-cont-indent:0;text-align:justify;text-align-last:start;text-justify:var(--cb-prose-justify);text-indent:0;hyphens:var(--cb-prose-hyphens)}"
     ".cb-prose :is(h1,h2,h3,h4,h5,h6,.title,pre,code,kbd,samp,blockquote,ul,ol,li,dt,dd,table,th,td,caption,figcaption,summary),.cb-prose :is(.listingblock,.literalblock,.mathblock,.stemblock,.quoteblock,.admonitionblock,.verseblock,.colist,.katex-display,.stt-trunc-banner),.cb-prose :is(.listingblock,.literalblock,.mathblock,.stemblock,.quoteblock,.admonitionblock,.verseblock,.colist,.stt-trunc-banner) p,.cb-prose :is(blockquote,li,td,th,figcaption,dd) p,.cb-prose p:has(> img:only-child),.cb-prose p:has(> a:only-child > img:only-child),.cb-prose.stt-trunc-banner p{text-indent:0;hyphens:none}"
     ".cb-prose :is(h1,h2,h3,h4,h5,h6,.title,pre,code,kbd,samp,th,figcaption,summary,.stt-trunc-banner),.cb-prose :is(pre,code,kbd,samp,.listingblock,.literalblock,.mathblock,.stemblock,.katex-display) p{text-align:start}"
     ".cb-prose :is(pre,code,kbd,samp,.listingblock pre,.literalblock pre){line-break:auto;overflow-wrap:normal}"
+    ".cb-prose a[href]{overflow-wrap:anywhere}"
+    ".cb-prose a.cb-prose-url{word-break:break-all;hyphens:none}"
     "a{color:#0969da}blockquote{margin:8px 0;padding-left:12px;border-left:3px solid #d0d7de;color:#57606a}pre{overflow:auto;padding:8px;background:#f6f8fa;border-radius:6px}"
     "img,video{max-width:100%;height:auto;border-radius:6px}audio{width:100%}"
     ".cb-remote-attachments{margin:12px 0 0;padding:8px 0 0;border-top:1px solid #d0d7de;font-size:13px;list-style:none}.cb-remote-attachments li{margin:0 0 10px}.cb-remote-attachments small{color:#57606a}"
@@ -427,9 +526,10 @@ def remote_item_response(*, content_html: str, attachments: list[dict[str, Any]]
     # The mentions at the start of the first paragraph show as a row of mentions above the text (owner request and decision 2026-12-02). The row goes through the same sanitizer as the post.
     mentions, rest = split_lead_mentions(content_html)
     body_html = lead_mentions_html(mentions, label=catalog_text("post.mention.row_label")) + rest if mentions else content_html
+    rendered_html = mark_bare_url_links(sanitize_remote_html(body_html, media_url))
     page = (
         f'<!DOCTYPE html>\n<html lang="{lang}">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<meta name="referrer" content="no-referrer">\n'
-        f'<title>Remote post</title>\n<style>{_REMOTE_STYLE}</style>\n</head>\n<body class="cb-prose" lang="{lang}">\n<article>{sanitize_remote_html(body_html, media_url)}</article>\n{_attachment_list(attachments, media_url)}\n</body>\n</html>'
+        f'<title>Remote post</title>\n<style>{_REMOTE_STYLE}</style>\n</head>\n<body class="cb-prose" lang="{lang}">\n<article>{rendered_html}</article>\n{_attachment_list(attachments, media_url)}\n</body>\n</html>'
     )
     media_policy = f" img-src {media_source}; media-src {media_source};" if media_source is not None else ""
     csp = f"default-src 'none';{media_policy} style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors {frame_ancestors}; sandbox allow-popups allow-popups-to-escape-sandbox"

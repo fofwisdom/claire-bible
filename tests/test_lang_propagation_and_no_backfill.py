@@ -399,3 +399,25 @@ async def test_usercontent_routes_emit_cb_prose_and_exact_lang_without_ko_guess(
     # remote_item_response normalizes invalid/"und" tags to lang="".
     resp = usercontent.remote_item_response(content_html="<p>Text</p>", attachments=[], language="und", frame_ancestors=PUBLIC_URL)
     assert '<body class="cb-prose" lang="">' in bytes(resp.body).decode("utf-8")
+
+
+def test_mark_bare_url_links_tags_only_bare_urls() -> None:
+    src = (
+        '<p>'
+        '<a href="https://www.yna.co.kr/view/AKR20261217068500009">https://www.yna.co.kr/view/AKR20261217068500009</a> '
+        '<a href="https://example.org/docs/guide" rel="noopener">example.org/docs/guide</a> '
+        '<a href="https://www.example.org/page" class="ext">www.example.org/page</a> '
+        '<a href="https://github.com/mastodon/mastodon/releases">GitHub releases page</a> '
+        '<a href="https://a.example/users/alice" class="u-url mention">@alice@a.example</a> '
+        '<a href="https://a.example/tags/news" class="mention hashtag" rel="tag">#news</a> '
+        '<a href="https://a.example/ref" class="xref">example.org/ref</a>'
+        '</p>'
+    )
+    out = usercontent.mark_bare_url_links(src)
+    assert '<a href="https://www.yna.co.kr/view/AKR20261217068500009" class="cb-prose-url">https://www.yna.co.kr/view/AKR20261217068500009</a>' in out
+    assert '<a href="https://example.org/docs/guide" rel="noopener" class="cb-prose-url">example.org/docs/guide</a>' in out
+    assert '<a href="https://www.example.org/page" class="ext cb-prose-url">www.example.org/page</a>' in out
+    assert '<a href="https://github.com/mastodon/mastodon/releases">GitHub releases page</a>' in out
+    assert '<a href="https://a.example/users/alice" class="u-url mention">@alice@a.example</a>' in out
+    assert '<a href="https://a.example/tags/news" class="mention hashtag" rel="tag">#news</a>' in out
+    assert '<a href="https://a.example/ref" class="xref">example.org/ref</a>' in out

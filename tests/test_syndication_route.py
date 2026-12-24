@@ -153,3 +153,24 @@ def test_live_syndication_ships_no_prototype_seeds(syndication_env) -> None:
         assert "/api/peers/publications" not in live
         assert "/api/syndication/dispatch" in live
 
+
+def test_syndication_single_mode_config_puts_personal_kb_first(syndication_env) -> None:
+    import json
+    import re
+    from claire.store.knowledge_base import KnowledgeBaseManager
+
+    settings = SimpleNamespace(db_file=syndication_env.db_file, data_dir=syndication_env.db_file.parent)
+    mgr = KnowledgeBaseManager(settings)
+    shared = mgr.define_kb("Shared Real", knowledge_type="real", is_public=True, account_id=1)
+
+    with TestClient(syndication_env.app, base_url="http://127.0.0.1:8765") as client:
+        res = client.get("/syndication", headers=syndication_env.owner_headers)
+        assert res.status_code == 200
+        m_active = re.search(r"activeKbId:\s*(\d+),", res.text)
+        m_kbs = re.search(r"kbs:\s*(\[.*?\])\s*\n", res.text)
+        assert m_active is not None and m_kbs is not None
+        kbs = json.loads(m_kbs.group(1))
+        assert int(m_active.group(1)) == 0
+        assert [kb["id"] for kb in kbs] == [0, shared.id]
+        assert kbs[0]["is_personal"] is True
+

@@ -169,6 +169,7 @@ def build_account_contributions(
             **kb_refs[kb_id],
             "number": ids.format_public_id(public_id),
             "document": row["document_id"],
+            "source_document_id": row["source_document_id"],
             "title": title,
             "origin": row["origin"],
             "state": row["state"],

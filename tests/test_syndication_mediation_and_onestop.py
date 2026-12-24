@@ -464,3 +464,46 @@ def test_mediation_hub_api_aggregates_and_enforces_owner_scoping(med_world: tupl
             }
         ],
     }
+
+
+def _extract_claire_kbs(html_text: str) -> tuple[int, list[dict[str, Any]]]:
+    import re
+
+    m_active = re.search(r"activeKbId:\s*(\d+),", html_text)
+    m_kbs = re.search(r"kbs:\s*(\[.*?\])\s*\n", html_text)
+    assert m_active is not None and m_kbs is not None
+    return int(m_active.group(1)), json.loads(m_kbs.group(1))
+
+
+def test_syndication_config_kbs_includes_personal_first_and_joined_shared_kbs(
+    med_world: tuple[_MediationWorld, _ConfigurableWorldviewProvider],
+) -> None:
+    w, _ = med_world
+
+    # Alice sees her personal KB first, then her joined shared KBs; Bob's shared KB and Bob's personal KB stay excluded.
+    w.client.cookies.clear()
+    alice_res = w.client.get("/syndication", headers=_cookie(w.alice_session))
+    assert alice_res.status_code == 200
+    alice_active, alice_kbs = _extract_claire_kbs(alice_res.text)
+    assert alice_active == w.alice_personal_id
+    assert [kb["id"] for kb in alice_kbs] == [w.alice_personal_id, w.shared_real_id, w.shared_fic_id]
+    assert alice_kbs[0]["is_personal"] is True
+    assert all(kb["id"] not in (w.bob_personal_id, w.bob_shared_real_id) for kb in alice_kbs)
+
+    # Bob sees his personal KB first, then his joined shared KBs (shared_real + bob_shared_real); unjoined shared_fic stays excluded.
+    w.client.cookies.clear()
+    bob_res = w.client.get("/syndication", headers=_cookie(w.bob_session))
+    assert bob_res.status_code == 200
+    bob_active, bob_kbs = _extract_claire_kbs(bob_res.text)
+    assert bob_active == w.bob_personal_id
+    assert [kb["id"] for kb in bob_kbs] == [w.bob_personal_id, w.shared_real_id, w.bob_shared_real_id]
+    assert [kb["number"] for kb in bob_kbs] == [w.bob_personal_number, w.shared_real_number, w.bob_shared_real_number]
+    assert bob_kbs[0]["is_personal"] is True
+    assert all(kb["id"] not in (w.alice_personal_id, w.shared_fic_id) for kb in bob_kbs)
+
+    # Passing ?kb=<personal_number> keeps personal KB active and preserves ordering.
+    bob_personal_res = w.client.get(f"/syndication?kb={w.bob_personal_number}", headers=_cookie(w.bob_session))
+    assert bob_personal_res.status_code == 200
+    bob_personal_active, bob_personal_kbs = _extract_claire_kbs(bob_personal_res.text)
+    assert bob_personal_active == w.bob_personal_id
+    assert [kb["id"] for kb in bob_personal_kbs] == [w.bob_personal_id, w.shared_real_id, w.bob_shared_real_id]

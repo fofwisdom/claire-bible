@@ -22,6 +22,20 @@
     return /^https?:\/\//i.test(text) ? text : null;
   }
 
+  function isBareUrlText(text) {
+    var t = String(text || "").trim();
+    if (!t || /\s/.test(t)) return false;
+    return /^(?:https?:\/\/|www\.|[a-z0-9-]+(?:\.[a-z0-9-]+)+\/)/i.test(t);
+  }
+
+  function markBareUrlLinks(rootEl) {
+    if (!rootEl || typeof rootEl.querySelectorAll !== "function") return;
+    rootEl.querySelectorAll("a[href]").forEach(function (a) {
+      if (a.classList.contains("mention") || a.classList.contains("hashtag") || a.classList.contains("xref")) return;
+      if (isBareUrlText(a.textContent)) a.classList.add("cb-prose-url");
+    });
+  }
+
   function link(href, cls, text) {
     var url = webUrl(href);
     if (url === null) return make("span", cls, text);
@@ -44,7 +58,7 @@
       var p = make("p");
       (Array.isArray(paragraph) ? paragraph : []).forEach(function (segment) {
         var text = String((segment && segment.text) || "");
-        if (segment && segment.href) p.appendChild(link(segment.href, "", text));
+        if (segment && segment.href) p.appendChild(link(segment.href, isBareUrlText(text) ? "cb-prose-url" : "", text));
         else if (text === "\n") p.appendChild(document.createElement("br"));
         else p.appendChild(document.createTextNode(text));
       });
@@ -823,6 +837,7 @@
     var object = article ? String(article.getAttribute("data-translation-object") || "") : "";
     if (!host || !body || !object || host.dataset.translationMounted === "1") return;
     host.dataset.translationMounted = "1";
+    markBareUrlLinks(body);
     var language = article.getAttribute("data-translation-language") || null;
     var warning = article.querySelector("details.ni-cw");
     var warningText = warning ? warning.querySelector("summary") : null;
@@ -838,6 +853,7 @@
         if (fields) {
           // content_html is HTML that the server cleaned (translation.service.build_fields), as it cleans the original body of this page. It has no leading mention row: the row of the page stays.
           body.replaceChildren(htmlNodes(fields.content_html));
+          markBareUrlLinks(body);
           body.setAttribute("lang", fields.target_language && LANG_RE.test(String(fields.target_language)) ? String(fields.target_language) : "");
         } else {
           body.replaceChildren.apply(body, original.nodes);
