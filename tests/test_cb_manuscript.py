@@ -823,10 +823,12 @@ def test_shell_and_app_keep_interactive_stdio(tmp_path):
 
     shell_call, app_call = run.call_args_list
     assert shell_call.args[0][-3:] == ["exec", "api", "bash"]
-    assert app_call.args[0][-8:] == [
+    assert app_call.args[0][-10:] == [
         "run",
         "--rm",
         "--no-deps",
+        "-e",
+        "CLAIRE_EXECUTION_SURFACE=cb-manuscript-app",
         "api",
         "claire",
         "search",
@@ -852,10 +854,12 @@ def test_app_help_is_forwarded_to_claire(tmp_path, app_args):
     with patch.object(cb.subprocess, "run", side_effect=_fake_success) as run:
         assert cb.main(["app", *app_args], root=tmp_path) == 0
 
-    assert run.call_args.args[0][-5 - len(app_args) :] == [
+    assert run.call_args.args[0][-7 - len(app_args) :] == [
         "run",
         "--rm",
         "--no-deps",
+        "-e",
+        "CLAIRE_EXECUTION_SURFACE=cb-manuscript-app",
         "api",
         "claire",
         *app_args,
@@ -886,8 +890,46 @@ def test_app_rejects_managed_or_unsafe_commands_by_default(
 
     run.assert_not_called()
     error = capsys.readouterr().err
-    assert app_args[0] in error
-    assert "--advanced" in error
+    command_text = " ".join(app_args)
+    assert f"./cb-manuscript app {command_text}" in error
+    assert f"./cb-manuscript app --advanced {command_text}" in error
+    if app_args[0] == "migrate":
+        assert "./cb-manuscript update" in error
+        assert "./cb-manuscript install" in error
+
+
+def test_dev_app_sets_dev_execution_surface_and_prefixes_errors(tmp_path, capsys):
+    _write_layout(tmp_path, dev=True)
+
+    with patch.object(cb.subprocess, "run", side_effect=_fake_success) as run:
+        assert cb.main(["dev", "app", "status"], root=tmp_path) == 0
+
+    assert run.call_args.args[0][-8:] == [
+        "run",
+        "--rm",
+        "--no-deps",
+        "-e",
+        "CLAIRE_EXECUTION_SURFACE=cb-manuscript-dev-app",
+        "api",
+        "claire",
+        "status",
+    ]
+
+    with patch.object(cb.subprocess, "run") as run:
+        assert cb.main(["dev", "app", "migrate"], root=tmp_path) == 2
+
+    run.assert_not_called()
+    error = capsys.readouterr().err
+    assert "./cb-manuscript dev app migrate" in error
+    assert "./cb-manuscript dev update" in error
+    assert "./cb-manuscript dev app --advanced migrate" in error
+
+    with patch.object(cb.subprocess, "run") as run:
+        assert cb.main(["dev", "app", "tbox-reconcile", "--apply"], root=tmp_path) == 2
+
+    run.assert_not_called()
+    error = capsys.readouterr().err
+    assert "./cb-manuscript dev app --advanced tbox-reconcile --apply" in error
 
 
 @pytest.mark.parametrize(

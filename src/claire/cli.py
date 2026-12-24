@@ -36,6 +36,40 @@ from .store import db as dbm
 from .store.vectors import probe_sqlite_vec
 
 
+EXECUTION_SURFACE_KEY = "CLAIRE_EXECUTION_SURFACE"
+ADVANCED_APPLY_SUBCOMMANDS: frozenset[str] = frozenset({"tbox-reconcile", "recanonicalize"})
+ADVANCED_ALWAYS_SUBCOMMANDS: frozenset[str] = frozenset({"reextract"})
+
+
+def cli_surface_command(subcommand: str, *args: str, apply: bool = False) -> str:
+    """Return a command hint formatted for the current execution surface."""
+    surface = os.environ.get(EXECUTION_SURFACE_KEY, "").strip()
+    needs_advanced = (subcommand in ADVANCED_ALWAYS_SUBCOMMANDS) or (
+        apply
+        and (
+            subcommand in ADVANCED_APPLY_SUBCOMMANDS
+            or any(str(a).startswith("--apply") for a in args)
+        )
+    )
+    if surface == "cb-manuscript-dev-app":
+        prefix = "./cb-manuscript dev app --advanced" if needs_advanced else "./cb-manuscript dev app"
+    elif surface == "cb-manuscript-app":
+        prefix = "./cb-manuscript app --advanced" if needs_advanced else "./cb-manuscript app"
+    else:
+        prefix = "claire"
+    return " ".join([prefix, subcommand, *(str(a) for a in args if str(a))])
+
+
+def cli_migrate_remedy() -> str:
+    """Return the schema migration command hint for the current execution surface."""
+    surface = os.environ.get(EXECUTION_SURFACE_KEY, "").strip()
+    if surface == "cb-manuscript-dev-app":
+        return "./cb-manuscript dev update"
+    if surface == "cb-manuscript-app":
+        return "./cb-manuscript update"
+    return "uv run claire migrate"
+
+
 def _preflight_time_notes(settings: Any) -> list[str]:
     """Report lines about the time zone and the log file (TIME_AND_LOG_UNIFICATION_DESIGN Sections 3.1 and 3.8). These are notes, not start blockers."""
     lines: list[str] = []
@@ -224,11 +258,11 @@ def cmd_doctor(args) -> int:
             print(f"• Purge tombstones           : {report['purged_tombstones_count']}")
         if report.get("tombstone_violations_count"):
             print(
-                f"• Tombstone violations (documents that came back): {report['tombstone_violations_count']} [!] (run claire purge again)"
+                f"• Tombstone violations (documents that came back): {report['tombstone_violations_count']} [!] (run {cli_surface_command('purge')} again)"
             )
         if report["corrupted_summaries_count"]:
             print(
-                f"• Summaries with AsciiDoc marks: {report['corrupted_summaries_count']} [!] (claire regenerate can make them again)"
+                f"• Summaries with AsciiDoc marks: {report['corrupted_summaries_count']} [!] ({cli_surface_command('regenerate')} can make them again)"
             )
         print("=" * 50)
 
@@ -238,7 +272,7 @@ def cmd_doctor(args) -> int:
         else:
             print("[!] Claire found integrity problems in the graph.")
             print("    To clean up the broken references, run this command:")
-            print("    claire doctor --heal (or claire doctor --apply)")
+            print(f"    {cli_surface_command('doctor', '--heal')} (or {cli_surface_command('doctor', '--apply')})")
             return 0
     finally:
         conn.close()
@@ -292,7 +326,7 @@ def cmd_purge(args) -> int:
                 for rd in recent_docs:
                     u = rd["url"] or rd["canonical_url"] or "no-url"
                     print(f"  • [{rd['id'][:12]}] {rd['title'] or '(no title)'} ({u})", file=sys.stderr)
-            print("\nTo find a document, use `claire search <query>` or `claire status`.", file=sys.stderr)
+            print(f"\nTo find a document, use `{cli_surface_command('search', '<query>')}` or `{cli_surface_command('status')}`.", file=sys.stderr)
             return 0
 
         apply = getattr(args, "apply", False)
@@ -334,8 +368,11 @@ def cmd_purge(args) -> int:
                     print(f"      Canonical URL: {d['canonical_url']}")
             print("=" * 60)
             print("[note] To purge the documents and compact the database (VACUUM), add the option --apply:")
-            extra_flags = " --no-tombstone" if no_tombstone else ""
-            print(f"  claire purge --apply{extra_flags} " + " ".join(f"'{did}'" for did in target_ids))
+            purge_args = ["--apply"]
+            if no_tombstone:
+                purge_args.append("--no-tombstone")
+            purge_args.extend(f"'{did}'" for did in target_ids)
+            print(f"  {cli_surface_command('purge', *purge_args)}")
             return 0
 
         confirmed = getattr(args, "yes", False)
@@ -350,9 +387,12 @@ def cmd_purge(args) -> int:
                     print("The purge is cancelled.")
                     return 0
             else:
-                extra_flags = " --no-tombstone" if no_tombstone else ""
+                purge_args = ["--apply", "--yes"]
+                if no_tombstone:
+                    purge_args.append("--no-tombstone")
+                purge_args.extend(f"'{did}'" for did in target_ids)
                 print("\nIn a non-interactive environment, add the option --yes (-y):")
-                print(f"  claire purge --apply --yes{extra_flags} " + " ".join(f"'{did}'" for did in target_ids))
+                print(f"  {cli_surface_command('purge', *purge_args)}")
                 return 2
 
         # 실행
@@ -730,7 +770,7 @@ def cmd_themes(args) -> int:
             if getattr(args, "json", False):
                 print(json.dumps({"themes": rows}, ensure_ascii=False, indent=2))
             elif not rows:
-                print("There are no themes. Run: claire theme judge")
+                print(f"There are no themes. Run: {cli_surface_command('theme', 'judge')}")
             else:
                 for row in rows:
                     print(f"{row['number']}  {row['knowledge_type']:<9} {row['state']:<7} {row['knowledge_bases']:>3} knowledge bases  {row['label']}")
@@ -927,7 +967,7 @@ def cmd_contribute(args) -> int:
             for view in items:
                 print(f"{view['document']}  {view['title'] or ''}")
                 if view.get("code") == "no_theme":
-                    print("  no_theme: No theme matches this document. Give a theme with the option --theme, or contribute directly: claire contribute direct <kb> <document>")
+                    print(f"  no_theme: No theme matches this document. Give a theme with the option --theme, or contribute directly: {cli_surface_command('contribute', 'direct', '<kb>', '<document>')}")
                     continue
                 score = "" if view["score"] is None else f", score {view['score']:.2f}"
                 print(f"  theme {view['theme']} ({view['theme_label']}), selected by the {view['routed_by']}{score}")
@@ -1330,13 +1370,13 @@ def cmd_theme(args) -> int:
                     print(f"  • Documents to purge     : {counts['documents']}")
                     print(f"  • Entities to purge      : {counts['entities']}")
                     print(f"  • Relations to purge     : {counts['relations']}")
-                print(f"To do it, add --apply: claire kb {action} {kb_id} --apply")
+                print(f"  {cli_surface_command('kb', action, str(kb_id), '--apply')}")
             return 0
 
         if removes_data and not getattr(args, "yes", False):
             if not sys.stdin.isatty():
                 print(
-                    f"\n[error] In a non-interactive environment, add the option --yes (-y):\n  claire kb {action} {kb_id} --apply --yes",
+                    f"\n[error] In a non-interactive environment, add the option --yes (-y):\n  {cli_surface_command('kb', action, str(kb_id), '--apply', '--yes')}",
                     file=sys.stderr,
                 )
                 return 2
@@ -2655,7 +2695,7 @@ def cmd_reingest(args) -> int:
         if dbm.is_tombstoned(conn, url=url or target):
             print("claire reingest: [error] Claire purged the target URL before. A tombstone blocks it.", file=sys.stderr)
             print("To permit a new ingest, add the flag --untombstone:", file=sys.stderr)
-            print(f"  claire reingest '{query_target}' --untombstone --apply", file=sys.stderr)
+            print(f"  {cli_surface_command('reingest', chr(39) + str(query_target) + chr(39), '--untombstone', '--apply')}", file=sys.stderr)
             conn.close()
             return 1
 
@@ -2692,12 +2732,14 @@ def cmd_reingest(args) -> int:
                 print("      Planned: refetch the source → extract entities and relations again → embed vectors → update the detail and the summary")
             print("=" * 60)
             print("[note] To ingest again, add the option --apply:")
-            extra = " --standard" if not full_content else ""
+            reingest_args = [f"'{query_target}'", "--apply"]
+            if not full_content:
+                reingest_args.append("--standard")
             if effort:
-                extra += f" --effort {effort}"
+                reingest_args.extend(["--effort", str(effort)])
             if untombstone:
-                extra += " --untombstone"
-            print(f"  claire reingest '{query_target}' --apply{extra}")
+                reingest_args.append("--untombstone")
+            print(f"  {cli_surface_command('reingest', *reingest_args)}")
             conn.close()
             return 0
         else:
@@ -2722,7 +2764,7 @@ def cmd_reingest(args) -> int:
                 print(f"• Effort                   : {effort}")
             print("=" * 60)
             print("[note] To ingest, add the option --apply:")
-            print(f"  claire reingest '{query_target}' --apply")
+            print(f"  {cli_surface_command('reingest', chr(39) + str(query_target) + chr(39), '--apply')}")
             conn.close()
             return 0
 
@@ -3329,7 +3371,7 @@ def cmd_regenerate(args) -> int:
             print(f"    Planned actions: {', '.join(t['actions'])}")
         print("=" * 60)
         print("To regenerate and write to the database, add the flag --apply:")
-        hint_parts: list[str] = ["claire regenerate"]
+        hint_parts: list[str] = []
         if kb_ref is not None:
             hint_parts.append(f"--kb {shlex.quote(str(kb_ref))}")
         elif theme_ref is not None:
@@ -3359,7 +3401,7 @@ def cmd_regenerate(args) -> int:
         hint_parts.append("--apply")
         if reset_graph:
             hint_parts.append("--yes")
-        print("  " + " ".join(hint_parts))
+        print("  " + cli_surface_command("regenerate", *hint_parts))
         return 0
 
     # Apply execution: diagnose target count first, then run with progress tracking
@@ -3554,7 +3596,7 @@ def cmd_format_migrate(args) -> int:
     if not apply or dry_run:
         print("\n[note] This was a Dry-Run. Nothing is changed.")
         print("To apply the migration, use the option --apply:")
-        print(f"  claire format-migrate --apply --format {status['target_format']}")
+        print(f"  {cli_surface_command('format-migrate', '--apply', '--format', str(status['target_format']))}")
         return 0
 
     if status["target_docs"] == 0:
@@ -3574,7 +3616,7 @@ def cmd_format_migrate(args) -> int:
                 return 0
         else:
             print("\nIn a non-interactive environment, add the option --yes (-y):")
-            print(f"  claire format-migrate --apply --yes --format {status['target_format']}")
+            print(f"  {cli_surface_command('format-migrate', '--apply', '--yes', '--format', str(status['target_format']))}")
             return 2
 
     svc = IngestService(s)
@@ -3638,7 +3680,7 @@ def cmd_truncation_status(args) -> int:
             print(f"    - Length: stored {item['raw_len']} chars (prose {item['prose_len']} chars, {item['table_count']} tables)")
             print(f"    - Reasons: {reasons_str}")
         print("\n[note] To add the metadata to these documents, run this command:")
-        print("  claire truncation-backfill --apply")
+        print(f"  {cli_surface_command('truncation-backfill', '--apply')}")
     else:
         print("\n[✓] No truncated document is without metadata. All documents are correct.")
 
@@ -3706,14 +3748,14 @@ def cmd_truncation_backfill(args) -> int:
         if target_count > 10:
             print(f"  ... and {target_count - 10} more")
         print("\nTo add the metadata, use the option --apply:")
-        cmd_hint = "claire truncation-backfill --apply"
+        hint_args = ["--apply"]
         if mark_refresh:
-            cmd_hint += " --mark-refresh"
+            hint_args.append("--mark-refresh")
         if force:
-            cmd_hint += " --force"
+            hint_args.append("--force")
         if raw_target:
-            cmd_hint += f" --target {raw_target}"
-        print(f"  {cmd_hint}")
+            hint_args.extend(["--target", str(raw_target)])
+        print(f"  {cli_surface_command('truncation-backfill', *hint_args)}")
         return 0
 
     confirmed = getattr(args, "yes", False)
@@ -3729,7 +3771,7 @@ def cmd_truncation_backfill(args) -> int:
                 return 0
         else:
             print("\nIn a non-interactive environment, add the option --yes (-y):")
-            print(f"  claire truncation-backfill --apply --yes")
+            print(f"  {cli_surface_command('truncation-backfill', '--apply', '--yes')}")
             return 2
 
     conn2 = dbm.connect(s.db_file)
@@ -3801,7 +3843,7 @@ def cmd_stt_scan(args) -> int:
         detail_mark = " [body written ⚠️]" if it.get("has_detail") else " [no body]"
         print(f"  • [{it['id']}] '{it['title']}'{detail_mark}")
         print(f"    - Reason: {reasons}")
-        print(f"    - To recover: claire video-reprocess --doc-id {it['id']} --apply --full-content")
+        print(f"    - To recover: {cli_surface_command('video-reprocess', '--doc-id', str(it['id']), '--apply', '--full-content')}")
 
     if scan["stt_truncated_count"] > 20:
         print(f"  ... and {scan['stt_truncated_count'] - 20} more")
@@ -3873,12 +3915,12 @@ def cmd_stt_backfill(args) -> int:
         if target_count > 10:
             print(f"  ... and {target_count - 10} more")
         print("\nTo add the metadata, use the option --apply:")
-        cmd_hint = "claire stt-backfill --apply"
+        hint_args = ["--apply"]
         if force:
-            cmd_hint += " --force"
+            hint_args.append("--force")
         if raw_target:
-            cmd_hint += f" {raw_target}"
-        print(f"  {cmd_hint}")
+            hint_args.append(str(raw_target))
+        print(f"  {cli_surface_command('stt-backfill', *hint_args)}")
         return 0
 
     conn = dbm.connect(s.db_file)
@@ -4065,8 +4107,8 @@ def cmd_video_reprocess(args) -> int:
                     did = t.get("document_id") or t.get("id", "")
                     print(f"  - [{did}] {t.get('title', '')} ({t.get('url', '')})")
             print("To collect the captions and ingest again, add the option --apply or --force:")
-            tgt_hint = f"--doc-id {doc_id}" if doc_id else (target or "")
-            print(f"  claire video-reprocess {tgt_hint} --apply")
+            tgt_args = ["--doc-id", str(doc_id)] if doc_id else ([str(target)] if target else [])
+            print(f"  {cli_surface_command('video-reprocess', *tgt_args, '--apply')}")
             return 0
 
         # 실행 결과 검증: 재수집·지식 생성 오류와 CC/STT 본문 확보 여부 확인
@@ -4114,7 +4156,7 @@ def cmd_video_reprocess(args) -> int:
             if not do_apply:
                 print(f"[note] New video to ingest (Dry-Run): {url}")
                 print("To collect the captions and ingest, add the option --apply:")
-                print(f"  claire video-reprocess {url} --apply")
+                print(f"  {cli_surface_command('video-reprocess', str(url), '--apply')}")
                 return 0
 
             print(f"[→] Caption collection of a new video starts (CC first, STT if necessary): {url}")
@@ -4733,7 +4775,8 @@ def cmd_recanonicalize(args) -> int:
     svc = IngestService(s)
     apply = getattr(args, "apply", False) and not getattr(args, "dry_run", False)
     out = svc.recanonicalize_documents(apply=apply)
-    mode = "recalculated" if apply else "planned changes (dry-run; use --apply to run)"
+    apply_hint = cli_surface_command("recanonicalize", "--apply", apply=True)
+    mode = "recalculated" if apply else f"planned changes (dry-run; use `{apply_hint}` to run)"
     print(f"{mode}: documents {out['docs']} · changed {out['changed']}")
     for sm in out["samples"]:
         print(f"    {sm['id']}  {sm['from']}  →  {sm['to']}")
@@ -6013,7 +6056,7 @@ def cmd_tbox_reconcile(args: Any) -> int:
     db_existed = s.db_file.is_file()
     if not apply:
         if not db_existed:
-            raise RuntimeError(f"Database not found: {s.db_file} (run 'claire migrate' or pass --apply first)")
+            raise RuntimeError(f"Database not found: {s.db_file} (run '{cli_migrate_remedy()}' or pass --apply first)")
         conn = dbm.connect_existing(s.db_file, readonly=True)
     else:
         conn = dbm.connect(s.db_file)
@@ -6062,7 +6105,15 @@ def cmd_tbox_reconcile(args: Any) -> int:
     if getattr(args, "json", False):
         print(json.dumps(summary.to_dict(), ensure_ascii=False))
     else:
-        mode = "[applied]" if apply else "[dry-run; use --apply to materialize]"
+        reconcile_flags: list[str] = []
+        if kb_ref is not None and str(kb_ref).strip() != "":
+            reconcile_flags.extend(["--kb", str(kb_ref).strip()])
+        if max_hops != 2:
+            reconcile_flags.extend(["--max-hops", str(max_hops)])
+        if migrate_legacy:
+            reconcile_flags.append("--migrate-legacy")
+        apply_hint = cli_surface_command("tbox-reconcile", *reconcile_flags, "--apply", apply=True)
+        mode = "[applied]" if apply else f"[dry-run; use `{apply_hint}` to materialize]"
         print(f"{mode} TBox reconcile: kbs={summary.kbs_scanned} · backfilled={summary.backfilled_propositions} · migrated={summary.legacy_migrated} · entities_merged={summary.entities_merged} · symmetry={summary.symmetry_added} · transitive={summary.transitive_added} · contradictions={summary.contradictions_found} · tagged={summary.propositions_tagged} · cleared={summary.conflicts_cleared}")
     return 0
 
@@ -6096,6 +6147,11 @@ def build_parser() -> argparse.ArgumentParser:
             "  claire queue status                # Inspect asynchronous processing queues\n"
             "  claire kb list                     # Manage the knowledge bases\n"
             "  claire presentation generate <doc> # Generate Asciidoctor reveal.js presentation\n"
+            "\n"
+            "Execution Surfaces (docs/PRINCIPLES.md C5):\n"
+            "  Deployed host lifecycle: ./cb-manuscript <command> (update, preflight, health, status, logs, backup, restore)\n"
+            "  Deployed host app CLI:   ./cb-manuscript app <command> (use ./cb-manuscript app --advanced <command> --apply for guarded maintenance such as tbox-reconcile --apply and recanonicalize --apply)\n"
+            "  Local checkout dev:      uv run claire <command>\n"
             "\n"
             "Detailed Documentation: docs/implementation/COMMANDS.md"
         ),

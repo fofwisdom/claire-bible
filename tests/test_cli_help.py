@@ -110,4 +110,41 @@ def test_e2e_cli_help_execution():
     assert "claire search" in stdout
     assert "claire doctor --heal" in stdout
     assert "claire presentation generate" in stdout
+    assert "Execution Surfaces (docs/PRINCIPLES.md C5):" in stdout
+    assert "./cb-manuscript app <command>" in stdout
+    assert "./cb-manuscript app --advanced <command> --apply" in stdout
+    assert "uv run claire <command>" in stdout
     assert "Detailed Documentation: docs/implementation/COMMANDS.md" in stdout
+
+
+def test_cli_surface_command_helper_and_tbox_hint(monkeypatch, tmp_path, capsys):
+    """Verify cli_surface_command, cli_migrate_remedy, and tbox-reconcile hints follow CLAIRE_EXECUTION_SURFACE."""
+    from claire.store import db as dbm
+
+    monkeypatch.delenv("CLAIRE_EXECUTION_SURFACE", raising=False)
+    assert cli.cli_surface_command("purge", "--apply", "'d1'") == "claire purge --apply 'd1'"
+    assert cli.cli_surface_command("tbox-reconcile", "--migrate-legacy", "--apply", apply=True) == "claire tbox-reconcile --migrate-legacy --apply"
+    assert cli.cli_migrate_remedy() == "uv run claire migrate"
+
+    monkeypatch.setenv("CLAIRE_EXECUTION_SURFACE", "cb-manuscript-app")
+    assert cli.cli_surface_command("purge", "--apply", "'d1'") == "./cb-manuscript app purge --apply 'd1'"
+    assert cli.cli_surface_command("tbox-reconcile", "--migrate-legacy", "--apply", apply=True) == "./cb-manuscript app --advanced tbox-reconcile --migrate-legacy --apply"
+    assert cli.cli_surface_command("recanonicalize", "--apply", apply=True) == "./cb-manuscript app --advanced recanonicalize --apply"
+    assert cli.cli_surface_command("reextract") == "./cb-manuscript app --advanced reextract"
+    assert cli.cli_migrate_remedy() == "./cb-manuscript update"
+
+    monkeypatch.setenv("CLAIRE_EXECUTION_SURFACE", "cb-manuscript-dev-app")
+    assert cli.cli_surface_command("tbox-reconcile", "--migrate-legacy", "--apply", apply=True) == "./cb-manuscript dev app --advanced tbox-reconcile --migrate-legacy --apply"
+    assert cli.cli_migrate_remedy() == "./cb-manuscript dev update"
+
+    db_file = tmp_path / "claire.db"
+    conn = dbm.connect(db_file)
+    dbm.init_db(conn)
+    conn.close()
+    monkeypatch.setenv("CLAIRE_DB_PATH", str(db_file))
+    monkeypatch.setenv("CLAIRE_EXECUTION_SURFACE", "cb-manuscript-app")
+
+    parser = cli.build_parser()
+    args = parser.parse_args(["tbox-reconcile", "--migrate-legacy", "--dry-run"])
+    assert cli.cmd_tbox_reconcile(args) == 0
+    assert "./cb-manuscript app --advanced tbox-reconcile --migrate-legacy --apply" in capsys.readouterr().out

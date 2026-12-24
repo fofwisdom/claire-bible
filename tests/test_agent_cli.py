@@ -194,4 +194,61 @@ def test_cli_unrecognized_argument_fails():
     assert "claire purge: [Dry-Run]" not in res.stdout
 
 
+def test_cli_tbox_reconcile_dry_run_surface_aware_and_json_contract(tmp_path: Path):
+    """Verify tbox-reconcile dry-run hints adapt to CLAIRE_EXECUTION_SURFACE without altering JSON output."""
+    from claire.store import db as dbm
+
+    db_file = tmp_path / "claire.db"
+    conn = dbm.connect(db_file)
+    dbm.init_db(conn)
+    conn.close()
+
+    base_env = {k: v for k, v in os.environ.items() if k != "CLAIRE_EXECUTION_SURFACE"}
+    base_env["CLAIRE_DB_PATH"] = str(db_file)
+
+    res_local = subprocess.run(
+        [sys.executable, "-m", "claire_bible.cli", "tbox-reconcile", "--migrate-legacy", "--dry-run"],
+        env=base_env,
+        capture_output=True,
+        text=True,
+    )
+    assert res_local.returncode == 0
+    assert "claire tbox-reconcile --migrate-legacy --apply" in res_local.stdout
+
+    host_env = {**base_env, "CLAIRE_EXECUTION_SURFACE": "cb-manuscript-app"}
+    res_host = subprocess.run(
+        [sys.executable, "-m", "claire_bible.cli", "tbox-reconcile", "--migrate-legacy", "--dry-run"],
+        env=host_env,
+        capture_output=True,
+        text=True,
+    )
+    assert res_host.returncode == 0
+    assert "./cb-manuscript app --advanced tbox-reconcile --migrate-legacy --apply" in res_host.stdout
+
+    dev_env = {**base_env, "CLAIRE_EXECUTION_SURFACE": "cb-manuscript-dev-app"}
+    res_dev = subprocess.run(
+        [sys.executable, "-m", "claire_bible.cli", "tbox-reconcile", "--migrate-legacy", "--dry-run"],
+        env=dev_env,
+        capture_output=True,
+        text=True,
+    )
+    assert res_dev.returncode == 0
+    assert "./cb-manuscript dev app --advanced tbox-reconcile --migrate-legacy --apply" in res_dev.stdout
+
+    res_json = subprocess.run(
+        [sys.executable, "-m", "claire_bible.cli", "tbox-reconcile", "--migrate-legacy", "--dry-run", "--json"],
+        env=host_env,
+        capture_output=True,
+        text=True,
+    )
+    assert res_json.returncode == 0
+    agent_out = AgentOutput.model_validate(json.loads(res_json.stdout))
+    assert agent_out.status == "success"
+    assert agent_out.exit_code == 0
+    assert agent_out.data["dry_run"] is True
+    assert "cb-manuscript" not in res_json.stdout
+    assert res_json.stderr == ""
+
+
+
 

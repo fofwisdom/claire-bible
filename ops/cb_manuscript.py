@@ -109,6 +109,9 @@ PASSTHROUGH_HELP = {
     "compose": "Pass advanced arguments directly to Docker Compose",
 }
 APP_ADVANCED_OPTION = "--advanced"
+EXECUTION_SURFACE_KEY = "CLAIRE_EXECUTION_SURFACE"
+SURFACE_HOST_APP = "cb-manuscript-app"
+SURFACE_DEV_APP = "cb-manuscript-dev-app"
 APP_ONE_OFF_COMMANDS = {
     "preflight",
     "doctor",
@@ -4718,7 +4721,9 @@ def _app_guard_reason(args: Sequence[str]) -> str | None:
     return "unclassified app command in cb-manuscript safety policy"
 
 
-def _prepare_app_args(args: Sequence[str]) -> tuple[str, ...]:
+def _prepare_app_args(args: Sequence[str], *, dev: bool = False) -> tuple[str, ...]:
+    prefix = "./cb-manuscript dev app" if dev else "./cb-manuscript app"
+    top_prefix = "./cb-manuscript dev" if dev else "./cb-manuscript"
     remaining = list(args)
     advanced = bool(remaining[:1] == [APP_ADVANCED_OPTION])
     if advanced:
@@ -4727,17 +4732,21 @@ def _prepare_app_args(args: Sequence[str]) -> tuple[str, ...]:
         remaining.pop(0)
     if not remaining:
         raise ManuscriptError(
-            "A claire command is required after app. "
-            "See `./cb-manuscript app --help` for available commands."
+            f"A claire command is required after app. "
+            f"See `{prefix} --help` for available commands."
         )
 
     reason = _app_guard_reason(remaining)
     if reason and not advanced:
         command = _display_argv(remaining)
+        if remaining[0] == "migrate":
+            raise ManuscriptError(
+                f"`{prefix} {command}` is blocked by default: {reason}. "
+                f"Run `{top_prefix} update` (or `{top_prefix} install`) to apply schema migrations, or use `{prefix} {APP_ADVANCED_OPTION} {command}` to bypass safety guards."
+            )
         raise ManuscriptError(
-            f"`app {command}` is blocked by default: {reason}. "
-            f"To run directly without safety guards, use `app {APP_ADVANCED_OPTION} "
-            f"{command}`."
+            f"`{prefix} {command}` is blocked by default: {reason}. "
+            f"To run directly without safety guards, use `{prefix} {APP_ADVANCED_OPTION} {command}`."
         )
     if advanced:
         detail = f": {reason}" if reason else ""
@@ -4789,11 +4798,14 @@ def dispatch_passthrough(
         if not compose_args:
             raise ManuscriptError("Docker Compose arguments required after compose.")
     elif command == "app":
-        app_args = _prepare_app_args(args)
+        app_args = _prepare_app_args(args, dev=runtime.dev)
+        surface = SURFACE_DEV_APP if runtime.dev else SURFACE_HOST_APP
         compose_args = (
             "run",
             "--rm",
             "--no-deps",
+            "-e",
+            f"{EXECUTION_SURFACE_KEY}={surface}",
             "api",
             "claire",
             *app_args,
