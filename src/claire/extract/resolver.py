@@ -350,7 +350,7 @@ def passes_hard_invariants(
         if n1_norm != n2_norm:
             return False
 
-    # 3) 정규화 이름이 완전 일치하거나 구두점(콜론 간격) 정규화 이름이 일치하는 경우: 비배반(non-disjoint) 추출 타입 편차는 동일 엔티티로 통과
+    # 3) If the normalized name or a candidate alias matches after colon-spacing normalization, allow non-disjoint type differences.
     if n1_canon == n2_canon:
         return True
     for alias in cand_aliases:
