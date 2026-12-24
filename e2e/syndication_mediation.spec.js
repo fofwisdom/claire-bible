@@ -128,6 +128,16 @@ test.describe('3-Stage Syndication, Direct KB Reference Layers, and Unified Medi
     });
     expect(docStage2Multi.submitStatus).toBe(200);
 
+    const docStage2Mixed = await srv.stageAndSubmit(request, adminWrite, {
+      title: 'Stage2 Mixed Sachertorte Lore Note',
+      text: 'Sachertorte was created in Vienna in 1832 and appears as a magic relic in a fictional 1913 story.',
+      payload: buildValidPayload('Stage2 Mixed Sachertorte Lore Note', 'Sachertorte was created in Vienna in 1832 and appears as a magic relic in a fictional 1913 story.', [
+        { name: 'Sachertorte History', type: 'Concept', worldview: 'real', aliases: [], observations: ['Created in Vienna in 1832.'] },
+        { name: 'Enchanted Sachertorte', type: 'Concept', worldview: 'fictional', aliases: [], observations: [], fictional_observations: ['Grants visions in the 1913 chapter.'] },
+      ]),
+    });
+    expect(docStage2Mixed.submitStatus).toBe(200);
+
     // Seed member's real doc + pending contribution to 제과 + pending direct-KB based_on_real bridge suggestion (Reverse: 1999 -> 제과).
     const memberRealDoc = await srv.stageAndSubmit(request, memberWrite, {
       title: 'Member Linzer Torte Record',
@@ -384,13 +394,63 @@ test.describe('3-Stage Syndication, Direct KB Reference Layers, and Unified Medi
       await kbSelect.selectOption(personalOptVal);
       await expect(page.locator('#headlines-container')).toContainText('Stage2 Multi-KB Brioche Note', { timeout: 15_000 });
 
-      // Test Stage 2 One-Stop Ingest bar submitting plain text while viewing 제과 via #kb-select-control.
+      // Mixed document (real + fictional statements) allows checking and submitting both real and fictional shared KBs simultaneously with projection notice.
+      const mixedRow = page.locator(`#headlines-container [data-row-id="${docStage2Mixed.documentId}"] [data-click-row]`);
+      await expect(mixedRow).toBeVisible({ timeout: 15_000 });
+      await mixedRow.click();
+      await expect(page.locator('#reader-content [data-reader-worldview="mixed"]')).toBeVisible();
+      await page.locator('#btn-reader-contribute-kb').click();
+      await expect(contribPop).toBeVisible();
+      const mixedPastry = contribPop.locator(`[data-contrib-kb-check="${pastryNum}"]`);
+      const mixedRev = contribPop.locator(`[data-contrib-kb-check="${revNum}"]`);
+      await mixedPastry.check();
+      await expect(mixedRev).toBeEnabled();
+      await mixedRev.check();
+      await expect(conflictAlert).toBeHidden();
+      await expect(lockNote).toBeVisible();
+      await expect(lockNote).toContainText('1');
+      await page.screenshot({ path: '/home/fow/.gemini/antigravity/brain/67f84f56-796a-4e17-a7ac-db2ac83a26d0/syndication_mixed_contrib_popover.png', fullPage: false });
+      const mixedRealResp = page.waitForResponse((res) => res.url().includes(`/kb/${pastryNum}/contributions`) && res.request().method() === 'POST');
+      const mixedFicResp = page.waitForResponse((res) => res.url().includes(`/kb/${revNum}/contributions`) && res.request().method() === 'POST');
+      await submitBtn.click();
+      expect((await mixedRealResp).status()).toBe(201);
+      expect((await mixedFicResp).status()).toBe(201);
+      await expect(contribPop).toBeHidden();
+
+      // Test Stage 2 One-Stop Ingest bar: viewing Reverse: 1999 (허구) shows #synd-onestop-share-check checked, pure-real note skips auto-contribution with confirm button, and unchecking ingests into personal KB only.
+      const revOptVal = await kbSelect.locator(`option[data-kb-number="${revNum}"]`).getAttribute('value');
+      await kbSelect.selectOption(revOptVal);
+      const shareCheck = page.locator('#synd-onestop-share-check');
+      await expect(shareCheck).toBeVisible();
+      await expect(shareCheck).toBeChecked();
       await page.locator('#synd-onestop-url').fill('Vienna 1885 pastry craft reference note');
-      await kbSelect.selectOption(pastryOptVal);
-      await expect(kbSelect.locator('option').first()).toHaveAttribute('value', personalOptVal);
-      const onestopPromise = page.waitForResponse((res) => res.url().includes('/api/v1/kbs/personal/ingest') && res.request().method() === 'POST');
+      const onestopFicPromise = page.waitForResponse((res) => res.url().includes('/api/v1/kbs/personal/ingest') && res.request().method() === 'POST');
       await page.locator('#synd-onestop-submit').click();
-      expect((await onestopPromise).status()).toBe(200);
+      const onestopFicRes = await onestopFicPromise;
+      expect(onestopFicRes.status()).toBe(200);
+      const onestopFicJson = await onestopFicRes.json();
+      expect(onestopFicJson.contribution_error).toBe('worldview_no_fictional_statement');
+      await expect(page.locator('#synd-onestop-status [data-onestop-confirm-fictional="1"]')).toBeVisible();
+      await page.screenshot({ path: '/home/fow/.gemini/antigravity/brain/67f84f56-796a-4e17-a7ac-db2ac83a26d0/syndication_onestop_fictional_guardrail.png', fullPage: false });
+
+      // Uncheck #synd-onestop-share-check and verify ingest sends no target_kb_number (personal KB only).
+      await shareCheck.uncheck();
+      await expect(shareCheck).not.toBeChecked();
+      await page.locator('#synd-onestop-url').fill('Personal-only Vienna coffeehouse note');
+      let personalOnlyReqBody = null;
+      const onestopPersonalPromise = page.waitForResponse(async (res) => {
+        if (res.url().includes('/api/v1/kbs/personal/ingest') && res.request().method() === 'POST') {
+          personalOnlyReqBody = res.request().postDataJSON();
+          return true;
+        }
+        return false;
+      });
+      await page.locator('#synd-onestop-submit').click();
+      const onestopPersonalRes = await onestopPersonalPromise;
+      expect(onestopPersonalRes.status()).toBe(200);
+      expect(personalOnlyReqBody.target_kb_number).toBeUndefined();
+      const onestopPersonalJson = await onestopPersonalRes.json();
+      expect(onestopPersonalJson.contribution_number).toBeNull();
       await kbSelect.selectOption(personalOptVal);
 
       // Connect personal KB directly to Reverse: 1999 via Stage 2 "+ 직접 연결" modal (ZERO themes exist!).

@@ -91,6 +91,27 @@ def _check_shared_transfer(source_type: str | None, target_type: str | None, *, 
 
 # The codes of a refusal of a transfer: the projection (design Section 9, row 1) and the rule between two shared knowledge bases (rows 3 and 4).
 TRANSFER_REFUSALS = (worldview.REFUSAL_UNJUDGED, worldview.REFUSAL_NO_REAL_STATEMENT, "worldview_firewall_blocked")
+REFUSAL_NO_FICTIONAL_STATEMENT = "worldview_no_fictional_statement"
+
+
+def check_onestop_target_worldview(conn: sqlite3.Connection, *, source_kb_id: int, source_document_id: str, target_kb_id: int) -> None:
+    """Block automatic one-stop contribution from a personal KB to a fictional shared KB when the document has unjudged units or zero fictional statements."""
+    source_type = _knowledge_type(conn, int(source_kb_id), operation="onestop_contribute")
+    target_type = _knowledge_type(conn, int(target_kb_id), operation="onestop_contribute")
+    if not (source_type is None and target_type == "fictional"):
+        return
+    content = _parsed_content(_latest_extraction(conn, source_document_id, int(source_kb_id))["raw_response"])
+    entities = _list_items(content.get("entities"))
+    relations = _list_items(content.get("relations"))
+    if any(worldview._unit_worldview(u) is None for u in (*entities, *relations)):
+        raise ContributionError(403, worldview.REFUSAL_UNJUDGED, target_worldview="fictional", operation="onestop_contribute")
+    fictional_units = (
+        sum(1 for e in entities if worldview._unit_worldview(e) == "fictional")
+        + sum(len(_list_items(e.get("fictional_observations"))) for e in entities if isinstance(e, Mapping))
+        + sum(1 for r in relations if worldview._unit_worldview(r) == "fictional")
+    )
+    if fictional_units == 0:
+        raise ContributionError(403, REFUSAL_NO_FICTIONAL_STATEMENT, target_worldview="fictional", operation="onestop_contribute")
 
 
 @dataclass(frozen=True, slots=True)

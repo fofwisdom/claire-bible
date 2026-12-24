@@ -4507,6 +4507,7 @@ def create_app(
         try:
             try:
                 approved, pending = contributions.direct_mode(conn, kb_id=target_kb.id, account_id=account_id, is_reviewer=is_reviewer, is_admin=is_admin)
+                contributions.check_onestop_target_worldview(conn, source_kb_id=personal_kb.id, source_document_id=doc_id, target_kb_id=target_kb.id)
                 created_row = contributions.contribute_direct(conn, kb_id=target_kb.id, source_kb_id=personal_kb.id, source_document_id=doc_id, contributor_account_id=account_id, approved=approved, pending=pending)
             except contributions.ContributionError as exc:
                 conn.rollback()

@@ -356,6 +356,79 @@ def test_one_stop_ingest_ct4_auto_contribute_firewall_and_authz(med_world: tuple
     assert leg_body["contribution_kept_statements"] > 0 and leg_body["contribution_dropped_statements"] == 0
 
 
+def test_one_stop_ingest_fictional_guardrail_and_explicit_reference_override(med_world: tuple[_MediationWorld, _ConfigurableWorldviewProvider], monkeypatch: pytest.MonkeyPatch) -> None:
+    import claire.extract.provider as provider_mod
+
+    w, provider = med_world
+    alice_hdrs = _cookie(w.alice_session)
+    monkeypatch.setattr(provider_mod, "_build_direct_provider", lambda *args, **kwargs: provider)
+    monkeypatch.setattr(provider_mod, "get_provider", lambda *args, **kwargs: provider)
+
+    # (a) Pure-real doc via one-stop ingest to fictional KB is skipped with worldview_no_fictional_statement; personal doc is kept.
+    provider.next_worldview = "real"
+    w.client.cookies.clear()
+    r_real_to_fic = w.client.post(
+        "/api/v1/kbs/personal/ingest",
+        json={"payload": "Historical 1832 Sachertorte recipe notes.", "extraction_mode": "provider", "renditions": [], "target_kb_number": w.shared_fic_number},
+        headers=alice_hdrs,
+    )
+    assert r_real_to_fic.status_code == 200, r_real_to_fic.text
+    real_body = r_real_to_fic.json()
+    real_doc_id = real_body["document_id"]
+    assert real_doc_id
+    assert real_body["contribution_error"] == contributions.REFUSAL_NO_FICTIONAL_STATEMENT
+    assert real_body["contribution_number"] is None
+    conn = dbm.connect_existing(w.settings.db_file, readonly=True)
+    try:
+        assert dbm.get_document_row(conn, real_doc_id, kb_id=w.alice_personal_id) is not None
+        assert conn.execute("SELECT COUNT(*) FROM kb_contributions WHERE kb_id=? AND source_document_id=?", (w.shared_fic_id, real_doc_id)).fetchone()[0] == 0
+    finally:
+        conn.close()
+
+    # (b) Unjudged doc via one-stop ingest to fictional KB fails closed with worldview_unjudged.
+    provider.next_worldview = None
+    w.client.cookies.clear()
+    r_unjudged_to_fic = w.client.post(
+        "/api/v1/kbs/personal/ingest",
+        json={"payload": "Unjudged café scene notes.", "extraction_mode": "provider", "renditions": [], "target_kb_number": w.shared_fic_number},
+        headers=alice_hdrs,
+    )
+    assert r_unjudged_to_fic.status_code == 200, r_unjudged_to_fic.text
+    unjudged_body = r_unjudged_to_fic.json()
+    assert unjudged_body["document_id"]
+    assert unjudged_body["contribution_error"] == worldview.REFUSAL_UNJUDGED
+    assert unjudged_body["contribution_number"] is None
+
+    # (c) Fictional doc via one-stop ingest to fictional KB auto-contributes.
+    provider.next_worldview = "fictional"
+    w.client.cookies.clear()
+    r_fic_ok = w.client.post(
+        "/api/v1/kbs/personal/ingest",
+        json={"payload": "An enchanted Sachertorte appears in 1913 Vienna.", "extraction_mode": "provider", "renditions": [], "target_kb_number": w.shared_fic_number},
+        headers=alice_hdrs,
+    )
+    assert r_fic_ok.status_code == 200, r_fic_ok.text
+    fic_body = r_fic_ok.json()
+    assert fic_body["document_id"]
+    assert fic_body["contribution_kb_number"] == w.shared_fic_number
+    assert fic_body["contribution_number"] is not None
+    assert fic_body["contribution_error"] is None
+
+    # (d) Explicit POST /kb/{fic}/contributions with pure-real doc still succeeds (201).
+    w.client.cookies.clear()
+    r_explicit = w.client.post(
+        f"/kb/{w.shared_fic_number}/contributions",
+        json={"document": real_doc_id},
+        headers=alice_hdrs,
+    )
+    assert r_explicit.status_code == 201, r_explicit.text
+    conn = dbm.connect_existing(w.settings.db_file, readonly=True)
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM kb_contributions WHERE kb_id=? AND source_document_id=?", (w.shared_fic_id, real_doc_id)).fetchone()[0] == 1
+    finally:
+        conn.close()
+
+
 def test_mediation_hub_api_aggregates_and_enforces_owner_scoping(med_world: tuple[_MediationWorld, _ConfigurableWorldviewProvider]) -> None:
     w, _ = med_world
 

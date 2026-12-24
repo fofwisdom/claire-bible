@@ -1236,8 +1236,12 @@ def auto_contribute_document(conn: sqlite3.Connection, settings: Any, *, kb_id: 
                         if kb_access.decide(is_personal=False, owner_account_id=None, is_public=bool(t_row["is_public"]), capability="contribute_direct", actor=actor, archived=False) == "allow":
                             is_reviewer = kb_access.decide(is_personal=False, owner_account_id=None, is_public=bool(t_row["is_public"]), capability="review", actor=actor, archived=False) == "allow"
                             approved, pending = contributions.direct_mode(conn, kb_id=target_kb_id, account_id=account_id, is_reviewer=is_reviewer, is_admin=is_admin)
+                            contributions.check_onestop_target_worldview(conn, source_kb_id=int(kb_id), source_document_id=document_id, target_kb_id=target_kb_id)
                             contributions.contribute_direct(conn, kb_id=target_kb_id, source_kb_id=int(kb_id), source_document_id=document_id, contributor_account_id=account_id, approved=approved, pending=pending)
                             conn.commit()
+                except contributions.ContributionError as pending_exc:
+                    conn.rollback()
+                    logging.getLogger("claire.auto_contribution").info("pending one-stop contribution of document %s skipped: %s", document_id, pending_exc.code)
                 except Exception as pending_exc:  # noqa: BLE001
                     conn.rollback()
                     logging.getLogger("claire.auto_contribution").warning("pending one-stop contribution of document %s failed: %s", document_id, type(pending_exc).__name__)

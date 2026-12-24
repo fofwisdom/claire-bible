@@ -238,7 +238,8 @@
     sharedKbContribsByCopy: new Map(),
     layersData: { subscriptions: [], available_themes: [], available_kbs: [] },
     latestExtractionModes: null,
-    pendingGuardrail: null
+    pendingGuardrail: null,
+    oneStopShareEnabled: true
   };
 
   function syncReadingPrefsOnLoad() {
@@ -421,6 +422,7 @@
       if (!avail) opt.setAttribute("aria-disabled", "true");
       else opt.removeAttribute("aria-disabled");
     });
+    syncOneStopTargetInfo();
   }
 
   function renderLinkChipsHtml(item, options) {
@@ -756,6 +758,38 @@
     if (!dlg.open) dlg.showModal();
   }
 
+  function documentWorldviewKind(doc) {
+    const counts = doc && doc.statementCounts && typeof doc.statementCounts === "object" ? doc.statementCounts : null;
+    const real = counts ? (Number(counts.real) || 0) : 0;
+    const fictional = counts ? (Number(counts.fictional) || 0) : 0;
+    const unjudged = counts ? (Number(counts.unjudged) || 0) : 0;
+    const total = real + fictional + unjudged;
+    if (total === 0) return "";
+    if (real > 0 && fictional > 0) return "mixed";
+    if (real > 0 && fictional === 0 && unjudged === 0) return "real";
+    if (fictional > 0 && real === 0 && unjudged === 0) return "fictional";
+    if (unjudged > 0 && real === 0 && fictional === 0) return "unjudged";
+    return "partial";
+  }
+
+  function syncOneStopTargetInfo() {
+    const el = document.getElementById("synd-onestop-target-info");
+    if (!el) return;
+    const activeTheme = curTheme();
+    if (!activeTheme || !activeTheme.isShared || !activeTheme.number) {
+      el.innerHTML = `<span class="synd-onestop-target-personal" data-onestop-target-kind="personal">${esc(tr("synd.onestop.target_personal"))}</span>`;
+      return;
+    }
+    const typeLabel = tr(activeTheme.knowledgeType === "fictional" ? "kb.knowledge_type.fictional" : "kb.knowledge_type.real");
+    el.innerHTML = `<label class="synd-onestop-share-toggle" data-onestop-target-kind="shared"><input type="checkbox" id="synd-onestop-share-check" ${state.oneStopShareEnabled !== false ? "checked" : ""} ${!isApiProviderAvailable() ? "disabled" : ""}/><span>${esc(tr("synd.onestop.also_contribute_shared", { kb: activeTheme.label, type: typeLabel }))}</span></label>`;
+    const chk = el.querySelector("#synd-onestop-share-check");
+    if (chk) {
+      chk.addEventListener("change", () => {
+        state.oneStopShareEnabled = Boolean(chk.checked);
+      });
+    }
+  }
+
   function renderBatchBar() {
     const bar = document.getElementById("synd-batch-bar");
     if (!bar) return;
@@ -766,19 +800,27 @@
       bar.replaceChildren();
       return;
     }
-    const opts = kbs.map((k) => `<option value="${esc(k.number)}">${esc(k.label)}</option>`).join("");
+    const opts = kbs.map((k) => {
+      const typeLabel = tr(k.knowledge_type === "fictional" ? "kb.knowledge_type.fictional" : "kb.knowledge_type.real");
+      return `<option value="${esc(k.number)}">${esc(`${k.label} (${typeLabel})`)}</option>`;
+    }).join("");
     const selEl = document.getElementById("synd-batch-target");
     const chosenNum = (selEl && selEl.value) || kbs[0].number;
     const chosenKb = kbs.find((k) => String(k.number) === String(chosenNum)) || kbs[0];
     let batchPreviewHtml = "";
+    const docs = (curTheme().documents || []).filter((d) => state.checkedIds.has(d.id));
     if (chosenKb && chosenKb.knowledge_type === "real") {
-      const docs = (curTheme().documents || []).filter((d) => state.checkedIds.has(d.id));
       const droppedTotal = docs.reduce((acc, d) => acc + (Number((d.statementCounts || {}).fictional) || 0), 0);
       const realTotal = docs.reduce((acc, d) => acc + (Number((d.statementCounts || {}).real) || 0), 0);
       if (droppedTotal > 0 && realTotal > 0) {
         const firstMixed = docs.find((d) => (Number((d.statementCounts || {}).fictional) || 0) > 0 && (Number((d.statementCounts || {}).real) || 0) > 0);
         const inspectLink = firstMixed ? `<a class="tt-btn synd-mini" href="${esc(personalWorkspaceBase() + "documents")}">${esc(tr("synd.route.inspect_doc"))}</a>` : "";
         batchPreviewHtml = `<span class="synd-note" data-synd-projection-preview="1">${esc(tr("kb.dlg.preview_projection_notice", { dropped: droppedTotal }))} ${inspectLink}</span>`;
+      }
+    } else if (chosenKb && chosenKb.knowledge_type === "fictional") {
+      const realOnlyCount = docs.filter((d) => documentWorldviewKind(d) === "real").length;
+      if (realOnlyCount > 0) {
+        batchPreviewHtml = `<span class="synd-note" data-synd-batch-worldview-warn="1">${esc(tr("synd.route.batch_real_to_fictional_note", { count: realOnlyCount }))}</span>`;
       }
     }
     bar.innerHTML = `<strong>${esc(tr("synd.route.batch_label", { count }))}</strong><select id="synd-batch-target" class="tt-search" style="width:auto;min-width:150px">${opts}</select><button type="button" id="synd-batch-route-btn" class="tt-btn tt-btn-pri">${esc(tr("synd.route.batch_submit"))}</button><button type="button" id="synd-batch-clear-btn" class="tt-btn">${esc(tr("synd.route.batch_clear"))}</button>${batchPreviewHtml}`;
@@ -1017,6 +1059,7 @@
     if (cntEl) cntEl.textContent = state.checkedIds.size > 0 ? tr("synd.kb.selected", { count: state.checkedIds.size }) : "";
     const sortEl = document.getElementById("btn-sort-label");
     if (sortEl) sortEl.textContent = tr("synd.kb.sort." + (["newest", "oldest", "entities"].includes(state.sortBy) ? state.sortBy : "newest"));
+    syncOneStopTargetInfo();
   }
 
   function renderTree() {
@@ -2115,13 +2158,19 @@
 
   function syncContributePopoverState(pop) {
     if (!pop) return;
+    const docKind = pop.dataset.docWorldview || "";
+    const isMixedDoc = docKind === "mixed";
+    const isPureRealDoc = docKind === "real";
+    const isPureFictionalDoc = docKind === "fictional";
     const inputs = Array.from(pop.querySelectorAll("input[data-contrib-kb-check]"));
     const checked = inputs.filter((inp) => inp.checked);
+    const modifiableChecked = checked.filter((inp) => inp.getAttribute("data-contrib-locked-approved") !== "1");
     const realChecked = checked.filter((inp) => inp.getAttribute("data-contrib-kb-type") === "real");
-    const ficChecked = checked.filter((inp) => inp.getAttribute("data-contrib-kb-type") === "fictional");
+    const modReal = modifiableChecked.filter((inp) => inp.getAttribute("data-contrib-kb-type") === "real");
+    const modFic = modifiableChecked.filter((inp) => inp.getAttribute("data-contrib-kb-type") === "fictional");
     const toAdd = checked.filter((inp) => inp.getAttribute("data-already-contributed") !== "1");
     const toRemove = inputs.filter((inp) => !inp.checked && inp.getAttribute("data-already-contributed") === "1");
-    const hasConflict = realChecked.length > 0 && ficChecked.length > 0;
+    const hasConflict = !isMixedDoc && modReal.length > 0 && modFic.length > 0;
     const hasChanges = toAdd.length > 0 || toRemove.length > 0;
     const lockNote = pop.querySelector("[data-contrib-lock-note]");
     const conflictEl = pop.querySelector('[data-contrib-conflict="1"]');
@@ -2131,6 +2180,7 @@
       const lockedApproved = inp.getAttribute("data-contrib-locked-approved") === "1";
       const lockedNoSource = inp.getAttribute("data-contrib-no-source") === "1";
       const type = inp.getAttribute("data-contrib-kb-type");
+      inp.removeAttribute("data-contrib-incompatible");
       if (lockedApproved || lockedNoSource) {
         inp.disabled = true;
         inp.removeAttribute("data-worldview-locked");
@@ -2138,15 +2188,18 @@
         // Keep checked boxes enabled so users can uncheck to fix conflicts or remove wrong contributions.
         inp.disabled = false;
         inp.removeAttribute("data-worldview-locked");
-      } else if (hasConflict) {
+      } else if (isPureFictionalDoc && type === "real") {
         inp.disabled = true;
-        inp.setAttribute("data-worldview-locked", "1");
-      } else if (realChecked.length > 0 && type === "fictional") {
-        inp.disabled = true;
-        inp.setAttribute("data-worldview-locked", "1");
-      } else if (ficChecked.length > 0 && type === "real") {
-        inp.disabled = true;
-        inp.setAttribute("data-worldview-locked", "1");
+        inp.removeAttribute("data-worldview-locked");
+        inp.setAttribute("data-contrib-incompatible", "real");
+      } else if (!isMixedDoc) {
+        if (hasConflict || (modReal.length > 0 && type === "fictional") || (modFic.length > 0 && type === "real")) {
+          inp.disabled = true;
+          inp.setAttribute("data-worldview-locked", "1");
+        } else {
+          inp.disabled = false;
+          inp.removeAttribute("data-worldview-locked");
+        }
       } else {
         inp.disabled = false;
         inp.removeAttribute("data-worldview-locked");
@@ -2157,10 +2210,16 @@
 
     if (conflictEl) conflictEl.hidden = !hasConflict;
     if (lockNote) {
-      if (!hasConflict && realChecked.length > 0) {
+      if (isMixedDoc && realChecked.length > 0) {
+        lockNote.textContent = tr("kb.dlg.preview_projection_notice", { dropped: Number(pop.dataset.fictionalCount) || 0 });
+        lockNote.hidden = false;
+      } else if (isPureRealDoc && toAdd.some((inp) => inp.getAttribute("data-contrib-kb-type") === "fictional")) {
+        lockNote.textContent = tr("synd.route.real_to_fictional_warn");
+        lockNote.hidden = false;
+      } else if (!hasConflict && modReal.length > 0 && !isMixedDoc) {
         lockNote.textContent = tr("synd.route.worldview_lock_real");
         lockNote.hidden = false;
-      } else if (!hasConflict && ficChecked.length > 0) {
+      } else if (!hasConflict && modFic.length > 0 && !isMixedDoc) {
         lockNote.textContent = tr("synd.route.worldview_lock_fictional");
         lockNote.hidden = false;
       } else {
@@ -2204,6 +2263,9 @@
     const ctx = resolveContributeContext(theme, doc);
     pop.dataset.docId = String(docId || "");
     pop.dataset.sourceDocId = (ctx && ctx.sourceDocId) ? ctx.sourceDocId : "";
+    const counts = doc && doc.statementCounts && typeof doc.statementCounts === "object" ? doc.statementCounts : {};
+    pop.dataset.docWorldview = doc ? documentWorldviewKind(doc) : "";
+    pop.dataset.fictionalCount = String(Number(counts.fictional) || 0);
     const kbs = state.routableKbs || [];
     const activeMap = ctx ? ctx.activeMap : new Map();
     const canAddOthers = ctx ? ctx.canAddOthers : false;
@@ -2287,7 +2349,7 @@
         });
       } else {
         const oppositeType = item.type === "fictional" ? "real" : "fictional";
-        const reason = remainingTypes.has(oppositeType) ? "wrong_knowledge_type" : "other";
+        const reason = (pop.dataset.docWorldview !== "mixed" && remainingTypes.has(oppositeType)) ? "wrong_knowledge_type" : "other";
         resp = await fetch(`/kb/${encodeURIComponent(item.number)}/contributions/${encodeURIComponent(e.number)}/remove`, {
           method: "POST",
           credentials: "same-origin",
@@ -2692,7 +2754,35 @@
         const sel = document.getElementById("synd-batch-target");
         const kbNum = sel ? sel.value : "";
         const kb = (state.routableKbs || []).find((k) => String(k.number) === String(kbNum));
-        if (kbNum && state.checkedIds.size > 0) routeDocumentsToKbs(Array.from(state.checkedIds), [{ number: kbNum, label: kb ? kb.label : kbNum }]);
+        if (kbNum && state.checkedIds.size > 0) {
+          const targetType = kb && kb.knowledge_type === "fictional" ? "fictional" : "real";
+          const oppositeType = targetType === "fictional" ? "real" : "fictional";
+          const kbTypeByNum = new Map((state.routableKbs || []).map((k) => [String(k.number), k.knowledge_type === "fictional" ? "fictional" : "real"]));
+          const docsById = new Map((curTheme().documents || []).map((d) => [String(d.id), d]));
+          const validDocIds = [];
+          let skippedCount = 0;
+          for (const docId of state.checkedIds) {
+            const doc = docsById.get(String(docId));
+            const activeMap = state.routedKbsByDoc.get(String(docId));
+            let hasOpposite = false;
+            if (documentWorldviewKind(doc) !== "mixed" && activeMap && activeMap.size > 0) {
+              for (const activeKbNum of activeMap.keys()) {
+                if (kbTypeByNum.get(String(activeKbNum)) === oppositeType) {
+                  hasOpposite = true;
+                  break;
+                }
+              }
+            }
+            if (hasOpposite) skippedCount += 1;
+            else validDocIds.push(docId);
+          }
+          if (skippedCount > 0) {
+            const skipMsg = tr("synd.route.batch_opposite_skipped", { count: skippedCount });
+            ticker(skipMsg);
+            if (window.ClaireUi && typeof window.ClaireUi.toast === "function") window.ClaireUi.toast(skipMsg, "warn");
+          }
+          if (validDocIds.length > 0) routeDocumentsToKbs(validDocIds, [{ number: kbNum, label: kb ? kb.label : kbNum }]);
+        }
         return;
       }
       if (e.target.closest("#synd-batch-clear-btn")) {
@@ -2722,7 +2812,7 @@
         const submitBtn = document.getElementById("synd-onestop-submit");
         const payload = urlEl ? urlEl.value.trim() : "";
         const activeTheme = curTheme();
-        const targetKb = activeTheme && activeTheme.isShared && activeTheme.number ? String(activeTheme.number) : "";
+        const targetKb = (activeTheme && activeTheme.isShared && activeTheme.number && state.oneStopShareEnabled !== false) ? String(activeTheme.number) : "";
         if (!payload) return;
         const extractionMode = (Array.isArray(state.latestExtractionModes) && !state.latestExtractionModes.includes("provider")) ? "client" : "provider";
         if (submitBtn) submitBtn.disabled = true;
@@ -2768,6 +2858,28 @@
               }
             });
             showOneStopStatus(tr("synd.onestop.contrib_failed", { reason: errorTextOf(data.contribution_error) }), "warn", judgeBtn);
+          } else if (data.contribution_error === "worldview_no_fictional_statement" && data.document_id && targetKb) {
+            setOneStopStepState({ fetch: "done", extract: "done", contrib: "warn" });
+            const kbObj = (state.routableKbs || []).find((k) => String(k.number) === String(targetKb));
+            const kbLabel = kbObj ? kbObj.label : (activeTheme && String(activeTheme.number) === String(targetKb) ? activeTheme.label : targetKb);
+            const confirmBtn = document.createElement("button");
+            confirmBtn.type = "button";
+            confirmBtn.className = "tt-btn";
+            confirmBtn.setAttribute("data-onestop-confirm-fictional", "1");
+            confirmBtn.textContent = tr("synd.onestop.confirm_fictional_btn");
+            confirmBtn.addEventListener("click", async () => {
+              confirmBtn.disabled = true;
+              confirmBtn.setAttribute("aria-busy", "true");
+              const ok = await routeDocumentsToKbs([data.document_id], [{ number: targetKb, label: kbLabel }]);
+              if (ok) {
+                setOneStopStepState({ fetch: "done", extract: "done", contrib: "done" });
+                showOneStopStatus(tr("synd.onestop.done_contributed", { state: tr("kb.state.pending") }), "ok");
+              } else {
+                confirmBtn.disabled = false;
+                confirmBtn.removeAttribute("aria-busy");
+              }
+            });
+            showOneStopStatus(tr("synd.onestop.no_fictional_skipped", { kb: kbLabel }), "warn", confirmBtn);
           } else if (data.contribution_error) {
             setOneStopStepState({ fetch: "done", extract: "done", contrib: "warn" });
             showOneStopStatus(tr("synd.onestop.contrib_failed", { reason: errorTextOf(data.contribution_error) }), "warn");
@@ -3200,7 +3312,12 @@
 
   function selectTheme(themeKey) {
     if (state.publishView) closePublishView({ replace: true });
-    state.themeId = String(themeKey);
+    const nextKey = String(themeKey);
+    const nextTheme = THEMES[nextKey];
+    if (nextKey !== String(state.themeId) && nextTheme && nextTheme.isShared) {
+      state.oneStopShareEnabled = true;
+    }
+    state.themeId = nextKey;
     const nextPrefs = loadPrefs(state.themeId);
     Object.keys(prefs).forEach((k) => { delete prefs[k]; });
     Object.assign(prefs, nextPrefs);
@@ -3210,6 +3327,7 @@
     state.checkedIds.clear();
     state.selectedDocId = null;
     syncReadingPrefsOnLoad();
+    syncOneStopTargetInfo();
   }
 
   // The interface for the federation client view (syndication_client.js, FP4-5). The client and the knowledge base are two views of this page (design Section 1.3 rule 3).
