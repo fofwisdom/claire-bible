@@ -62,7 +62,7 @@ def _refuse_file_without_kept_copy(payload: str, *, full_content: bool = False) 
     del payload, full_content
     from .fetchers.base import FetchError
 
-    raise FetchError("the server keeps no copy of this file; ingest the file again (claire ingest <path> on the host, or a new upload)")
+    raise FetchError("the server keeps no copy of this file; ingest the file again (./cb-manuscript app ingest <path> on the host, or a new upload)")
 
 
 # 이 스레드(컨텍스트)가 이미 잡은 BYOK 작업 자리의 계정. 중첩 호출(확장 → 자식 적재, 복구 → 재적재)이 자리를 두 번 잡지 않게 한다.

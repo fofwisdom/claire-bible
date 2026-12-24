@@ -10,7 +10,7 @@ An old design document can describe a state that is not true now. These principl
 - `docs/implementation/` tells what exists now.
   - Architecture that is implemented.
   - Term definitions.
-  - The command manual for agents that use the CLI.
+  - The command manual for agents that use the CLI (`docs/implementation/COMMANDS.md`).
 - `docs/ideas/` keeps ideas that have no design. Do not implement from it; an idea enters `docs/design/` only after an owner decision.
 
 When you read, use each folder for its purpose. When you write, keep each folder true to its purpose.
@@ -32,3 +32,15 @@ When you read, use each folder for its purpose. When you write, keep each folder
 - New or changed public `/api/v1/*` capabilities MUST evaluate MCP parity (`src/claire/api/mcp_tools.py::_MCP_TOOL_SPECS`) against the inclusion and exclusion policy in `docs/PRINCIPLES.md` (`B5`) and `docs/implementation/API_AND_MCP_GUIDE.md`: deterministic `readonly` and `write` knowledge, graph, contribution, and extraction capabilities mirror across both surfaces unless excluded by `CT4`, the `owner`/`admin`-only boundary, the WebUI BFF or Mastodon API boundary, or the server-LLM prohibition.
 - Changes to shared query, extraction, bridge, or worldview contracts MUST keep `tests/test_extraction_path_parity.py`, `tests/test_tbox_api_mcp_queries.py`, `tests/test_cross_layer_api_mcp.py`, and `tests/test_worldview_api_mcp.py` passing.
 - Any change to `src/claire/api/mcp_tools.py::_MCP_TOOL_SPECS` MUST update `src/claire/api/v1/openapi.py::MCP_DESCRIPTION`, regenerate `docs/implementation/openapi.yaml`, and synchronize `docs/implementation/API_AND_MCP_GUIDE.md` and `docs/implementation/API_HTTP_CONTRACT.md`.
+
+## CLI and execution surfaces
+
+Follow `docs/PRINCIPLES.md` `C1`, `C3`, and `C5` for every CLI command you run or recommend:
+
+- Deployed hosts do not have `claire` on `PATH`. Never give or run bare `claire <cmd>` for a deployed host.
+- Use `./cb-manuscript <cmd>` for host lifecycle and container operations (`init`, `install`, `update`, `preflight`, `health`, `status`, `logs`, `backup`, `restore`, `up`, `down`, `restart`).
+- Use `./cb-manuscript app <cmd>` for one-off application operations on a deployed host (for example `./cb-manuscript app doctor --heal`, `./cb-manuscript app audit --heal`, `./cb-manuscript app recover-run`, `./cb-manuscript app replay-failed`, `./cb-manuscript app queue status`, `./cb-manuscript app health`, `./cb-manuscript app tbox-reconcile --migrate-legacy --dry-run`).
+- Guarded maintenance commands blocked by `ops/cb_manuscript.py::_app_guard_reason` (`tbox-reconcile --apply`, `recanonicalize --apply`, `reextract`) require `--advanced` right after `app`: `./cb-manuscript app --advanced tbox-reconcile --migrate-legacy --apply`.
+- Schema migrations run automatically during `./cb-manuscript update` (or `./cb-manuscript install`). Never tell an operator to run `claire migrate` or `./cb-manuscript app migrate`.
+- Use `uv run claire <cmd>` (or `.venv/bin/python -m claire_bible.cli <cmd>`) only for local checkout development and tests.
+- Never invent commands (`repair`, `clean-inbox`, `./cb-manuscript purge`, `./cb-manuscript recover-run`). Check `docs/implementation/COMMANDS.md` and `ops/cb_manuscript.py::APP_ONE_OFF_COMMANDS` before you run or recommend any CLI command.

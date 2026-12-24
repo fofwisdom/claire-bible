@@ -163,7 +163,7 @@ def switch_plugin(
     conn = dbm.connect_existing(rt.server_db_file(s))
     try:
         if store.read_records(conn) is None:
-            raise PluginServiceError(409, "plugin_store_not_started", "the plugin store has not started on this server; run `claire migrate`")
+            raise PluginServiceError(409, "plugin_store_not_started", "the plugin store has not started on this server; run `./cb-manuscript update`")
         store.switch(
             conn,
             plugin_id,

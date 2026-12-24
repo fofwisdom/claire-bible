@@ -232,7 +232,7 @@ def _embedding_card(ctx: AccountsContext) -> str:
         ref = ids.format_public_id(number) if number is not None else "-"
         trs.append(f'<tr data-lab-kb="{escape(ref)}"><td>{escape(str(label))} <code class="pref-mono">{escape(ref)}</code></td><td>{_code(str(active or "-"))}{eos_html}</td><td>{_code(str(target)) if target and target != active else "-"}</td><td>{state}</td></tr>')
     table = console_table([_k("embed.col_kb"), _k("embed.col_active"), _k("embed.col_target"), _k("embed.col_state")], "".join(trs), aria_label=_k("embed.title"))
-    commands = interpolate(escape(_k("embed.commands")), {"backfill": _code("claire re-embed --target-space <space> --mode batch"), "calibrate": _code("claire re-embed --calibrate"), "cutover": _code("claire re-embed --cutover")})
+    commands = interpolate(escape(_k("embed.commands")), {"backfill": _code("./cb-manuscript app re-embed --target-space <space> --mode batch"), "calibrate": _code("./cb-manuscript app re-embed --calibrate"), "cutover": _code("./cb-manuscript app re-embed --cutover")})
     return console_card(escape(_k("embed.title")), table + f'<p class="hint">{commands}</p>', id="lab-embedding", icon="database", hint_html=escape(_k("embed.hint")), split=False)
 
 

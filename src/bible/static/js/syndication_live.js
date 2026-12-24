@@ -1329,7 +1329,7 @@
     const isStt = Boolean(fullDoc.is_stt || (fullDoc.meta && (fullDoc.meta.is_stt || fullDoc.meta.stt_applied || fullDoc.meta.stt)));
     const isSttTrunc = isStt && Boolean(fullDoc.stt_truncated || (fullDoc.meta && fullDoc.meta.stt_truncated) || fullDoc.raw_truncated || (fullDoc.meta && fullDoc.meta.raw_truncated));
     const sttBannerHtml = isSttTrunc
-      ? `<div class="stt-trunc-banner">${ic("warning")} ${tr("reader.banner.stt_trunc", { command: `<code>claire video-reprocess --doc-id ${esc(doc.id || "")} --apply --full-content</code>` })}</div>`
+      ? `<div class="stt-trunc-banner">${ic("warning")} ${tr("reader.banner.stt_trunc", { command: `<code>./cb-manuscript app video-reprocess --doc-id ${esc(doc.id || "")} --apply --full-content</code>` })}</div>`
       : "";
     const extraSourcesHtml = docView ? docView.extraSourcesHtml(fullDoc, { t: tr }) : "";
 

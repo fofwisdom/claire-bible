@@ -1587,7 +1587,7 @@
       var rawText = dc.stt_transcript || "";
       var h = "";
       if (dc.stt_truncated || (dc.meta && dc.meta.stt_truncated)) {
-        h += '<div class="stt-trunc-banner">' + iconHtml("warning") + " " + translate(o, "reader.stt.trunc_banner", { command: "<code>claire video-reprocess --doc-id " + esc(dc.id || "") + " --apply --full-content</code>" }) + "</div>";
+        h += '<div class="stt-trunc-banner">' + iconHtml("warning") + " " + translate(o, "reader.stt.trunc_banner", { command: "<code>./cb-manuscript app video-reprocess --doc-id " + esc(dc.id || "") + " --apply --full-content</code>" }) + "</div>";
       }
       var q = (curFilter || "").toLowerCase().trim();
       var matchCount = 0;

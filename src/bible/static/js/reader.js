@@ -1012,7 +1012,7 @@ function renderReader(dc){
     const isStt = !!(dc.is_stt || (dc.meta && (dc.meta.is_stt || dc.meta.stt_applied || dc.meta.stt)));
     const isSttTrunc = isStt && !!(dc.stt_truncated || (dc.meta && dc.meta.stt_truncated) || dc.raw_truncated || (dc.meta && dc.meta.raw_truncated));
     if(isSttTrunc){
-      h+='<div class="stt-trunc-banner"><span data-icon="warning"></span> '+rtr('reader.banner.stt_trunc', { command: '<code>claire video-reprocess --doc-id '+esc(dc.id||'')+' --apply --full-content</code>' })+'</div>';
+      h+='<div class="stt-trunc-banner"><span data-icon="warning"></span> '+rtr('reader.banner.stt_trunc', { command: '<code>./cb-manuscript app video-reprocess --doc-id '+esc(dc.id||'')+' --apply --full-content</code>' })+'</div>';
     }
     h+=extraSourcesHtml(dc);
     // UDV4 & UDV5: inline rendition bar (DQ2=A) + canonical body (no legacy 상세 heading)
@@ -1092,7 +1092,7 @@ function renderReader(dc){
     const isStt = !!(dc.is_stt || (dc.meta && (dc.meta.is_stt || dc.meta.stt_applied || dc.meta.stt)));
     const isSttTrunc = isStt && !!(dc.stt_truncated || (dc.meta && dc.meta.stt_truncated) || dc.raw_truncated || (dc.meta && dc.meta.raw_truncated));
     if(isSttTrunc){
-      h+='<div class="stt-trunc-banner"><span data-icon="warning"></span> '+rtr('reader.banner.stt_trunc', { command: '<code>claire video-reprocess --doc-id '+esc(dc.id||'')+' --apply --full-content</code>' })+'</div>';
+      h+='<div class="stt-trunc-banner"><span data-icon="warning"></span> '+rtr('reader.banner.stt_trunc', { command: '<code>./cb-manuscript app video-reprocess --doc-id '+esc(dc.id||'')+' --apply --full-content</code>' })+'</div>';
     }
     h+=extraSourcesHtml(dc);
     const canFallbackRegen = (typeof canMaintain === 'function') ? canMaintain() : (typeof canIngest === 'function' && canIngest());

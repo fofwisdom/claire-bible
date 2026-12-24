@@ -1003,32 +1003,36 @@ The states of a target of `contribute submit`: `visible` (merged), `pending` (wa
 
 적재 어댑터(`ingest_adapter`) 플러그인의 상태 조회, 켜기·끄기, 기여자용 점검. 현재 동작: [INGESTION.md](INGESTION.md) §2.2. 모든 하위 명령은 `--json`(`AgentOutput`)을 받는다.
 
+- **실행 표면 (`PRINCIPLES.md` `C5`)**: 서버 상태를 다루는 명령(`list`, `show`, `enable`, `disable`, `run`)은 배포 호스트에서 `./cb-manuscript app plugin <subcommand> ...`, 로컬 개발 체크아웃에서 `uv run claire plugin <subcommand> ...`로 실행한다. 소스 트리를 다루는 저작 명령(`check`, `lock`, `new`)은 로컬 개발 체크아웃에서 `uv run claire plugin <subcommand> ...`로 실행한다.
+
 | 명령 | 설명 |
 | :--- | :--- |
-| `claire plugin list` | 두 폴더(프로젝트 플러그인 폴더, 플러그인 폴더)의 모든 플러그인과 상태, 버전(`r<리비전> @ <추종 커밋 8자>`), 알 수 없는 폴더 |
-| `claire plugin show <id>` | 매니페스트, 다이제스트, 레코드, 겹침 그룹 |
-| `claire plugin enable <id> --digest <sha256:…> [--replace <id> …]` | 호스트 운영자 경로. 콘솔과 같은 검사(다이제스트 일치, 겹침 그룹의 켜진 플러그인을 `--replace`에 정확히 나열)와 감사 기록. 거부되면 종료 코드 4(인자 누락 2) |
-| `claire plugin disable <id>` | 끄기 |
-| `claire plugin check [<folder>]` | 기여자용: 매니페스트, 다이제스트, lock, 프로젝트 플러그인과의 겹침(프로젝트 플러그인만 실패), AST import 검사(`bible*`·`claire_bible*` 차단 포함), 추종 커밋이 `HEAD`의 조상인지, `register(ctx)`와 `[[provides]]` 일치. 서버 상태는 쓰지 않는다 |
-| `claire plugin lock` | `plugins/project.lock`을 쓴다. `HEAD`의 lock과 다이제스트가 다르면 리비전이 `HEAD`보다 커야 한다(아니면 종료 코드 4) |
-| `claire plugin new <id> --type ingest_adapter` | `plugins/ingest_adapter/_template`을 복사한다. `claire.` id는 프로젝트 플러그인 폴더로, 그 밖은 플러그인 폴더로. 추종 커밋은 실행 중인 코어의 커밋. 컨테이너에서는 플러그인 폴더가 읽기 전용이라 종료 코드 4 |
-| `claire plugin run <id> <command> [arguments]` | 켜진 플러그인의 명령. 켜지지 않았으면 종료 코드 4 |
+| `./cb-manuscript app plugin list` / `uv run claire plugin list` | 두 폴더(프로젝트 플러그인 폴더, 플러그인 폴더)의 모든 플러그인과 상태, 버전(`r<리비전> @ <추종 커밋 8자>`), 알 수 없는 폴더 |
+| `./cb-manuscript app plugin show <id>` / `uv run claire plugin show <id>` | 매니페스트, 다이제스트, 레코드, 겹침 그룹 |
+| `./cb-manuscript app plugin enable <id> --digest <sha256:…> [--replace <id> …]` / `uv run claire plugin enable ...` | 호스트 운영자 경로. 콘솔과 같은 검사(다이제스트 일치, 겹침 그룹의 켜진 플러그인을 `--replace`에 정확히 나열)와 감사 기록. 거부되면 종료 코드 4(인자 누락 2) |
+| `./cb-manuscript app plugin disable <id>` / `uv run claire plugin disable <id>` | 끄기 |
+| `uv run claire plugin check [<folder>]` | 기여자용(로컬 체크아웃): 매니페스트, 다이제스트, lock, 프로젝트 플러그인과의 겹침(프로젝트 플러그인만 실패), AST import 검사(`bible*`·`claire_bible*` 차단 포함), 추종 커밋이 `HEAD`의 조상인지, `register(ctx)`와 `[[provides]]` 일치. 서버 상태는 쓰지 않는다 |
+| `uv run claire plugin lock` | 기여자용(로컬 체크아웃): `plugins/project.lock`을 쓴다. `HEAD`의 lock과 다이제스트가 다르면 리비전이 `HEAD`보다 커야 한다(아니면 종료 코드 4) |
+| `uv run claire plugin new <id> --type ingest_adapter` | 기여자용(로컬 체크아웃): `plugins/ingest_adapter/_template`을 복사한다. `claire.` id는 프로젝트 플러그인 폴더로, 그 밖은 플러그인 폴더로. 추종 커밋은 실행 중인 코어의 커밋. 컨테이너에서는 플러그인 폴더가 읽기 전용이라 종료 코드 4 |
+| `./cb-manuscript app plugin run <id> <command> [arguments]` / `uv run claire plugin run ...` | 켜진 플러그인의 명령. 켜지지 않았으면 종료 코드 4 |
 
 ### 3.20 별칭 교정 (`alias-correction`)
 
 다른 것을 가리킬 수 있는 별칭(교정 건)을 찾고, 서버 일괄 점검으로 Gemini Decisions(`gemini-decision-1`)에 묻고, 별칭을 제거·이전·제외·인정한다. 설계: [ALIAS_CORRECTION_DESIGN.md](../design/ALIAS_CORRECTION_DESIGN.md). 적재 때의 규칙(별칭 제외, 진입 검사): [EXTRACTION.md](EXTRACTION.md) §4.7. 화면: `/admin/graph`의 카드 "별칭 교정"([ACCOUNTS.md](ACCOUNTS.md) §5.9). `sweep`만 모델을 부른다. CLI는 서버 관리자 계정으로 동작한다. 모든 하위 명령은 `--json`을 받는다. 오류는 `[error] …`를 stderr에 쓰고 종료 코드 `1`이다(진행 중인 일괄 점검, 범위 밖 설정값, 잠긴 DB 포함).
 
+- **실행 표면 (`PRINCIPLES.md` `C5`)**: 배포 호스트에서는 `./cb-manuscript app alias-correction <subcommand> ...`, 로컬 개발 체크아웃에서는 `uv run claire alias-correction <subcommand> ...`로 실행한다.
+
 | 명령 | 설명 |
 | :--- | :--- |
-| `claire alias-correction scan [-t <kb>] [--record] [--json]` | Detect만 실행하고 지식 베이스마다 분류별(`name_collision`, `shared_alias`, `version_alias`) 의심 별칭 수를 출력한다. `-t`가 없으면 모든 지식 베이스. 기본은 세기만 한다. `--record`는 새 의심 별칭마다 열린 교정 건을 만든다. 모델 호출도 그래프 변경도 없다 |
-| `claire alias-correction sweep (-t <kb> \| --all) [--limit <N>] [--json]` | 일괄 점검 한 번(트리거 `cli`): Detect가 새 교정 건을 기록하고, 답이 없는 열린 교정 건마다 서버 Gemini 키로 요청 하나를 보내고, Route가 제안을 만든다. 역할 `auto`인 동작 분류는 연속 확인 건수가 유지되는 동안 바로 적용한다. 분당 100건 이하, 같은 점검 안에서 재시도 없음. `--limit`(1 이상)은 요청 수 상한. 키가 없으면 각 교정 건이 `engine_error:no_key`가 되고 요청을 보내지 않는다. 같은 프로세스에서 다른 일괄 점검이 돌면 거부한다 |
-| `claire alias-correction list [-t <kb>] [--status <S>] [--class <C>] [--limit <N>] [--json]` | 교정 건을 최신순으로 보여 준다. `--limit` 기본 50, `0`은 전부 |
-| `claire alias-correction show <case> [--json]` | 교정 건 하나: 별칭(진입 검사가 거른 것이면 표시), 보유 엔티티, 다른 엔티티, 동작, 판정 |
-| `claire alias-correction apply <case> --action {remove,move,exclude,admit} [--to <entity>] [--json]` | 열린 교정 건에 동작을 적용한다: 별칭 제거, 별칭 이전(`--to` 필수), 별칭 제외와 별칭 인정(진입 검사가 거른 별칭, `alias_present = 0`). 한 트랜잭션에서 바꾸고 검증한다. 검증에 실패하면 되돌리고 종료 코드 `1` |
-| `claire alias-correction reject <case> [--json]` | 교정 건을 거부로 닫는다. 별칭은 바뀌지 않는다 |
-| `claire alias-correction rollback <action> [--json]` | 동작 하나를 되돌린다: 별칭을 복원하고 그 별칭 제외를 지운다. 지운 별칭은 엔티티에 남은 출처가 준 것일 때만 돌아온다 |
-| `claire alias-correction confirm <action> [--json]` | 다른 행위자의 동작(자동 교정)에 판정 `confirm`(정답 라벨)을 기록한다. 자기 동작은 확인할 수 없다 |
-| `claire alias-correction report [--json]` | 동작 분류와 모델마다 연속 확인 건수, 필요 수, 라벨, 정답·오답, 정밀도와 95% Wilson 하한; 제안 수, 엔진 상태 수, 토큰, 마지막 일괄 점검 |
+| `./cb-manuscript app alias-correction scan [-t <kb>] [--record] [--json]` | Detect만 실행하고 지식 베이스마다 분류별(`name_collision`, `shared_alias`, `version_alias`) 의심 별칭 수를 출력한다. `-t`가 없으면 모든 지식 베이스. 기본은 세기만 한다. `--record`는 새 의심 별칭마다 열린 교정 건을 만든다. 모델 호출도 그래프 변경도 없다 |
+| `./cb-manuscript app alias-correction sweep (-t <kb> \| --all) [--limit <N>] [--json]` | 일괄 점검 한 번(트리거 `cli`): Detect가 새 교정 건을 기록하고, 답이 없는 열린 교정 건마다 서버 Gemini 키로 요청 하나를 보내고, Route가 제안을 만든다. 역할 `auto`인 동작 분류는 연속 확인 건수가 유지되는 동안 바로 적용한다. 분당 100건 이하, 같은 점검 안에서 재시도 없음. `--limit`(1 이상)은 요청 수 상한. 키가 없으면 각 교정 건이 `engine_error:no_key`가 되고 요청을 보내지 않는다. 같은 프로세스에서 다른 일괄 점검이 돌면 거부한다 |
+| `./cb-manuscript app alias-correction list [-t <kb>] [--status <S>] [--class <C>] [--limit <N>] [--json]` | 교정 건을 최신순으로 보여 준다. `--limit` 기본 50, `0`은 전부 |
+| `./cb-manuscript app alias-correction show <case> [--json]` | 교정 건 하나: 별칭(진입 검사가 거른 것이면 표시), 보유 엔티티, 다른 엔티티, 동작, 판정 |
+| `./cb-manuscript app alias-correction apply <case> --action {remove,move,exclude,admit} [--to <entity>] [--json]` | 열린 교정 건에 동작을 적용한다: 별칭 제거, 별칭 이전(`--to` 필수), 별칭 제외와 별칭 인정(진입 검사가 거른 별칭, `alias_present = 0`). 한 트랜잭션에서 바꾸고 검증한다. 검증에 실패하면 되돌리고 종료 코드 `1` |
+| `./cb-manuscript app alias-correction reject <case> [--json]` | 교정 건을 거부로 닫는다. 별칭은 바뀌지 않는다 |
+| `./cb-manuscript app alias-correction rollback <action> [--json]` | 동작 하나를 되돌린다: 별칭을 복원하고 그 별칭 제외를 지운다. 지운 별칭은 엔티티에 남은 출처가 준 것일 때만 돌아온다 |
+| `./cb-manuscript app alias-correction confirm <action> [--json]` | 다른 행위자의 동작(자동 교정)에 판정 `confirm`(정답 라벨)을 기록한다. 자기 동작은 확인할 수 없다 |
+| `./cb-manuscript app alias-correction report [--json]` | 동작 분류와 모델마다 연속 확인 건수, 필요 수, 라벨, 정답·오답, 정밀도와 95% Wilson 하한; 제안 수, 엔진 상태 수, 토큰, 마지막 일괄 점검 |
 
 예약 일괄 점검: `claire refresh-loop`가 주기마다 `alias_correction.sweep_enabled`가 켜져 있고 마지막 전체 점검이 `sweep_interval_hours`보다 오래되었으면 모든 지식 베이스를 점검한다(트리거 `schedule`). 오류는 `[refresh] Alias correction sweep error: …` 한 줄이고 루프는 계속된다.
 
@@ -1042,14 +1046,14 @@ The states of a target of `contribute submit`: `visible` (merged), `pending` (wa
   ./cb-manuscript app --advanced tbox-reconcile --apply [--kb <kb>] [--max-hops {2|3}] [--migrate-legacy] [--yes] [--json]
   uv run claire tbox-reconcile [--kb <kb>] [--apply | --dry-run] [--max-hops {2|3}] [--migrate-legacy] [--yes] [--json]
   ```
-  - **[code]** On the host, `_app_guard_reason` blocks `tbox-reconcile --apply` as a maintenance command that modifies persistent data. Thus, `--apply` requires `./cb-manuscript app --advanced tbox-reconcile --apply ...`. Dry-run runs without `--advanced`.
+  - **[code]** On the host, `_app_guard_reason` blocks `tbox-reconcile --apply` as a maintenance command that modifies persistent data. Thus, `--apply` requires `./cb-manuscript app --advanced tbox-reconcile --apply ...`. Dry-run runs without `--advanced`, and when run through `./cb-manuscript app` it prints the exact `./cb-manuscript app --advanced tbox-reconcile ... --apply` command.
 * **동작 및 옵션 (`[코드]`)**:
   - **Default dry-run (`--dry-run`)**: **[code]** Opens the existing database read-only (`src/claire/store/db.py::connect_existing(..., readonly=True)`) and checks `src/claire/store/db.py::require_current_schema` (fails if missing or not at current `SCHEMA_VERSION` = `97` / `SCHEMA_LINEAGE`). Writes nothing.
-  - **`--apply`**: **[code]** Uses `needs_init` gating so multi-KB databases already at current `SCHEMA_VERSION` (`97`) and `SCHEMA_LINEAGE` do not re-run `init_db` across unrelated KBs. The command backfills unmirrored relation propositions, optionally migrates legacy `part_of (Person -> Org)` propositions to `member_of`, adds missing 1-hop `RULE_SYMMETRY` and bounded `RULE_TRANSITIVE` edges, prunes stale `RULE_TRANSITIVE_*` rows, and tags or clears `contradiction_group_id` with `RULE_CONTRADICTION`.
+  - **`--apply`**: **[code]** Uses `needs_init` gating so multi-KB databases already at current `SCHEMA_VERSION` (`97`) and `SCHEMA_LINEAGE` do not re-run `init_db` across unrelated KBs. The command backfills unmirrored relation propositions, optionally consolidates legacy duplicate entities and migrates legacy `part_of (Person -> Org)` propositions to `member_of`, adds missing 1-hop `RULE_SYMMETRY` and bounded `RULE_TRANSITIVE` edges, prunes stale `RULE_TRANSITIVE_*` rows, and tags or clears `contradiction_group_id` with `RULE_CONTRADICTION`.
   - **`--kb <kb>`**: **[code]** Accepts `"personal"`, an external 18-digit KB number, an internal ID, or an exact label. Omit `--kb` to scan all KBs independently.
   - **`--max-hops {2|3}`**: **[code]** Sets the transitivity hop limit (`2` default, `3` max).
-  - **`--migrate-legacy`**: **[code]** Runs deterministic `src/claire/store/inference.py::migrate_legacy_relations` before symmetry, transitivity, and contradiction checks. It converts active non-provisional `part_of` propositions with `origin IN ('asserted', 'cross_linked')`, subject subclass of `Person`, and object subclass of `Org` into `member_of` propositions, copies `proposition_evidence`, marks original rows superseded, updates `relations`, and supersedes active `RULE_TRANSITIVE_*` `part_of` propositions whose subject is a `Person` subclass. Dry-run previews post-migration counts without writing to the database.
-  - **`--yes`, `-y` / `--json`**: **[code]** Skips interactive prompts. With `--json`, prints `AgentOutput` wrapping `src/claire/ontology/inference.py::ReconcileSummary` (`backfilled_propositions`, `legacy_migrated`, `symmetry_added`, `transitive_added`, `contradictions_found`, `propositions_tagged`, `conflicts_cleared`, and `per_kb` `src/claire/ontology/inference.py::KBReconcileReport` items). Text output includes `migrated=<n>`.
+  - **`--migrate-legacy`**: **[code]** Runs deterministic `src/claire/store/inference.py::migrate_legacy_duplicate_entities` and `src/claire/store/inference.py::migrate_legacy_relations` before symmetry, transitivity, and contradiction checks. `migrate_legacy_duplicate_entities` consolidates legacy `Tool`/`Concept` duplicate entities into compatible `tbox-v2` concrete-class entities when they share a non-excluded `canonical_punct_norm` surface key, have compatible worldviews, pass hard invariants, and keep all active non-provisional relations valid. `migrate_legacy_relations` converts active non-provisional `part_of` propositions with `origin IN ('asserted', 'cross_linked')`, subject subclass of `Person`, and object subclass of `Org` into `member_of` propositions, copies `proposition_evidence`, marks original rows superseded, updates `relations`, and supersedes active `RULE_TRANSITIVE_*` `part_of` propositions whose subject is a `Person` subclass. Dry-run previews post-migration counts without writing to the database.
+  - **`--yes`, `-y` / `--json`**: **[code]** Skips interactive prompts. With `--json`, prints `AgentOutput` wrapping `src/claire/ontology/inference.py::ReconcileSummary` (`backfilled_propositions`, `legacy_migrated`, `entities_merged`, `symmetry_added`, `transitive_added`, `contradictions_found`, `propositions_tagged`, `conflicts_cleared`, and `per_kb` `src/claire/ontology/inference.py::KBReconcileReport` items, each including `entities_merged`). Text output includes `migrated=<n>` and `entities_merged=<n>`.
 
 ---
 

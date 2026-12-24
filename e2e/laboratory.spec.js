@@ -45,6 +45,8 @@ test('/laboratory/shadows: Jev and the same-subject mode save next to their butt
   });
   await page.goto('/laboratory/shadows', { waitUntil: 'domcontentloaded' });
   for (const id of ['#lab-jev', '#lab-decisions', '#lab-merge', '#admin-expansion-review-host', '#lab-embedding']) await expect(page.locator(id)).toBeVisible();
+  await expect(page.locator('#lab-embedding')).toContainText('./cb-manuscript app re-embed');
+  await expect(page.locator('#lab-embedding')).not.toContainText(/\bclaire\s+re-embed\b/);
   await expectNoRawKeys(page);
 
   const jev = page.locator('#lab-jev form');
@@ -83,6 +85,14 @@ test('/laboratory/shadows: Jev and the same-subject mode save next to their butt
   await page.locator('#prov-tabs [role="tab"][data-tab="advanced"]').click();
   await expect(page.locator('[data-prov-jev-moved] a')).toHaveAttribute('href', '/laboratory/shadows#lab-jev');
   await expect(page.locator('#prov-jev-enabled')).toHaveCount(0);
+
+  // Admin storage and plugins pages do not emit bare `claire <subcommand>` remediation text.
+  const bareClaireSubcmd = /(?<!\.\/cb-manuscript\s+app\s+)(?<!uv\s+run\s+)\bclaire\s+(?:media|migrate|re-embed|video-reprocess|replay-failed|recover-run|doctor|audit|tbox-reconcile|recanonicalize|reextract|ingest|queue|health|purge)\b/;
+  for (const adminPath of ['/admin/storage', '/admin/plugins']) {
+    await page.goto(adminPath, { waitUntil: 'domcontentloaded' });
+    await expectNoRawKeys(page);
+    await expect(page.locator('main')).not.toContainText(bareClaireSubcmd);
+  }
   expect(errors).toEqual([]);
 });
 

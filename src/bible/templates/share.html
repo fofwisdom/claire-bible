@@ -182,7 +182,7 @@ if(docView && typeof docView.renderAbstractHtml === 'function'){
   h += docView.renderAbstractHtml(dc, { t: rtr });
 }
 if(isSttTrunc){
-  h += '<div class="stt-trunc-banner"><span data-icon="warning"></span> ' + rtr('reader.banner.stt_trunc', { command: '<code>claire video-reprocess --doc-id ' + esc(dc.id || '') + ' --apply --full-content</code>' }) + '</div>';
+  h += '<div class="stt-trunc-banner"><span data-icon="warning"></span> ' + rtr('reader.banner.stt_trunc', { command: '<code>./cb-manuscript app video-reprocess --doc-id ' + esc(dc.id || '') + ' --apply --full-content</code>' }) + '</div>';
 }
 if(docView && typeof docView.extraSourcesHtml === 'function'){
   h += docView.extraSourcesHtml(dc, { t: rtr });

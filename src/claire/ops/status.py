@@ -72,7 +72,7 @@ def build_status_text(settings: Settings, *, full: bool = True) -> str:
         lines.append(f"  최근 수신 : {utc_text(last)} ({duration_english(time.time() - last)} ago)")
     errs = dbm.inbox_by_status(conn, "error")
     if errs:
-        lines.append(f"  ⚠️ 실패 {len(errs)}건 (claire replay-failed 로 재적재 가능)")
+        lines.append(f"  ⚠️ 실패 {len(errs)}건 (./cb-manuscript app replay-failed 로 재적재 가능)")
         if full:
             for r in errs[:5]:
                 lines.append(f"    - #{r['id']} {(r['payload'] or '')[:46]} :: {(r['error'] or '')[:48]}")

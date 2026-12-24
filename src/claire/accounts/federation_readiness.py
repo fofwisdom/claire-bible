@@ -420,7 +420,7 @@ def _check_service_key(data_dir: Path) -> FederationReadinessItem:
     try:
         info = os.stat(path)
     except OSError:
-        return FederationReadinessItem(id="GF3", name=name, group="account", level="required", applies=True, passed=False, code="service_key_missing", detail="The service key file does not exist. Run 'claire migrate' to make it.")
+        return FederationReadinessItem(id="GF3", name=name, group="account", level="required", applies=True, passed=False, code="service_key_missing", detail="The service key file does not exist. Run './cb-manuscript update' to make it.")
     if not stat.S_ISREG(info.st_mode):
         return FederationReadinessItem(id="GF3", name=name, group="account", level="required", applies=True, passed=False, code="service_key_not_file", detail="The service key path is not a regular file.")
     mode = stat.S_IMODE(info.st_mode)
