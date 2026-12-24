@@ -917,3 +917,87 @@ def test_an_entity_of_the_other_worldview_is_no_candidate_and_same_as_needs_a_re
     assert real_new.entity.props["same_as"] == ["wd:Q42"]
     assert "same_as" not in fictional_new.entity.props and "same_as" not in unjudged_new.entity.props
     assert (fictional_new.entity.worldview, unjudged_new.entity.worldview) == ("fictional", None)
+
+
+def test_colon_spacing_lookup_and_gate_alias_matching(monkeypatch):
+    from claire.ontology.base import canonical_punct_norm, norm_lookup_variants
+
+    _fixed_thresholds(monkeypatch)
+    for raw in ("리버스 : 1999", "리버스: 1999", "리버스:1999", "리버스：1999"):
+        assert canonical_punct_norm(raw) == "리버스: 1999"
+    assert canonical_punct_norm("https://a") == "https://a"
+    assert norm_lookup_variants("") == ()
+    assert norm_lookup_variants("Docker") == ("docker",)
+    variants = norm_lookup_variants("리버스: 1999")
+    assert set(variants) >= {"리버스: 1999", "리버스 : 1999", "리버스:1999", "리버스：1999", "리버스 ： 1999"}
+
+    assert passes_hard_invariants(
+        "Reverse: 1999",
+        "CreativeWork",
+        "리버스 : 1999",
+        "Tool",
+        cand_aliases=["《重返未来：1999》", "Reverse: 1999"],
+    ) is True
+    assert passes_hard_invariants("Game 2", "CreativeWork", "Game 1", "Tool", cand_aliases=["Game 2"]) is False
+    assert passes_hard_invariants("Docker", "Tool", "Docker Engine", "Framework") is False
+    assert passes_hard_invariants("Reverse: 1999", "Person", "리버스 : 1999", "Tool", cand_aliases=["Reverse: 1999"]) is False
+
+    conn = _init_memory_db()
+    vstore = VectorStore(conn, "brute")
+    existing = Entity(
+        id="ent_f45a6f413efa",
+        type="Tool",
+        name="리버스 : 1999",
+        aliases=["《重返未来：1999》", "Reverse: 1999"],
+        observations=["Existing game"],
+        sources=["doc_1"],
+        worldview=None,
+    )
+    dbm.upsert_entity(conn, existing)
+
+    for probe in ("리버스: 1999", "리버스:1999", "리버스：1999", "reverse:1999"):
+        found = dbm.find_entities_by_name_or_alias(conn, probe, kb_id=dbm.ANY_KB)
+        assert [e.id for e in found] == [existing.id]
+
+    merged = resolve_or_create(
+        conn,
+        vstore,
+        name="Reverse: 1999",
+        etype="CreativeWork",
+        aliases=["리버스: 1999"],
+        observations=["Mobile RPG"],
+        document_id="doc_2",
+        worldview="real",
+    )
+    assert merged.created is False
+    assert merged.entity.id == existing.id
+    assert merged.entity.type == "CreativeWork"
+    assert merged.entity.worldview == "real"
+    assert merged.decision is not None and merged.decision.stage == "exact_match"
+
+    # Gate 1b rejects conflicting version tokens even when alias matches.
+    v1_ent = Entity(type="Tool", name="Studio 1.0", aliases=["Studio"], sources=["doc_1"])
+    dbm.upsert_entity(conn, v1_ent)
+    v2_res = resolve_or_create(conn, vstore, name="Studio 2.0", etype="Tool", aliases=["Studio"], observations=[], document_id="doc_2")
+    assert v2_res.created is True and v2_res.entity.id != v1_ent.id
+
+    # Gate 2 vector candidate passes hard invariants via cand_aliases.
+    vec_ent = _seed_with_vector(
+        conn,
+        vstore,
+        Entity(type="Tool", name="리버스 : 1999", aliases=["Reverse: 1999"], sources=["doc_3"]),
+        [1.0, 0.0, 0.0],
+    )
+    vec_res = resolve_or_create(
+        conn,
+        vstore,
+        name="Reverse: 1999 Alias",
+        etype="CreativeWork",
+        aliases=[],
+        observations=[],
+        document_id="doc_4",
+        embed_fn=lambda: [0.85, 0.5268, 0.0],
+        embed_model="claire",
+        judge_fn=lambda nm, et, obs, cand, aliases=None: cand.id == vec_ent.id,
+    )
+    assert vec_res.created is False and vec_res.entity.id == vec_ent.id

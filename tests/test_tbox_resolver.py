@@ -654,3 +654,142 @@ def test_resolver_preserves_phase1_worldview_same_as_and_based_on() -> None:
     assert res_person.entity.id != res_create.entity.id
     assert "same_as" not in res_person.entity.props
     assert res_person.entity.props.get("based_on") == ["wd:Q88"]
+
+
+def test_tbox_v2_tool_compatibility_and_refined_type_relation_guard() -> None:
+    assert are_classes_compatible("Tool", "CreativeWork") is True
+    assert are_classes_compatible("CreativeWork", "Tool") is True
+    assert are_classes_compatible("Tool", "PhysicalObject") is True
+    assert are_classes_compatible("PhysicalObject", "Tool") is True
+    assert are_classes_compatible("Tool", "Framework") is False
+    assert are_classes_compatible("Model", "Tool") is False
+    assert are_classes_compatible("Person", "Tool") is False
+
+    assert _refined_entity_type("Tool", "CreativeWork") == "CreativeWork"
+    assert _refined_entity_type("Tool", "PhysicalObject") == "PhysicalObject"
+    assert _refined_entity_type("Tool", "Concept") is None
+    assert _refined_entity_type("Tool", "Framework") is None
+    assert _refined_entity_type("CreativeWork", "Tool") is None
+
+    conn = _init_memory_db()
+    vstore = VectorStore(conn, "brute")
+    paper = Entity(id="ent_paper", type="Paper", name="Spec Paper", sources=["doc_1"])
+    guarded_tool = Entity(id="ent_guarded", type="Tool", name="EngineTool", sources=["doc_1"])
+    free_tool = Entity(id="ent_free", type="Tool", name="리버스 : 1999", aliases=["《重返未来：1999》", "Reverse: 1999"], sources=["doc_1"])
+    dbm.upsert_entity(conn, paper)
+    dbm.upsert_entity(conn, guarded_tool)
+    dbm.upsert_entity(conn, free_tool)
+    dbm.upsert_relation(conn, Relation(id="rel_impl", type="implements", source_id=guarded_tool.id, target_id=paper.id, sources=["doc_1"]))
+
+    res_guarded = resolve_or_create(conn, vstore, name="EngineTool", etype="CreativeWork", aliases=[], observations=["Mention"], document_id="doc_2")
+    assert res_guarded.created is False
+    assert res_guarded.entity.id == guarded_tool.id
+    assert res_guarded.entity.type == "Tool"
+    assert res_guarded.decision is not None and res_guarded.decision.rollback_payload is not None
+    assert res_guarded.decision.rollback_payload["prev_type"] is None
+
+    res_free = resolve_or_create(conn, vstore, name="Reverse: 1999", etype="CreativeWork", aliases=["리버스: 1999"], observations=["Game"], document_id="doc_2", worldview="real")
+    assert res_free.created is False
+    assert res_free.entity.id == free_tool.id
+    assert res_free.entity.type == "CreativeWork"
+    assert res_free.entity.worldview == "real"
+    assert res_free.decision is not None and res_free.decision.rollback_payload is not None
+    assert res_free.decision.rollback_payload["prev_type"] == "Tool"
+    assert rollback_resolution(conn, res_free.decision) is True
+    restored = dbm.get_entity(conn, free_tool.id, kb_id=dbm.ANY_KB)
+    assert restored is not None and restored.type == "Tool"
+
+
+def test_migrate_legacy_duplicate_entities_dry_run_and_apply() -> None:
+    from claire.ontology.base import Document
+    from claire.store import permalinks
+
+    conn = _init_memory_db()
+    vstore = VectorStore(conn, "brute")
+    dbm.insert_document(conn, Document(id="doc_a", url="https://example.com/a", title="A", raw_text="A"))
+    dbm.insert_document(conn, Document(id="doc_b", url="https://example.com/b", title="B", raw_text="B"))
+
+    legacy = Entity(
+        id="ent_f45a6f413efa",
+        type="Tool",
+        name="리버스 : 1999",
+        aliases=["《重返未来：1999》", "Reverse: 1999"],
+        observations=["Legacy obs"],
+        sources=["doc_a"],
+        worldview=None,
+    )
+    target = Entity(
+        id="ent_bdcba8554a57",
+        type="CreativeWork",
+        name="Reverse: 1999",
+        aliases=["리버스: 1999"],
+        observations=["Target obs"],
+        sources=["doc_b"],
+        worldview="real",
+    )
+    studio = Entity(id="ent_org", type="Org", name="Bluepoch", sources=["doc_a", "doc_b"])
+    dbm.upsert_entity(conn, legacy)
+    dbm.upsert_entity(conn, target)
+    dbm.upsert_entity(conn, studio)
+    vstore.put(legacy.id, [1.0, 0.0], "test")
+    legacy_token = permalinks.ensure_entity(conn, legacy.id)
+    target_token = permalinks.ensure_entity(conn, target.id)
+    assert legacy_token is not None and target_token is not None
+
+    dbm.upsert_relation(conn, Relation(id="rel_leg_auth", type="authored_by", source_id=legacy.id, target_id=studio.id, sources=["doc_a"]), worldview="real")
+    dbm.upsert_relation(conn, Relation(id="rel_tgt_auth", type="authored_by", source_id=target.id, target_id=studio.id, sources=["doc_b"]), worldview="real")
+    dbm.upsert_relation(conn, Relation(id="rel_leg_rel", type="part_of", source_id=legacy.id, target_id=target.id, sources=["doc_a"]), worldview="real")
+    conn.execute(
+        "INSERT INTO alias_correction_cases (kb_id, entity_id, alias, norm_alias, alias_present, case_class, other_ids, detector_version, status, created_at, updated_at) VALUES (0, ?, '리버스: 1999', '리버스: 1999', 1, 'name_collision', ?, 'v1', 'open', 1.0, 1.0)",
+        (target.id, f'["{legacy.id}"]'),
+    )
+
+    # Guard cases that must NOT be merged.
+    wv_leg = Entity(id="ent_wv_leg", type="Tool", name="ConflictWork", worldview="fictional", sources=["doc_a"])
+    wv_tgt = Entity(id="ent_wv_tgt", type="CreativeWork", name="ConflictWork", worldview="real", sources=["doc_b"])
+    excl_leg = Entity(id="ent_excl_leg", type="Tool", name="ExcludedWork", sources=["doc_a"])
+    excl_tgt = Entity(id="ent_excl_tgt", type="CreativeWork", name="ExcludedWork", sources=["doc_b"])
+    badrel_leg = Entity(id="ent_badrel_leg", type="Tool", name="ImplTool", sources=["doc_a"])
+    badrel_tgt = Entity(id="ent_badrel_tgt", type="CreativeWork", name="ImplTool", sources=["doc_b"])
+    paper = Entity(id="ent_p", type="Paper", name="Impl Paper", sources=["doc_a"])
+    for e in (wv_leg, wv_tgt, excl_leg, excl_tgt, badrel_leg, badrel_tgt, paper):
+        dbm.upsert_entity(conn, e)
+    dbm.upsert_relation(conn, Relation(id="rel_bad_impl", type="implements", source_id=badrel_leg.id, target_id=paper.id, sources=["doc_a"]))
+    conn.execute("INSERT INTO alias_exclusions (kb_id, entity_id, norm_alias, alias, created_at) VALUES (0, ?, 'excludedwork', 'ExcludedWork', 1.0)", (excl_tgt.id,))
+    conn.commit()
+
+    dry_rep = tbox_inference.reconcile_kb(conn, kb_id=0, dry_run=True, migrate_legacy=True)
+    assert dry_rep.entities_merged == 1
+    assert dry_rep.to_dict()["entities_merged"] == 1
+    assert dbm.get_entity(conn, legacy.id, kb_id=0) is not None
+
+    app_rep = tbox_inference.reconcile_kb(conn, kb_id=0, dry_run=False, migrate_legacy=True)
+    assert app_rep.entities_merged == 1
+    assert dbm.get_entity(conn, legacy.id, kb_id=0) is None
+    merged = dbm.get_entity(conn, target.id, kb_id=0)
+    assert merged is not None
+    assert merged.type == "CreativeWork"
+    assert merged.worldview == "real"
+    assert "《重返未来：1999》" in merged.aliases
+    assert "리버스 : 1999" in merged.aliases
+    assert "Legacy obs" in merged.observations and "Target obs" in merged.observations
+    assert {"doc_a", "doc_b"}.issubset(set(merged.sources))
+
+    # Colliding authored_by proposition keeps both evidence rows and drops self-loop part_of.
+    auth_props = conn.execute("SELECT id, worldview FROM propositions WHERE kb_id = 0 AND subject_entity_id = ? AND predicate = 'authored_by' AND object_entity_id = ?", (target.id, studio.id)).fetchall()
+    assert len(auth_props) == 1
+    ev_docs = {str(r[0]) for r in conn.execute("SELECT document_id FROM proposition_evidence WHERE proposition_id = ?", (auth_props[0][0],)).fetchall()}
+    assert {"doc_a", "doc_b"} == ev_docs
+    assert conn.execute("SELECT COUNT(*) FROM propositions WHERE subject_entity_id = ? AND object_entity_id = ?", (target.id, target.id)).fetchone()[0] == 0
+
+    # Permalink aliased, vector/FTS deleted, and collision case marked stale.
+    perm_row = conn.execute("SELECT alias_of, gone_at FROM permalinks WHERE token = ?", (legacy_token,)).fetchone()
+    assert perm_row is not None and perm_row[0] == target_token and perm_row[1] is None
+    assert conn.execute("SELECT COUNT(*) FROM embeddings WHERE owner_id = ?", (legacy.id,)).fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM entities_fts WHERE entity_id = ?", (legacy.id,)).fetchone()[0] == 0
+    case_status = conn.execute("SELECT status FROM alias_correction_cases WHERE kb_id = 0 AND entity_id = ?", (target.id,)).fetchone()[0]
+    assert case_status == "stale"
+
+    # Guarded pairs remain separate.
+    for kept_id in (wv_leg.id, excl_leg.id, badrel_leg.id):
+        assert dbm.get_entity(conn, kept_id, kb_id=0) is not None

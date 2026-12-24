@@ -6046,6 +6046,7 @@ def cmd_tbox_reconcile(args: Any) -> int:
                 kbs_scanned=1,
                 backfilled_propositions=rep.backfilled_propositions,
                 legacy_migrated=rep.legacy_migrated,
+                entities_merged=rep.entities_merged,
                 symmetry_added=rep.symmetry_added,
                 transitive_added=rep.transitive_added,
                 contradictions_found=rep.contradictions_found,
@@ -6062,7 +6063,7 @@ def cmd_tbox_reconcile(args: Any) -> int:
         print(json.dumps(summary.to_dict(), ensure_ascii=False))
     else:
         mode = "[applied]" if apply else "[dry-run; use --apply to materialize]"
-        print(f"{mode} TBox reconcile: kbs={summary.kbs_scanned} · backfilled={summary.backfilled_propositions} · migrated={summary.legacy_migrated} · symmetry={summary.symmetry_added} · transitive={summary.transitive_added} · contradictions={summary.contradictions_found} · tagged={summary.propositions_tagged} · cleared={summary.conflicts_cleared}")
+        print(f"{mode} TBox reconcile: kbs={summary.kbs_scanned} · backfilled={summary.backfilled_propositions} · migrated={summary.legacy_migrated} · entities_merged={summary.entities_merged} · symmetry={summary.symmetry_added} · transitive={summary.transitive_added} · contradictions={summary.contradictions_found} · tagged={summary.propositions_tagged} · cleared={summary.conflicts_cleared}")
     return 0
 
 

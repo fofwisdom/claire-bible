@@ -6528,47 +6528,41 @@ def find_entities_by_name_or_alias(
     alias 는 JSON 컬럼이라 정규화 비교가 필요해 alias 후보만 LIKE 로 좁힌 뒤 Python 에서 정확 비교한다. 규모가 커지면 alias 테이블로 인덱싱할 것.
     """
     kb = _kb_scope(kb_id)
-    from ..ontology.base import normalize_name
+    from ..ontology.base import canonical_punct_norm, norm_lookup_variants, normalize_name
 
-    target = normalize_name(norm_name)
+    variants = norm_lookup_variants(norm_name)
+    if not variants:
+        return []
+    target = variants[0]
+    target_canon = canonical_punct_norm(norm_name)
     out: dict[str, Entity] = {}
+    in_placeholders = ",".join("?" for _ in variants)
     if kb is not None:
-        norm_rows = conn.execute("SELECT * FROM entities WHERE norm_name=? AND kb_id=?", (target, kb)).fetchall()
+        norm_rows = conn.execute(f"SELECT * FROM entities WHERE norm_name IN ({in_placeholders}) AND kb_id=?", (*variants, kb)).fetchall()
     else:
-        norm_rows = conn.execute("SELECT * FROM entities WHERE norm_name=?", (target,)).fetchall()
+        norm_rows = conn.execute(f"SELECT * FROM entities WHERE norm_name IN ({in_placeholders})", variants).fetchall()
     for r in norm_rows:
         e = _row_to_entity(r)
         out[e.id] = e
     # alias 매칭: aliases JSON 문자열에 후보 토큰이 들어간 행만 1차 필터
-    like_raw = f"%{target}%"
-    escaped_target = json.dumps(target, ensure_ascii=True)[1:-1]
-    if escaped_target != target:
-        if kb is not None:
-            rows = conn.execute(
-                "SELECT * FROM entities WHERE (aliases LIKE ? COLLATE NOCASE OR aliases LIKE ? COLLATE NOCASE) AND kb_id=?",
-                (like_raw, f"%{escaped_target}%", kb),
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                "SELECT * FROM entities WHERE aliases LIKE ? COLLATE NOCASE OR aliases LIKE ? COLLATE NOCASE",
-                (like_raw, f"%{escaped_target}%"),
-            ).fetchall()
+    like_tokens: list[str] = []
+    for variant in variants:
+        if variant not in like_tokens:
+            like_tokens.append(variant)
+        escaped_variant = json.dumps(variant, ensure_ascii=True)[1:-1]
+        if escaped_variant != variant and escaped_variant not in like_tokens:
+            like_tokens.append(escaped_variant)
+    like_clause = " OR ".join("aliases LIKE ? COLLATE NOCASE" for _ in like_tokens)
+    like_params = [f"%{tok}%" for tok in like_tokens]
+    if kb is not None:
+        rows = conn.execute(f"SELECT * FROM entities WHERE ({like_clause}) AND kb_id=?", (*like_params, kb)).fetchall()
     else:
-        if kb is not None:
-            rows = conn.execute(
-                "SELECT * FROM entities WHERE aliases LIKE ? COLLATE NOCASE AND kb_id=?",
-                (like_raw, kb),
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                "SELECT * FROM entities WHERE aliases LIKE ? COLLATE NOCASE",
-                (like_raw,),
-            ).fetchall()
+        rows = conn.execute(f"SELECT * FROM entities WHERE ({like_clause})", tuple(like_params)).fetchall()
     for r in rows:
         e = _row_to_entity(r)
         if e.id in out:
             continue
-        if target in {normalize_name(a) for a in e.aliases}:
+        if any(normalize_name(a) == target or canonical_punct_norm(a) == target_canon for a in e.aliases):
             out[e.id] = e
     return list(out.values())
 

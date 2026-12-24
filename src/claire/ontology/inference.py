@@ -97,6 +97,7 @@ class KBReconcileReport:
     max_hops: int = 2
     backfilled_propositions: int = 0
     legacy_migrated: int = 0
+    entities_merged: int = 0
     symmetry_added: int = 0
     transitive_added: int = 0
     contradictions_found: int = 0
@@ -122,6 +123,7 @@ class ReconcileSummary:
     propositions_tagged: int
     conflicts_cleared: int
     legacy_migrated: int = 0
+    entities_merged: int = 0
     per_kb: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
