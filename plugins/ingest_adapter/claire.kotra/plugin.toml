@@ -1,0 +1,37 @@
+# Manifest: docs/implementation/INGESTION.md section 2.2
+manifest = 1
+id = "claire.kotra"
+type = "ingest_adapter"
+revision = 1
+core_commit = "aba6bb4dca3737521d4a02e43c9ce8f40e1789f0"
+api = 1
+entry = "adapter:register"
+license = "MIT"
+maturity = "stable"
+maintainers = []
+
+[text.en]
+name = "KOTRA Overseas Market News (dream.kotra.or.kr)"
+description = "Gets reports and articles from dream.kotra.or.kr. The site serves report PDFs through JavaScript download links; the adapter gets the attached PDF text, true title, and publication date without site frame text."
+
+[text.ko]
+name = "KOTRA 해외시장뉴스 (dream.kotra.or.kr)"
+description = "dream.kotra.or.kr의 보고서와 해외시장뉴스 게시글을 가져온다. 자바스크립트 다운로드 링크로 제공되는 첨부 PDF 본문과 실제 제목·발간일을 추출하고 사이트 공통 문구는 제외한다."
+
+[[provides]]
+kind = "fetcher"
+name = "kotra"
+priority = 100
+hosts = ["dream.kotra.or.kr"]
+source_types = ["pdf", "web"]
+
+[permissions]
+network = ["dream.kotra.or.kr"]
+private_network = false
+network_modules = []
+executables = []
+providers = []
+
+[requires]
+distributions = []
+executables = []

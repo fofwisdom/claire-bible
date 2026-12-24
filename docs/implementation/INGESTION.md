@@ -110,6 +110,7 @@ Project plugins (`plugins/ingest_adapter/<id>/`, enabled at the first start of t
 | `claire.naver_clip` | fetcher | `naver_clip` | 120 | Naver Clip hosts and `m.naver.com` (`/shorts` path); source type `video` |
 | `claire.youtube` | fetcher | `youtube` | 90 | YouTube hosts; network modules `yt_dlp`, `youtube_transcript_api`; source type `youtube` (§2.2 source types) |
 | `claire.share_link` | fetcher | `share_link` | 100 | `*`; `can_handle` takes `share.google` and hosts that start with `share.`; routes the destination again with `reroute` |
+| `claire.kotra` | fetcher | `kotra` | 100 | `dream.kotra.or.kr` (`actionIndReportDetail.do`, `actionKotraBoardDetail.do`, `actionKotraBoardDownDetail.do`; downloads attached PDFs referenced by `data-atfilesn` JavaScript handlers, falls back to `actionPdfViewerPop.do`, extracts true title and publication date without site frame text) |
 | `claire.vmware_explore` | fetcher | `vmware_explore` | 110 | `vmware.com`, `www.vmware.com` (`/explore/video/<digits>`); source type `video` |
 
 #### Plugins [code]
