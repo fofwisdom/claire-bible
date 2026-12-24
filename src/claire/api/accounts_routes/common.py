@@ -412,7 +412,7 @@ def selectable_kb_nav_items(ctx: AccountsContext, *, account_id: int | None, hom
     if account_id is None:
         return []
     mgr = kb_manager(ctx)
-    kbs = mgr.list_selectable_kbs(account_id)
+    kbs = sorted(mgr.list_selectable_kbs(account_id), key=lambda kb: (0 if kb.is_personal else 1))
     if len(kbs) <= 1:
         return []
     items: list[tuple[str, str]] = []

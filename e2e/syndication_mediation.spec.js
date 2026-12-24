@@ -205,6 +205,7 @@ test.describe('3-Stage Syndication, Direct KB Reference Layers, and Unified Medi
       await expect(page.locator('[data-stage-btn="mediate"]')).toContainText('3. 기여/중재');
       await expect(page.locator('#stage-mediate-counts')).toContainText('3');
       await expect(page.locator('#panel-client')).toBeVisible();
+      await expect(page.locator('#kb-select-control')).toBeVisible();
 
       await page.locator('.synd-post').first().click();
       const previewChip = page.locator('[data-preview-url="https://vienna.example/sachertorte"]').first();
@@ -231,9 +232,12 @@ test.describe('3-Stage Syndication, Direct KB Reference Layers, and Unified Medi
 
       // Select unjudged personal doc, open reader #btn-reader-contribute-kb popover next to [data-open-publish], and trigger worldview_unjudged guardrail for 제과.
       const kbSelect = page.locator('#kb-select-control');
+      await expect(kbSelect).toBeVisible();
       await expect(kbSelect.locator(`option[data-kb-number="${pastryNum}"]`)).toBeAttached({ timeout: 15_000 });
       const pastryOptVal = await kbSelect.locator(`option[data-kb-number="${pastryNum}"]`).getAttribute('value');
       const personalOptVal = await kbSelect.locator('option').first().getAttribute('value');
+      expect(personalOptVal).not.toBe(pastryOptVal);
+      expect(await kbSelect.locator('option').first().textContent()).not.toMatch(/\((현실|허구)\)$/);
       const unjudgedRow = page.locator(`#headlines-container [data-row-id="${docStage2Unjudged.documentId}"] [data-click-row]`);
       await expect(unjudgedRow).toBeVisible({ timeout: 15_000 });
       await unjudgedRow.click();
@@ -359,6 +363,7 @@ test.describe('3-Stage Syndication, Direct KB Reference Layers, and Unified Medi
 
       // Topbar KB switcher browsing: selecting 제과 shows both Sachertorte and Brioche, and #btn-reader-contribute-kb works directly inside Shared KB reader to remove Brioche.
       await kbSelect.selectOption(pastryOptVal);
+      await expect(kbSelect.locator('option').first()).toHaveAttribute('value', personalOptVal);
       await expect(page.locator('#headlines-container')).toContainText('Sachertorte 1832 Origin', { timeout: 15_000 });
       await expect(page.locator('#headlines-container')).toContainText('Stage2 Multi-KB Brioche Note', { timeout: 15_000 });
       await page.locator('#headlines-container [data-click-row]', { hasText: 'Stage2 Multi-KB Brioche Note' }).click();
@@ -382,6 +387,7 @@ test.describe('3-Stage Syndication, Direct KB Reference Layers, and Unified Medi
       // Test Stage 2 One-Stop Ingest bar submitting plain text while viewing 제과 via #kb-select-control.
       await page.locator('#synd-onestop-url').fill('Vienna 1885 pastry craft reference note');
       await kbSelect.selectOption(pastryOptVal);
+      await expect(kbSelect.locator('option').first()).toHaveAttribute('value', personalOptVal);
       const onestopPromise = page.waitForResponse((res) => res.url().includes('/api/v1/kbs/personal/ingest') && res.request().method() === 'POST');
       await page.locator('#synd-onestop-submit').click();
       expect((await onestopPromise).status()).toBe(200);
@@ -415,6 +421,7 @@ test.describe('3-Stage Syndication, Direct KB Reference Layers, and Unified Medi
       // ── (c) Stage 3: Unified Inline Moderation Hub (zero page hops) ──
       await page.locator('[data-stage-btn="mediate"]').click();
       await expect(page.locator('#panel-mediate')).toBeVisible();
+      await expect(page.locator('#kb-select-control')).toBeVisible();
       await expectNoRawKeys(page, '#panel-mediate');
       // Workflow graph renders Reality/Fiction -> Queue -> Shared KB Manage (and admin views).
       const workflow = page.locator('.synd-mediate-workflow[role="tablist"]');

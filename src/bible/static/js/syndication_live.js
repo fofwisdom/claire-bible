@@ -988,18 +988,28 @@
     });
   }
 
+  function orderedThemes() {
+    return Object.values(THEMES).sort((a, b) => {
+      const rankA = a.isPersonal ? 0 : (a.isShared ? 2 : 1);
+      const rankB = b.isPersonal ? 0 : (b.isShared ? 2 : 1);
+      if (rankA !== rankB) return rankA - rankB;
+      const seqDiff = (Number(a.seq) || 0) - (Number(b.seq) || 0);
+      if (seqDiff !== 0) return seqDiff;
+      return String(a.label || "").localeCompare(String(b.label || ""));
+    });
+  }
+
   function renderTopBar() {
     const sel = document.getElementById("kb-select-control");
     if (sel) {
-      sel.innerHTML = Object.values(THEMES).map((t) => {
+      sel.innerHTML = orderedThemes().map((t) => {
         const typeSuffix = t.isShared && (t.knowledgeType === "fictional" || t.knowledgeType === "real")
           ? ` (${tr(t.knowledgeType === "fictional" ? "kb.knowledge_type.fictional" : "kb.knowledge_type.real")})`
           : "";
         return `<option value="${esc(t.id)}" data-kb-number="${esc(t.number)}" ${String(t.id) === String(state.themeId) ? "selected" : ""}>${esc(t.label + typeSuffix)}</option>`;
       }).join("");
-      // The same rule as in the workspace: the picker shows only when there is more than one knowledge base.
       const wrap = sel.closest(".kb-picker-wrap");
-      if (wrap) wrap.hidden = Object.keys(THEMES).length <= 1;
+      if (wrap) wrap.hidden = false;
     }
     const streamTitle = document.getElementById("active-stream-title");
     if (streamTitle) streamTitle.textContent = state.treeSel.label;

@@ -521,7 +521,7 @@ def _build_theme_selector_html(
         return ""
     options: list[str] = []
     selected_id = selected_theme.id if selected_theme is not None else None
-    for theme in owned_themes:
+    for theme in sorted(owned_themes, key=lambda kb: (0 if kb.is_personal else 1)):
         ref = ids.format_public_id(theme.number) if theme.number is not None else str(theme.id)
         sel = " selected" if theme.id == selected_id else ""
         options.append(f'<option value="{escape(ref)}"{sel}>{escape(theme.label)}</option>')

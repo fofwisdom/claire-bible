@@ -432,7 +432,8 @@ function renderThemeSelector(){
   if(ctrl) ctrl.style.display = 'inline-flex';
   if(plainDisplay) plainDisplay.style.display = 'none';
 
-  sel.innerHTML = availableThemes.map(t => {
+  const orderedThemes = availableThemes.slice().sort((a, b) => (a && a.is_personal ? 0 : 1) - (b && b.is_personal ? 0 : 1));
+  sel.innerHTML = orderedThemes.map(t => {
     const key = getThemeKey(t);
     const label = esc(t.label);
     const lockStr = t.is_public === false ? ' ' + tr("ws.bar.private_suffix") : '';

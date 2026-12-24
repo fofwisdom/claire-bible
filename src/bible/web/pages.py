@@ -290,7 +290,7 @@ def _build_syndication_html(*, linked: bool) -> str:
     synd_live_js = (_STATIC_DIR / "js" / "syndication_live.js").read_text(encoding="utf-8")
     syndication_tmpl = (_TEMPLATES_DIR / "syndication.html").read_text(encoding="utf-8")
     synd_kb_picker = (
-        '<div class="kb-picker-wrap kb-only" data-i18n-title="ws.bar.kb_title" title="${t:ws.bar.kb_title}">'
+        '<div class="kb-picker-wrap" data-i18n-title="ws.bar.kb_title" title="${t:ws.bar.kb_title}">'
         '<label for="kb-select-control" class="sr-only" data-i18n="nav.kb_select">${t:nav.kb_select}</label>'
         '<div class="kb-select-control">'
         '<select id="kb-select-control" class="kb-select" data-i18n-title="ws.bar.kb_title" data-i18n-aria-label="nav.kb_select" title="${t:ws.bar.kb_title}" aria-label="${t:nav.kb_select}"></select>'
