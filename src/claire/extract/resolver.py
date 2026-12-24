@@ -17,13 +17,13 @@ import logging
 import re
 import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from ..collaboration import worldview as worldview_mod
 from ..collaboration.worldview import AUTHORITY_IDS_MAX, WORLDVIEWS, Worldview, authority_ids
 from ..ontology import tbox
-from ..ontology.base import Entity, normalize_name
+from ..ontology.base import Entity, canonical_punct_norm, norm_lookup_variants, normalize_name
 from ..store import alias_correction as alias_store
 from ..store import db as dbm
 from ..store.vectors import (
@@ -269,7 +269,51 @@ def _refined_entity_type(cand_type: str, new_type: str | None) -> str | None:
         return eff_new
     if tbox.is_subclass_of(eff_new, eff_cand) and not tbox.is_generic_class(eff_new):
         return eff_new
+    if eff_cand == "Tool" and eff_new in ("CreativeWork", "PhysicalObject"):
+        return eff_new
     return None
+
+
+def _entity_relations_valid_for_type(conn: sqlite3.Connection, kb_id: int, entity_id: str, candidate_type: str) -> bool:
+    """Return True when every active non-provisional relation of ``entity_id`` validates under ``candidate_type``."""
+    cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(relations)").fetchall()}
+    if not cols:
+        return True
+    sup_filter = " AND superseded_at IS NULL" if "superseded_at" in cols else ""
+    rows = conn.execute(
+        f"SELECT type, source_id, target_id FROM relations WHERE kb_id = ? AND (source_id = ? OR target_id = ?) AND COALESCE(provisional, 0) = 0{sup_filter}",
+        (int(kb_id), entity_id, entity_id),
+    ).fetchall()
+    if not rows:
+        return True
+    other_ids = list({str(r[1]) if str(r[2]) == entity_id else str(r[2]) for r in rows})
+    other_types: dict[str, str] = {}
+    for start in range(0, len(other_ids), 500):
+        chunk = other_ids[start : start + 500]
+        placeholders = ",".join("?" for _ in chunk)
+        for er in conn.execute(
+            f"SELECT id, type FROM entities WHERE kb_id = ? AND id IN ({placeholders})",
+            (int(kb_id), *chunk),
+        ).fetchall():
+            other_types[str(er[0])] = str(er[1])
+    for r in rows:
+        rel_type = str(r[0])
+        src_id = str(r[1])
+        tgt_id = str(r[2])
+        if src_id == entity_id and tgt_id == entity_id:
+            src_type = candidate_type
+            tgt_type = candidate_type
+        elif src_id == entity_id:
+            src_type = candidate_type
+            tgt_type = other_types.get(tgt_id, "")
+        else:
+            src_type = other_types.get(src_id, "")
+            tgt_type = candidate_type
+        if not src_type or not tgt_type:
+            continue
+        if not tbox.validate_relation(rel_type, src_type, tgt_type).ok:
+            return False
+    return True
 
 
 def passes_hard_invariants(
@@ -278,10 +322,14 @@ def passes_hard_invariants(
     cand_name: str,
     cand_type: str,
     provisional: bool = False,
+    *,
+    cand_aliases: Sequence[str] = (),
 ) -> bool:
     """Gate 2: 온톨로지 불변식 및 절대 차단 검증. 위반 시 False 반환."""
     n1_norm = normalize_name(new_name)
     n2_norm = normalize_name(cand_name)
+    n1_canon = canonical_punct_norm(new_name)
+    n2_canon = canonical_punct_norm(cand_name)
 
     # 0) TBox 배반 클래스(disjoint_with)는 정규화 이름이 일치하거나 provisional=True 여도 절대 자동 병합하지 않는다.
     if tbox.is_disjoint_class(new_type, cand_type):
@@ -296,14 +344,27 @@ def passes_hard_invariants(
     # 2) 2글자 모호 약어(AI, ML, OS 등) 자동 병합 배제 (단, 완전 동일 이름 제외)
     n1_strip = new_name.strip()
     n2_strip = cand_name.strip()
-    if (len(n1_strip) <= 2 and n1_strip.isalpha() and n1_strip.isupper()) or (
-        len(n2_strip) <= 2 and n2_strip.isalpha() and n2_strip.isupper()
-    ):
+    n1_short_acr = len(n1_strip) <= 2 and n1_strip.isalpha() and n1_strip.isupper()
+    n2_short_acr = len(n2_strip) <= 2 and n2_strip.isalpha() and n2_strip.isupper()
+    if n1_short_acr or n2_short_acr:
         if n1_norm != n2_norm:
             return False
 
-    # 3) 정규화 이름이 완전 일치하는 경우: 비배반(non-disjoint) 추출 타입 편차는 동일 엔티티로 통과
-    if n1_norm == n2_norm:
+    # 3) 정규화 이름이 완전 일치하거나 구두점(콜론 간격) 정규화 이름이 일치하는 경우: 비배반(non-disjoint) 추출 타입 편차는 동일 엔티티로 통과
+    if n1_canon == n2_canon:
+        return True
+    for alias in cand_aliases:
+        if not alias:
+            continue
+        alias_strip = alias.strip()
+        if canonical_punct_norm(alias) != n1_canon:
+            continue
+        alias_short_acr = len(alias_strip) <= 2 and alias_strip.isalpha() and alias_strip.isupper()
+        if (n1_short_acr or alias_short_acr) and n1_norm != normalize_name(alias):
+            continue
+        va = _VERSION_RE.findall(alias)
+        if v1 and va and v1 != va:
+            continue
         return True
 
     # 4) 서로 다른 이름 후보군(Gate 3/4 등)에 대한 구체 타입 불일치 차단
@@ -357,13 +418,15 @@ def collision_other(conn: sqlite3.Connection, kb_id: int, norm_alias: str, entit
     return str(row[0]) if row is not None else None
 
 
-def _matches_through_alias(conn: sqlite3.Connection, kb_id: int, norm: str, cand: Entity, *, check_collision: bool) -> bool:
-    """True when Gate 1 must not match ``cand`` by ``norm``: ``norm`` is not the name of ``cand`` and is an excluded alias of ``cand`` (Section 9.3), or, with ``check_collision``, the name of another entity (Section 15 rule 3)."""
-    if norm == cand.norm_name:
+def _matches_through_alias(conn: sqlite3.Connection, kb_id: int, text: str, cand: Entity, *, check_collision: bool) -> bool:
+    """True when Gate 1 must not match ``cand`` by ``text``: ``text`` is not the name of ``cand`` and is an excluded alias of ``cand`` (Section 9.3), or, with ``check_collision``, the name of another entity (Section 15 rule 3)."""
+    if canonical_punct_norm(text) == canonical_punct_norm(cand.name):
         return False
-    if norm in alias_store.excluded_norms(conn, kb_id, cand.id):
+    variants = norm_lookup_variants(text)
+    excluded = alias_store.excluded_norms(conn, kb_id, cand.id)
+    if any(v in excluded for v in variants):
         return True
-    return check_collision and collision_other(conn, kb_id, norm, cand.id) is not None
+    return check_collision and any(collision_other(conn, kb_id, v, cand.id) is not None for v in variants)
 
 
 def _checked_entity_worldview(worldview: str | None) -> Worldview | None:
@@ -449,6 +512,9 @@ def _execute_reversible_merge(
 
     # TBox 계층/범용 타입에서 구체 비추상 하위 타입으로의 승격/정제
     refined_type = _refined_entity_type(cand.type, new_type)
+    if refined_type is not None and (tbox.canonical_class_name(cand.type) or cand.type.strip()) == "Tool" and refined_type in ("CreativeWork", "PhysicalObject"):
+        if not _entity_relations_valid_for_type(conn, kb_id, cand.id, refined_type):
+            refined_type = None
     if refined_type is not None:
         prev_type = cand.type
         cand.type = refined_type
@@ -586,9 +652,9 @@ def resolve_or_create(
 
     # 1) Gate 1: 새 이름이 기존 name 또는 기존 alias 와 일치 (임베딩 불필요)
     for cand in dbm.find_entities_by_name_or_alias(conn, norm, kb_id=kb_id):
-        if worldview_conflict(kb_type, new_eff_wv, cand) or _matches_through_alias(conn, kb_id, norm, cand, check_collision=False):
+        if worldview_conflict(kb_type, new_eff_wv, cand) or _matches_through_alias(conn, kb_id, name, cand, check_collision=False):
             continue
-        if passes_hard_invariants(name, etype, cand.name, cand.type, provisional):
+        if passes_hard_invariants(name, etype, cand.name, cand.type, provisional, cand_aliases=cand.aliases):
             cand_m, dec = _execute_reversible_merge(
                 conn, cand, name, aliases + [name], observations, document_id,
                 new_type=etype, stage="exact_match", score=1.0, reason="Exact normalized name match",
@@ -599,14 +665,18 @@ def resolve_or_create(
             return ResolutionResult(cand_m, False, decision=dec)
 
     # 2) Gate 1: 새 별칭이 기존 name 또는 기존 alias 와 일치 (임베딩 불필요)
+    v_name = _VERSION_RE.findall(name)
     for alias in aliases:
         if not alias:
             continue
         alias_norm = normalize_name(alias)
         for cand in dbm.find_entities_by_name_or_alias(conn, alias_norm, kb_id=kb_id):
-            if worldview_conflict(kb_type, new_eff_wv, cand) or _matches_through_alias(conn, kb_id, alias_norm, cand, check_collision=True):
+            if worldview_conflict(kb_type, new_eff_wv, cand) or _matches_through_alias(conn, kb_id, alias, cand, check_collision=True):
                 continue
-            if passes_hard_invariants(alias, etype, cand.name, cand.type, provisional) or passes_hard_invariants(name, etype, cand.name, cand.type, provisional):
+            v_cand = _VERSION_RE.findall(cand.name)
+            if v_name and v_cand and v_name != v_cand:
+                continue
+            if passes_hard_invariants(alias, etype, cand.name, cand.type, provisional, cand_aliases=cand.aliases) or passes_hard_invariants(name, etype, cand.name, cand.type, provisional, cand_aliases=cand.aliases):
                 cand_m, dec = _execute_reversible_merge(
                     conn, cand, name, aliases + [name], observations, document_id,
                     new_type=etype, stage="alias_match", score=1.0, reason=f"Matched registered alias '{alias}'",
@@ -756,7 +826,7 @@ def resolve_or_create(
             continue
 
         # Gate 2: 온톨로지 불변식 검증 (타입, 버전 충돌 등)
-        if not passes_hard_invariants(name, etype, cand.name, cand.type, provisional):
+        if not passes_hard_invariants(name, etype, cand.name, cand.type, provisional, cand_aliases=cand.aliases):
             trace.append(_trace_entry(owner_id, score, from_vector, "invariant_reject", cand, reference=is_reference_only))
             if score >= tier_relational:
                 relational_candidates.append((owner_id, score))

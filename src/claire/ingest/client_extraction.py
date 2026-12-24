@@ -40,7 +40,7 @@ from ..ingest.normalize import content_hash as compute_content_hash
 from ..ingest.pipeline import _download_doc_images, _fetch_settings_for_staging, _store_required_doc_attachments, preserve_presentation_history, stage_raw
 from ..ingest.router import fetch as default_fetch
 from ..ontology import tbox
-from ..ontology.base import Entity, normalize_name
+from ..ontology.base import Entity, canonical_punct_norm, norm_lookup_variants, normalize_name
 from ..ontology.bridges import MAX_BRIDGE_TARGETS_PER_ENTITY
 from ..core.ports import get_document_renderer
 from ..ontology.registry import PROVISIONAL_TYPE_PATTERN, classify_entity_type, classify_relation_type, export_ontology_spec, validate_relation
@@ -1506,10 +1506,11 @@ def _validate_and_normalize_payload(
                 worldview=er["worldview"],
             )
             kb_entities_by_id[ent.id] = ent
-            for norm_val in [normalize_name(ent.name), *(normalize_name(alias) for alias in ent.aliases)]:
-                if norm_val and (norm_val, ent.id) not in seen_norm_ent:
-                    seen_norm_ent.add((norm_val, ent.id))
-                    kb_entities_by_norm.setdefault(norm_val, []).append(ent)
+            for raw_val in [ent.name, *ent.aliases]:
+                for norm_val in norm_lookup_variants(raw_val):
+                    if norm_val and (norm_val, ent.id) not in seen_norm_ent:
+                        seen_norm_ent.add((norm_val, ent.id))
+                        kb_entities_by_norm.setdefault(norm_val, []).append(ent)
 
         payload_by_norm: dict[str, list[tuple[int, str, str, bool, str | None]]] = {}
         # The envelope references (interpretation 1): entity index -> the `entity_id` of a stored entity of this knowledge base.
@@ -1560,7 +1561,7 @@ def _validate_and_normalize_payload(
                     entity_refs[idx] = eid
                     if not is_type_compatible(eff_type, cand.type, provisional=ent_provisional):
                         errors.append({"field": f"entities[{idx}]", "code": "incompatible_entity_type", "message": f"Entity {e_name!r} ({eff_type}) is type-incompatible with {cand.name!r} ({cand.type})."})
-                    if not passes_hard_invariants(e_name, eff_type, cand.name, cand.type, provisional=ent_provisional):
+                    if not passes_hard_invariants(e_name, eff_type, cand.name, cand.type, provisional=ent_provisional, cand_aliases=cand.aliases):
                         errors.append({"field": f"entities[{idx}]", "code": "hard_invariant_violation", "message": f"Entity {e_name!r} violates hard invariants against existing entity {cand.name!r}."})
                 else:
                     other = val_conn.execute("SELECT kb_id FROM entities WHERE id=?", (eid,)).fetchone()
@@ -1595,7 +1596,7 @@ def _validate_and_normalize_payload(
                         continue
                     if ee_eid is None and a_norm == e_norm and tbox.is_disjoint_class(eff_type, cand.type):
                         continue
-                    if not passes_hard_invariants(e_name, eff_type, cand.name, cand.type, provisional=ent_provisional):
+                    if not passes_hard_invariants(e_name, eff_type, cand.name, cand.type, provisional=ent_provisional, cand_aliases=cand.aliases):
                         errors.append({"field": f"entities[{idx}].aliases[{a_idx}]", "code": "hard_invariant_violation", "message": f"Alias {a_str!r} on {e_name!r} collides with existing entity {cand.name!r} violating hard invariants."})
                         break
             for cand in kb_entities_by_norm.get(e_norm, []):
@@ -1603,7 +1604,7 @@ def _validate_and_normalize_payload(
                     continue
                 if ee_eid is None and tbox.is_disjoint_class(eff_type, cand.type):
                     continue
-                if not passes_hard_invariants(e_name, eff_type, cand.name, cand.type, provisional=ent_provisional):
+                if not passes_hard_invariants(e_name, eff_type, cand.name, cand.type, provisional=ent_provisional, cand_aliases=cand.aliases):
                     errors.append({"field": f"entities[{idx}]", "code": "hard_invariant_violation", "message": f"Entity {e_name!r} violates hard invariants against existing KB entity {cand.name!r}."})
                     break
 
@@ -1712,30 +1713,38 @@ def _gate_predicted_kb_entity(conn: sqlite3.Connection, *, kb_id: int, e_name: s
     Validation only (`PP2` verification 1): the relation gates of the dry run use the result to predict an endpoint. The store does not use it; the store finds each endpoint among the payload entities and the envelope references (`D15`).
     """
 
-    def _stored(norm: str) -> list[Entity]:
-        return [cand for cand in kb_entities_by_norm.get(norm, []) if not worldview_conflict(kb_type, worldview, cand)]
+    def _stored(text_or_norm: str) -> list[Entity]:
+        found: dict[str, Entity] = {}
+        for variant in norm_lookup_variants(text_or_norm):
+            for cand in kb_entities_by_norm.get(variant, []):
+                if not worldview_conflict(kb_type, worldview, cand):
+                    found[cand.id] = cand
+        return list(found.values())
 
-    exact_kb_matches = [cand for cand in _stored(e_norm) if normalize_name(cand.name) == e_norm and not tbox.is_disjoint_class(eff_type, cand.type) and passes_hard_invariants(e_name, eff_type, cand.name, cand.type, provisional=provisional)]
+    e_canon = canonical_punct_norm(e_name)
+    exact_kb_matches = [cand for cand in _stored(e_norm) if canonical_punct_norm(cand.name) == e_canon and not tbox.is_disjoint_class(eff_type, cand.type) and passes_hard_invariants(e_name, eff_type, cand.name, cand.type, provisional=provisional, cand_aliases=cand.aliases)]
     if len(exact_kb_matches) == 1:
         return exact_kb_matches[0].id
     if exact_kb_matches:
         return None
-    alias_kb_matches = [cand for cand in _stored(e_norm) if not tbox.is_disjoint_class(eff_type, cand.type) and passes_hard_invariants(e_name, eff_type, cand.name, cand.type, provisional=provisional) and e_norm not in alias_store.excluded_norms(conn, int(kb_id), cand.id)]
+    alias_kb_matches = [cand for cand in _stored(e_norm) if not tbox.is_disjoint_class(eff_type, cand.type) and passes_hard_invariants(e_name, eff_type, cand.name, cand.type, provisional=provisional, cand_aliases=cand.aliases) and not any(v in alias_store.excluded_norms(conn, int(kb_id), cand.id) for v in norm_lookup_variants(e_norm))]
     if len(alias_kb_matches) == 1:
         return alias_kb_matches[0].id
     submitted_alias_matches: dict[str, Entity] = {}
     for raw_alias in aliases:
         a_str = str(raw_alias or "").strip()
-        a_norm = normalize_name(a_str)
-        if not a_norm:
+        a_variants = norm_lookup_variants(a_str)
+        if not a_variants:
             continue
-        for cand in _stored(a_norm):
-            if a_norm != normalize_name(cand.name):
-                if a_norm in alias_store.excluded_norms(conn, int(kb_id), cand.id):
+        a_canon = canonical_punct_norm(a_str)
+        for cand in _stored(a_str):
+            if a_canon != canonical_punct_norm(cand.name):
+                excluded = alias_store.excluded_norms(conn, int(kb_id), cand.id)
+                if any(v in excluded for v in a_variants):
                     continue
-                if collision_other(conn, int(kb_id), a_norm, cand.id) is not None:
+                if any(collision_other(conn, int(kb_id), v, cand.id) is not None for v in a_variants):
                     continue
-            if passes_hard_invariants(a_str, eff_type, cand.name, cand.type, provisional=provisional) or passes_hard_invariants(e_name, eff_type, cand.name, cand.type, provisional=provisional):
+            if passes_hard_invariants(a_str, eff_type, cand.name, cand.type, provisional=provisional, cand_aliases=cand.aliases) or passes_hard_invariants(e_name, eff_type, cand.name, cand.type, provisional=provisional, cand_aliases=cand.aliases):
                 submitted_alias_matches[cand.id] = cand
     if len(submitted_alias_matches) == 1:
         return next(iter(submitted_alias_matches))

@@ -10,7 +10,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from ..core import ids
-from ..ontology.base import Relation
+from ..ontology.base import Relation, canonical_punct_norm, norm_lookup_variants, normalize_name
 from ..ontology.inference import (
     ContradictionRecord,
     EdgeValidationResult,
@@ -53,6 +53,7 @@ __all__ = [
     "detect_and_tag_contradictions",
     "find_acyclic_path",
     "materialize_symmetry_for_edge",
+    "migrate_legacy_duplicate_entities",
     "migrate_legacy_relations",
     "reconcile_all_kbs",
     "reconcile_kb",
@@ -1101,10 +1102,305 @@ def detect_and_tag_contradictions(conn: sqlite3.Connection, *, kb_id: int, extra
     return records, propositions_tagged, conflicts_cleared
 
 
+_LEGACY_TO_V2_TARGET_CLASSES: dict[str, frozenset[str]] = {
+    "Tool": frozenset({"CreativeWork", "PhysicalObject"}),
+    "Concept": frozenset({"CreativeWork", "PhysicalObject", "Place"}),
+}
+
+
+def _repoint_unique_entity_ref(conn: sqlite3.Connection, table: str, id_col: str, ref_col: str, where_sql: str, where_params: tuple[Any, ...], target_id: str, now_ts: float) -> None:
+    rows = conn.execute(f"SELECT {id_col} FROM {table} WHERE {where_sql}", where_params).fetchall()
+    for row in rows:
+        cur = conn.execute(f"UPDATE OR IGNORE {table} SET {ref_col} = ?, updated_at = ? WHERE {id_col} = ?", (target_id, now_ts, row[0]))
+        if cur.rowcount == 0:
+            conn.execute(f"DELETE FROM {table} WHERE {id_col} = ?", (row[0],))
+
+
+def _merge_entity_into_target(conn: sqlite3.Connection, *, kb_id: int, legacy_id: str, target_id: str, kb_type: str | None, excluded_by_ent: Mapping[str, set[str]], now_ts: float) -> None:
+    from ..collaboration import worldview as worldview_mod
+    from ..extract.resolver import _sanitize_entity_props
+    from . import permalinks
+
+    legacy_ent = dbm.get_entity(conn, legacy_id, kb_id=int(kb_id))
+    target_ent = dbm.get_entity(conn, target_id, kb_id=int(kb_id))
+    if legacy_ent is None or target_ent is None:
+        return
+
+    merged_wv = worldview_mod.merged_entity_worldview(legacy_ent.worldview, target_ent.worldview)
+    target_ent.worldview = merged_wv
+    eff_wv = worldview_mod.effective_unit_worldview(kb_type, merged_wv)
+
+    merged_props, _ = _sanitize_entity_props(target_ent.props, legacy_ent.props, worldview=eff_wv)
+    target_ent.props = merged_props
+
+    target_excl = excluded_by_ent.get(target_ent.id, set())
+    existing_alias_norms = {normalize_name(target_ent.name), *(normalize_name(a) for a in target_ent.aliases)}
+    alias_candidates: list[str] = []
+    if normalize_name(legacy_ent.name) != normalize_name(target_ent.name):
+        alias_candidates.append(legacy_ent.name)
+    alias_candidates.extend(legacy_ent.aliases)
+    for cand_alias in alias_candidates:
+        if not cand_alias:
+            continue
+        a_norm = normalize_name(cand_alias)
+        if not a_norm or a_norm in existing_alias_norms:
+            continue
+        if any(v in target_excl for v in norm_lookup_variants(cand_alias)):
+            continue
+        target_ent.aliases.append(cand_alias)
+        existing_alias_norms.add(a_norm)
+
+    for obs in legacy_ent.observations:
+        if obs and obs not in target_ent.observations:
+            target_ent.observations.append(obs)
+    for src in legacy_ent.sources:
+        if src and src not in target_ent.sources:
+            target_ent.sources.append(src)
+
+    dbm.upsert_entity(conn, target_ent, kb_id=int(kb_id), commit=False)
+
+    affected_triples: list[tuple[str, str, str]] = []
+    if _table_exists(conn, "propositions"):
+        ev_exists = _table_exists(conn, "proposition_evidence")
+        ev_cols = _column_names(conn, "proposition_evidence") if ev_exists else set()
+        ev_copy_cols = [c for c in ("kb_id", "document_id", "extraction_id", "quote", "span_start", "span_end", "recorded_at", "worldview", "worldview_source") if c in ev_cols]
+        ev_cols_sql = ", ".join(ev_copy_cols)
+        has_cgm = _table_exists(conn, "contradiction_group_members")
+
+        prop_rows = conn.execute(
+            "SELECT id, subject_entity_id, predicate, object_entity_id, literal_text, valid_from, valid_to, origin FROM propositions WHERE kb_id = ? AND (subject_entity_id = ? OR object_entity_id = ?)",
+            (int(kb_id), legacy_ent.id, legacy_ent.id),
+        ).fetchall()
+        for pr in prop_rows:
+            pid = str(pr["id"])
+            new_subj = target_ent.id if str(pr["subject_entity_id"]) == legacy_ent.id else str(pr["subject_entity_id"])
+            raw_obj = pr["object_entity_id"]
+            new_obj = (target_ent.id if str(raw_obj) == legacy_ent.id else str(raw_obj)) if raw_obj is not None else None
+            if new_obj is not None and new_subj == new_obj:
+                if has_cgm:
+                    conn.execute("DELETE FROM contradiction_group_members WHERE kb_id = ? AND proposition_id = ?", (int(kb_id), pid))
+                conn.execute("DELETE FROM propositions WHERE id = ? AND kb_id = ?", (pid, int(kb_id)))
+                continue
+            existing_prop = conn.execute(
+                """SELECT id FROM propositions
+                WHERE kb_id = ?
+                  AND subject_entity_id = ?
+                  AND predicate = ?
+                  AND COALESCE(object_entity_id, '') = COALESCE(?, '')
+                  AND COALESCE(literal_text, '') = COALESCE(?, '')
+                  AND COALESCE(valid_from, '') = COALESCE(?, '')
+                  AND COALESCE(valid_to, '') = COALESCE(?, '')
+                  AND origin = ?
+                  AND id != ?
+                LIMIT 1""",
+                (int(kb_id), new_subj, str(pr["predicate"]), new_obj, pr["literal_text"], pr["valid_from"], pr["valid_to"], str(pr["origin"]), pid),
+            ).fetchone()
+            if existing_prop is not None:
+                existing_pid = str(existing_prop[0])
+                if ev_exists and ev_copy_cols:
+                    conn.execute(
+                        f"INSERT OR IGNORE INTO proposition_evidence (proposition_id, {ev_cols_sql}) SELECT ?, {ev_cols_sql} FROM proposition_evidence WHERE proposition_id = ?",
+                        (existing_pid, pid),
+                    )
+                if has_cgm:
+                    conn.execute("DELETE FROM contradiction_group_members WHERE kb_id = ? AND proposition_id = ?", (int(kb_id), pid))
+                conn.execute("DELETE FROM propositions WHERE id = ? AND kb_id = ?", (pid, int(kb_id)))
+                dbm.sync_proposition_worldview(conn, [existing_pid], commit=False)
+            else:
+                conn.execute(
+                    "UPDATE propositions SET subject_entity_id = ?, object_entity_id = ? WHERE id = ? AND kb_id = ?",
+                    (new_subj, new_obj, pid, int(kb_id)),
+                )
+            if new_obj is not None:
+                affected_triples.append((new_subj, str(pr["predicate"]), new_obj))
+
+    if _table_exists(conn, "relations"):
+        rel_rows = conn.execute(
+            "SELECT id, type, source_id, target_id, sources, confidence, provisional FROM relations WHERE kb_id = ? AND (source_id = ? OR target_id = ?)",
+            (int(kb_id), legacy_ent.id, legacy_ent.id),
+        ).fetchall()
+        for rr in rel_rows:
+            rid = str(rr["id"])
+            rel_type = str(rr["type"])
+            new_src = target_ent.id if str(rr["source_id"]) == legacy_ent.id else str(rr["source_id"])
+            new_tgt = target_ent.id if str(rr["target_id"]) == legacy_ent.id else str(rr["target_id"])
+            if new_src == new_tgt:
+                conn.execute("DELETE FROM relations WHERE id = ? AND kb_id = ?", (rid, int(kb_id)))
+                continue
+            existing_rel = conn.execute(
+                "SELECT id, sources, confidence, provisional FROM relations WHERE kb_id = ? AND type = ? AND source_id = ? AND target_id = ? AND id != ? LIMIT 1",
+                (int(kb_id), rel_type, new_src, new_tgt, rid),
+            ).fetchone()
+            if existing_rel is not None:
+                merged_srcs = list(dict.fromkeys([*safe_sources_list(existing_rel["sources"]), *safe_sources_list(rr["sources"])]))
+                merged_conf = max(float(existing_rel["confidence"] or 0.0), float(rr["confidence"] or 0.0))
+                merged_prov = min(int(existing_rel["provisional"] or 0), int(rr["provisional"] or 0))
+                conn.execute(
+                    "UPDATE relations SET sources = ?, confidence = ?, provisional = ? WHERE id = ? AND kb_id = ?",
+                    (json.dumps(merged_srcs, ensure_ascii=False), merged_conf, merged_prov, str(existing_rel["id"]), int(kb_id)),
+                )
+                conn.execute("DELETE FROM relations WHERE id = ? AND kb_id = ?", (rid, int(kb_id)))
+            else:
+                conn.execute(
+                    "UPDATE relations SET source_id = ?, target_id = ? WHERE id = ? AND kb_id = ?",
+                    (new_src, new_tgt, rid, int(kb_id)),
+                )
+            affected_triples.append((new_src, rel_type, new_tgt))
+
+    for subj, rel_type, obj in dict.fromkeys(affected_triples):
+        dbm._sync_relation_from_active_propositions(conn, int(kb_id), subj, rel_type, obj)
+
+    if _table_exists(conn, "cross_layer_bridges"):
+        _repoint_unique_entity_ref(conn, "cross_layer_bridges", "id", "source_entity_id", "source_kb_id = ? AND source_entity_id = ?", (int(kb_id), legacy_ent.id), target_ent.id, now_ts)
+        _repoint_unique_entity_ref(conn, "cross_layer_bridges", "id", "resolved_target_entity_id", "resolved_target_kb_id = ? AND resolved_target_entity_id = ?", (int(kb_id), legacy_ent.id), target_ent.id, now_ts)
+
+    if _table_exists(conn, "cross_layer_bridge_suggestions"):
+        _repoint_unique_entity_ref(conn, "cross_layer_bridge_suggestions", "id", "source_entity_id", "source_kb_id = ? AND source_entity_id = ?", (int(kb_id), legacy_ent.id), target_ent.id, now_ts)
+        _repoint_unique_entity_ref(conn, "cross_layer_bridge_suggestions", "id", "target_entity_id", "target_kb_id = ? AND target_entity_id = ?", (int(kb_id), legacy_ent.id), target_ent.id, now_ts)
+
+    if _table_exists(conn, "permalinks"):
+        legacy_perm = conn.execute("SELECT token FROM permalinks WHERE kind = 'entity' AND target = ? AND alias_of IS NULL LIMIT 1", (legacy_ent.id,)).fetchone()
+        if legacy_perm is not None:
+            target_token = permalinks.ensure_entity(conn, target_ent.id)
+            if target_token is not None and target_token != str(legacy_perm[0]):
+                conn.execute("UPDATE permalinks SET alias_of = ?, gone_at = NULL WHERE token = ?", (target_token, str(legacy_perm[0])))
+
+    if _table_exists(conn, "alias_correction_cases"):
+        case_rows = conn.execute(
+            "SELECT id, other_ids FROM alias_correction_cases WHERE kb_id = ? AND entity_id = ? AND case_class = 'name_collision' AND (status IN ('open', 'asked', 'proposed') OR substr(status, 1, 13) = 'engine_error:')",
+            (int(kb_id), target_ent.id),
+        ).fetchall()
+        for cr in case_rows:
+            try:
+                others = json.loads(cr["other_ids"] or "[]")
+            except (TypeError, ValueError):
+                others = []
+            if isinstance(others, list) and others == [legacy_ent.id]:
+                conn.execute("UPDATE alias_correction_cases SET status = 'stale', updated_at = ? WHERE id = ?", (now_ts, int(cr["id"])))
+
+    if _table_exists(conn, "embeddings"):
+        conn.execute("DELETE FROM embeddings WHERE owner_id = ? AND kb_id = ?", (legacy_ent.id, int(kb_id)))
+    if _table_exists(conn, "vectors"):
+        conn.execute("DELETE FROM vectors WHERE owner_id = ? AND kb_id = ?", (legacy_ent.id, int(kb_id)))
+    if _table_exists(conn, "entities_fts"):
+        conn.execute("DELETE FROM entities_fts WHERE entity_id = ?", (legacy_ent.id,))
+    conn.execute("DELETE FROM entities WHERE id = ? AND kb_id = ?", (legacy_ent.id, int(kb_id)))
+
+
+def migrate_legacy_duplicate_entities(conn: sqlite3.Connection, *, kb_id: int, dry_run: bool = True) -> tuple[int, list[dict[str, Any]]]:
+    """Consolidate duplicate Tool/Concept entities into matching tbox-v2 CreativeWork/PhysicalObject/Place entities."""
+    if not _table_exists(conn, "entities"):
+        return 0, []
+
+    from ..collaboration import worldview as worldview_mod
+    from ..extract.resolver import _entity_relations_valid_for_type, passes_hard_invariants
+
+    reg = get_tbox()
+    entities = sorted(dbm.all_entities(conn, kb_id=int(kb_id)), key=lambda e: e.id)
+    if len(entities) < 2:
+        return 0, []
+
+    excluded_by_ent: dict[str, set[str]] = {}
+    excluded_canon_by_ent: dict[str, set[str]] = {}
+    if _table_exists(conn, "alias_exclusions"):
+        for row in conn.execute("SELECT entity_id, norm_alias FROM alias_exclusions WHERE kb_id = ?", (int(kb_id),)).fetchall():
+            eid = str(row[0])
+            norm_alias = str(row[1])
+            excluded_by_ent.setdefault(eid, set()).add(norm_alias)
+            canon_alias = canonical_punct_norm(norm_alias)
+            if canon_alias:
+                excluded_canon_by_ent.setdefault(eid, set()).add(canon_alias)
+
+    surface_keys: dict[str, set[str]] = {}
+    for ent in entities:
+        keys: set[str] = set()
+        for raw_surface in (ent.name, *ent.aliases):
+            k = canonical_punct_norm(raw_surface)
+            if k:
+                keys.add(k)
+        surface_keys[ent.id] = keys
+
+    target_by_class_and_key: dict[tuple[str, str], list[Any]] = {}
+    for ent in entities:
+        canon_cls = reg.canonical_class_name(ent.type)
+        if canon_cls not in {"CreativeWork", "PhysicalObject", "Place"}:
+            continue
+        ent_excl_canon = excluded_canon_by_ent.get(ent.id, set())
+        for k in surface_keys[ent.id]:
+            if k in ent_excl_canon:
+                continue
+            target_by_class_and_key.setdefault((canon_cls, k), []).append(ent)
+
+    planned: list[dict[str, Any]] = []
+    pairs: list[tuple[str, str]] = []
+    for legacy_ent in entities:
+        legacy_cls = reg.canonical_class_name(legacy_ent.type)
+        allowed_targets = _LEGACY_TO_V2_TARGET_CLASSES.get(legacy_cls or "")
+        if not allowed_targets:
+            continue
+        leg_excl_canon = excluded_canon_by_ent.get(legacy_ent.id, set())
+        matched_keys_by_target: dict[str, set[str]] = {}
+        target_lookup: dict[str, Any] = {}
+        ambiguous = False
+        for k in sorted(surface_keys[legacy_ent.id]):
+            if k in leg_excl_canon:
+                continue
+            key_candidates: dict[str, Any] = {}
+            for target_cls in allowed_targets:
+                for cand in target_by_class_and_key.get((target_cls, k), ()):
+                    if cand.id == legacy_ent.id:
+                        continue
+                    key_candidates[cand.id] = cand
+            if len(key_candidates) > 1:
+                ambiguous = True
+                break
+            for tid, cand in key_candidates.items():
+                matched_keys_by_target.setdefault(tid, set()).add(k)
+                target_lookup[tid] = cand
+        if ambiguous or len(matched_keys_by_target) != 1:
+            continue
+        target_id = next(iter(matched_keys_by_target))
+        target_ent = target_lookup[target_id]
+        try:
+            worldview_mod.merged_entity_worldview(legacy_ent.worldview, target_ent.worldview)
+        except ValueError:
+            continue
+        if not (
+            passes_hard_invariants(target_ent.name, target_ent.type, legacy_ent.name, legacy_ent.type, cand_aliases=legacy_ent.aliases)
+            or passes_hard_invariants(legacy_ent.name, legacy_ent.type, target_ent.name, target_ent.type, cand_aliases=target_ent.aliases)
+        ):
+            continue
+        if not _entity_relations_valid_for_type(conn, int(kb_id), legacy_ent.id, target_ent.type):
+            continue
+        pairs.append((legacy_ent.id, target_ent.id))
+        planned.append({
+            "legacy_id": legacy_ent.id,
+            "target_id": target_ent.id,
+            "legacy_name": legacy_ent.name,
+            "target_name": target_ent.name,
+            "legacy_type": legacy_ent.type,
+            "target_type": target_ent.type,
+            "matched_keys": sorted(matched_keys_by_target[target_id]),
+        })
+
+    if dry_run or not pairs:
+        return len(planned), planned
+
+    kb_type = worldview_mod.kb_knowledge_type(conn, int(kb_id))
+    now_ts = time.time()
+    for legacy_id, target_id in pairs:
+        _merge_entity_into_target(conn, kb_id=int(kb_id), legacy_id=legacy_id, target_id=target_id, kb_type=kb_type, excluded_by_ent=excluded_by_ent, now_ts=now_ts)
+    return len(planned), planned
+
+
 def _reconcile_kb_impl(conn: sqlite3.Connection, *, kb_id: int, kb_number: str | None, kb_label: str, dry_run: bool, max_hops: int, migrate_legacy: bool = False) -> KBReconcileReport:
     reg = get_tbox()
     report = KBReconcileReport(kb_id=int(kb_id), kb_number=kb_number, kb_label=kb_label, dry_run=bool(dry_run), max_hops=int(max_hops))
     now_ts = time.time()
+
+    if migrate_legacy:
+        entities_merged, _ = migrate_legacy_duplicate_entities(conn, kb_id=int(kb_id), dry_run=dry_run)
+        report.entities_merged = entities_merged
 
     # Step 0: Backfill unmirrored active relations in kb_id into propositions (+ proposition_evidence).
     virtual_props: list[dict[str, Any]] = []
@@ -1577,6 +1873,7 @@ def reconcile_all_kbs(conn: sqlite3.Connection, *, dry_run: bool = True, max_hop
     per_kb: list[dict[str, Any]] = []
     backfilled = 0
     legacy_migrated = 0
+    entities_merged = 0
     sym_added = 0
     trans_added = 0
     contra_found = 0
@@ -1587,6 +1884,7 @@ def reconcile_all_kbs(conn: sqlite3.Connection, *, dry_run: bool = True, max_hop
         per_kb.append(rep.to_dict())
         backfilled += rep.backfilled_propositions
         legacy_migrated += rep.legacy_migrated
+        entities_merged += rep.entities_merged
         sym_added += rep.symmetry_added
         trans_added += rep.transitive_added
         contra_found += rep.contradictions_found
@@ -1605,5 +1903,6 @@ def reconcile_all_kbs(conn: sqlite3.Connection, *, dry_run: bool = True, max_hop
         propositions_tagged=tagged,
         conflicts_cleared=cleared,
         legacy_migrated=legacy_migrated,
+        entities_merged=entities_merged,
         per_kb=per_kb,
     )

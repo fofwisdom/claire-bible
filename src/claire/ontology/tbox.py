@@ -500,6 +500,8 @@ class TBoxRegistry:
             return True
         if self.is_generic_class(c1) or self.is_generic_class(c2):
             return True
+        if frozenset({c1, c2}) in _TBOX_V2_COMPATIBLE_PAIRS:
+            return True
         return False
 
     def relation_ancestors(self, rel_name: str) -> tuple[str, ...]:
@@ -555,6 +557,8 @@ class TBoxRegistry:
 
         return ValidationResult(ok=True, provisional=False)
 
+
+_TBOX_V2_COMPATIBLE_PAIRS: frozenset[frozenset[str]] = frozenset({frozenset({"Tool", "CreativeWork"}), frozenset({"Tool", "PhysicalObject"})})
 
 tbox = TBoxRegistry(CLASSES, RELATIONS, version=TBOX_VERSION)
 TBox = TBoxRegistry

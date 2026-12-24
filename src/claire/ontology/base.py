@@ -42,6 +42,38 @@ def normalize_name(name: str) -> str:
     return s.strip("\"'`[](){}<>.,;:!?·…")
 
 
+_COLON_NON_URL_RE = re.compile(r"\s*[:：]\s*(?!//)")
+
+
+def canonical_punct_norm(name: str) -> str:
+    """Return ``normalize_name(name)`` with colon spacing normalized outside URL schemes."""
+    s = normalize_name(name)
+    if not s:
+        return ""
+    s = _COLON_NON_URL_RE.sub(": ", s).strip()
+    return re.sub(r"\s+", " ", s)
+
+
+def norm_lookup_variants(name: str) -> tuple[str, ...]:
+    """Return deduplicated colon-spacing lookup variants around ``normalize_name(name)``."""
+    norm = normalize_name(name)
+    if not norm:
+        return ()
+    if ":" not in norm and "：" not in norm:
+        return (norm,)
+    spaced_colon = _COLON_NON_URL_RE.sub(": ", norm).strip()
+    spaced_around_colon = _COLON_NON_URL_RE.sub(" : ", norm).strip()
+    tight_colon = _COLON_NON_URL_RE.sub(":", norm).strip()
+    fullwidth_tight = _COLON_NON_URL_RE.sub("：", norm).strip()
+    fullwidth_spaced = _COLON_NON_URL_RE.sub(" ： ", norm).strip()
+    out: list[str] = []
+    for cand in (norm, spaced_colon, spaced_around_colon, tight_colon, fullwidth_tight, fullwidth_spaced):
+        cleaned = re.sub(r"\s+", " ", cand)
+        if cleaned and cleaned not in out:
+            out.append(cleaned)
+    return tuple(out)
+
+
 class Entity(BaseModel):
     id: str = Field(default_factory=lambda: new_id("ent"))
     type: str  # EntityType.value 이거나, provisional 인 경우 자유 문자열
