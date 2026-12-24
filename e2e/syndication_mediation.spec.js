@@ -409,7 +409,7 @@ test.describe('3-Stage Syndication, Direct KB Reference Layers, and Unified Medi
       await expect(conflictAlert).toBeHidden();
       await expect(lockNote).toBeVisible();
       await expect(lockNote).toContainText('1');
-      await page.screenshot({ path: '/home/fow/.gemini/antigravity/brain/67f84f56-796a-4e17-a7ac-db2ac83a26d0/syndication_mixed_contrib_popover.png', fullPage: false });
+      await page.screenshot({ path: path.join('test-results', 'syndication_mixed_contrib_popover.png'), fullPage: false });
       const mixedRealResp = page.waitForResponse((res) => res.url().includes(`/kb/${pastryNum}/contributions`) && res.request().method() === 'POST');
       const mixedFicResp = page.waitForResponse((res) => res.url().includes(`/kb/${revNum}/contributions`) && res.request().method() === 'POST');
       await submitBtn.click();
@@ -417,7 +417,7 @@ test.describe('3-Stage Syndication, Direct KB Reference Layers, and Unified Medi
       expect((await mixedFicResp).status()).toBe(201);
       await expect(contribPop).toBeHidden();
 
-      // Test Stage 2 One-Stop Ingest bar: viewing Reverse: 1999 (허구) shows #synd-onestop-share-check checked, pure-real note skips auto-contribution with confirm button, and unchecking ingests into personal KB only.
+      // Test Stage 2 One-Stop Ingest bar: viewing Reverse: 1999 (fictional) shows #synd-onestop-share-check checked, pure-real note skips auto-contribution with confirm button, and unchecking ingests into personal KB only.
       const revOptVal = await kbSelect.locator(`option[data-kb-number="${revNum}"]`).getAttribute('value');
       await kbSelect.selectOption(revOptVal);
       const shareCheck = page.locator('#synd-onestop-share-check');
@@ -431,7 +431,7 @@ test.describe('3-Stage Syndication, Direct KB Reference Layers, and Unified Medi
       const onestopFicJson = await onestopFicRes.json();
       expect(onestopFicJson.contribution_error).toBe('worldview_no_fictional_statement');
       await expect(page.locator('#synd-onestop-status [data-onestop-confirm-fictional="1"]')).toBeVisible();
-      await page.screenshot({ path: '/home/fow/.gemini/antigravity/brain/67f84f56-796a-4e17-a7ac-db2ac83a26d0/syndication_onestop_fictional_guardrail.png', fullPage: false });
+      await page.screenshot({ path: path.join('test-results', 'syndication_onestop_fictional_guardrail.png'), fullPage: false });
 
       // Uncheck #synd-onestop-share-check and verify ingest sends no target_kb_number (personal KB only).
       await shareCheck.uncheck();
