@@ -1635,6 +1635,43 @@
   // --- /admin/plugins: switch plugins on and off (docs/implementation/INGESTION.md section 2.2). The server renders the table, the texts, and the dialog content of each plugin; switching on sends the digest that the administrator saw and the enabled plugins of the overlap group (replace). ---
 
   function initPluginsSection() {
+    var policyCard = document.getElementById("admin-plugins-policy");
+    var policyResult = document.getElementById("admin-plugins-policy-result");
+    var autoEnableInput = document.getElementById("admin-plugins-auto-enable");
+    if (policyCard && autoEnableInput) {
+      autoEnableInput.addEventListener("change", function () {
+        var desired = Boolean(autoEnableInput.checked);
+        autoEnableInput.disabled = true;
+        fetch("/api/admin/plugins", {
+          method: "PUT",
+          credentials: "same-origin",
+          headers: { "Accept": "application/json", "Content-Type": "application/json" },
+          body: JSON.stringify({ auto_enable_new: desired })
+        }).then(function (resp) {
+          return resp.json().catch(function () { return null; }).then(function (body) {
+            if (!resp.ok) {
+              autoEnableInput.checked = !desired;
+              autoEnableInput.disabled = false;
+              if (policyResult) policyResult.textContent = policyCard.getAttribute("data-msg-failed") || "";
+              return;
+            }
+            if (body && Array.isArray(body.enabled_plugins) && body.enabled_plugins.length > 0) {
+              window.location.reload();
+              return;
+            }
+            autoEnableInput.disabled = false;
+            if (policyResult) {
+              policyResult.textContent = policyCard.getAttribute(desired ? "data-msg-saved-on" : "data-msg-saved-off") || "";
+            }
+          });
+        }).catch(function () {
+          autoEnableInput.checked = !desired;
+          autoEnableInput.disabled = false;
+          if (policyResult) policyResult.textContent = policyCard.getAttribute("data-msg-network") || "";
+        });
+      });
+    }
+
     var card = document.getElementById("admin-plugins-card");
     var dialog = document.getElementById("admin-plugin-dialog");
     var result = document.getElementById("admin-plugins-result");
@@ -1647,33 +1684,25 @@
     }
 
     function put(id, payload, onOk, onFail) {
-      var attempt = function () {
-        fetch("/api/admin/plugins/" + encodeURIComponent(id), {
-          method: "PUT",
-          credentials: "same-origin",
-          headers: { "Accept": "application/json", "Content-Type": "application/json" },
-          body: JSON.stringify(payload)
-        }).then(function (resp) {
-          return resp.json().catch(function () { return null; }).then(function (body) {
-            if (resp.status === 401 && body && body.error === "reauth_required") {
-              setResult(msg("reauth"));
-              openReauthModal(attempt);
-              return;
-            }
-            if (!resp.ok) {
-              var code = body && body.error ? String(body.error) : "";
-              setResult(msg(code) || msg("failed"));
-              onFail();
-              return;
-            }
-            onOk();
-          });
-        }).catch(function () {
-          setResult(msg("network"));
-          onFail();
+      fetch("/api/admin/plugins/" + encodeURIComponent(id), {
+        method: "PUT",
+        credentials: "same-origin",
+        headers: { "Accept": "application/json", "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      }).then(function (resp) {
+        return resp.json().catch(function () { return null; }).then(function (body) {
+          if (!resp.ok) {
+            var code = body && body.error ? String(body.error) : "";
+            setResult(msg(code) || msg("failed"));
+            onFail();
+            return;
+          }
+          onOk();
         });
-      };
-      attempt();
+      }).catch(function () {
+        setResult(msg("network"));
+        onFail();
+      });
     }
 
     function askToSwitchOn(input) {

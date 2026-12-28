@@ -948,7 +948,10 @@ def record_invite_failure(conn: sqlite3.Connection, *, ip: str, now: float | Non
     """틀린(존재하지 않거나 문법 오류인) 코드 조회 시 실패를 기록한다."""
     ts = time.time() if now is None else now
     key = _invite_throttle_key(ip)
-    with conn:
+    nested = conn.in_transaction
+    if not nested:
+        conn.execute("BEGIN IMMEDIATE")
+    try:
         row = conn.execute("SELECT failures, window_start, retry_after FROM login_throttle WHERE key=?", (key,)).fetchone()
         if row is None or (ts - float(row[1])) >= INVITATION_RATE_LIMIT_WINDOW_SECONDS:
             failures, window_start = 1, ts
@@ -965,6 +968,12 @@ def record_invite_failure(conn: sqlite3.Connection, *, ip: str, now: float | Non
             """,
             (key, failures, window_start, retry_after),
         )
+        if not nested and conn.in_transaction:
+            conn.commit()
+    except BaseException:
+        if not nested and conn.in_transaction:
+            conn.rollback()
+        raise
     return ThrottleDecision(allowed=retry_after is None, retry_after=retry_after)
 
 
@@ -1590,7 +1599,10 @@ def consume_oidc_state(
 ) -> OidcStateRecord:
     """OIDC 상태를 원자적으로 조회하고 즉시 삭제하여 재생 공격을 방지한다."""
     ts = time.time() if now is None else now
-    with conn:
+    nested = conn.in_transaction
+    if not nested:
+        conn.execute("BEGIN IMMEDIATE")
+    try:
         row = conn.execute(
             """
             SELECT key, provider_id, state, nonce, code_verifier,
@@ -1600,16 +1612,30 @@ def consume_oidc_state(
             (key,),
         ).fetchone()
         if row is None:
+            if not nested and conn.in_transaction:
+                conn.rollback()
             raise OidcStateNotFoundError("State not found")
         if float(row["expires_at"]) <= ts:
             conn.execute("DELETE FROM oidc_states WHERE key = ?", (key,))
-            conn.commit()
+            if not nested and conn.in_transaction:
+                conn.commit()
             raise OidcStateNotFoundError("State expired")
         if not hmac.compare_digest(str(row["state"]), str(state)):
             conn.execute("DELETE FROM oidc_states WHERE key = ?", (key,))
-            conn.commit()
+            if not nested and conn.in_transaction:
+                conn.commit()
             raise OidcStateMismatchError("State mismatch")
-        conn.execute("DELETE FROM oidc_states WHERE key = ?", (key,))
+        cur = conn.execute("DELETE FROM oidc_states WHERE key = ?", (key,))
+        if cur.rowcount != 1:
+            if not nested and conn.in_transaction:
+                conn.rollback()
+            raise OidcStateNotFoundError("State not found")
+        if not nested and conn.in_transaction:
+            conn.commit()
+    except BaseException:
+        if not nested and conn.in_transaction:
+            conn.rollback()
+        raise
 
     return OidcStateRecord(
         key=str(row["key"]),

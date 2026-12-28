@@ -1,7 +1,8 @@
 """Plugins of the server: the console section ``/admin/plugins`` and ``/api/admin/plugins`` (docs/implementation/INGESTION.md §2.2).
 
 - ``GET /api/admin/plugins``: the list of the console as JSON.
-- ``PUT /api/admin/plugins/{id}``: ``{"enabled": true, "digest": "sha256:…", "replace": [...]}`` or ``{"enabled": false}``. Switching on needs a recent authentication (S2); switching off is the emergency stop and needs only the administrator session.
+- ``PUT /api/admin/plugins``: ``{"auto_enable_new": true|false}``. Turns automatic activation of new non-overlapping ingest plugins on or off.
+- ``PUT /api/admin/plugins/{id}``: ``{"enabled": true, "digest": "sha256:…", "replace": [...]}`` or ``{"enabled": false}``. Needs only the administrator session (no step-up authentication).
 - ``DELETE /api/admin/plugins/{id}``: removes the record of a ``removed`` plugin.
 
 All routes are for the administrator; other callers get 404 (``api.security.ROUTE_POLICY``). The checks, the store, and the audit are in ``plugin_host.service`` (the same as ``claire plugin``).
@@ -21,12 +22,12 @@ from starlette.routing import Route
 
 from ...i18n import get_locale, t
 from ...plugin_host import STATES
-from ...plugin_host.service import SWITCHABLE_ON, PluginServiceError, delete_record, list_plugins, switch_plugin
+from ...plugin_host.service import SWITCHABLE_ON, PluginServiceError, delete_record, list_plugins, set_auto_enable_new, switch_plugin
 from ..principal import request_principal
 from ..security import read_json_body
 from .admin import is_admin
-from .common import AccountsContext, json_error, not_found, require_recent_auth, same_origin
-from .console_ui import console_actions, console_card, console_notice, console_result
+from .common import AccountsContext, json_error, not_found, same_origin
+from .console_ui import console_actions, console_card, console_notice, console_result, console_toggle_row
 
 ADMIN_PLUGINS_API_PATH = "/api/admin/plugins"
 ADMIN_PLUGIN_API_PATH = "/api/admin/plugins/{id}"
@@ -175,8 +176,6 @@ def admin_plugins_body(ctx: AccountsContext) -> tuple[str, dict[str, Any]]:
         "plugin_changed": t("console.admin.plugins.msg.plugin_changed"),
         "plugin_overlap": t("console.admin.plugins.msg.plugin_overlap"),
         "plugin_not_loadable": t("console.admin.plugins.msg.plugin_not_loadable"),
-        "step_up_requires_session": t("console.admin.plugins.msg.step_up_requires_session"),
-        "reauth": t("console.admin.plugins.msg.reauth"),
         "network": t("console.admin.plugins.msg.network"),
     }
     msg_attrs = {f"data-msg-{k.replace('_', '-')}": v for k, v in messages.items()}
@@ -190,6 +189,27 @@ def admin_plugins_body(ctx: AccountsContext) -> tuple[str, dict[str, Any]]:
         id="admin-plugins-folders",
         icon="folder",
         aria_label=t("console.admin.plugins.folder_title"),
+    )
+    policy_card = console_card(
+        escape(t("console.admin.plugins.policy_title")),
+        console_toggle_row(
+            t("console.admin.plugins.auto_enable_label"),
+            "admin-plugins-auto-enable",
+            desc_html=escape(t("console.admin.plugins.auto_enable_desc")),
+            checked=bool(data.get("auto_enable_new")),
+            disabled=not bool(data.get("initialized")),
+            attrs={"data-plugin-auto-enable": True, "aria-label": t("console.admin.plugins.auto_enable_label")},
+        )
+        + console_result(id="admin-plugins-policy-result"),
+        id="admin-plugins-policy",
+        icon="bolt",
+        aria_label=t("console.admin.plugins.policy_title"),
+        attrs={
+            "data-msg-saved-on": t("console.admin.plugins.auto_enable_saved_on"),
+            "data-msg-saved-off": t("console.admin.plugins.auto_enable_saved_off"),
+            "data-msg-failed": t("console.admin.plugins.msg.failed"),
+            "data-msg-network": t("console.admin.plugins.msg.network"),
+        },
     )
     plugins_table = (
         '<div class="pref-table-wrap">'
@@ -222,7 +242,16 @@ def admin_plugins_body(ctx: AccountsContext) -> tuple[str, dict[str, Any]]:
         f"{dialog_actions}"
         "</form></dialog>"
     )
-    return folders_card + plugins_card + dialog_html, {"title_template": t("console.admin.plugins.dialog.title", name="{name}")}
+    return folders_card + policy_card + plugins_card + dialog_html, {"title_template": t("console.admin.plugins.dialog.title", name="{name}")}
+
+
+def _validate_settings_put(body: Any) -> bool:
+    if not isinstance(body, dict) or set(body) != {"auto_enable_new"}:
+        raise ValueError("body must be {auto_enable_new}")
+    auto_enable_new = body["auto_enable_new"]
+    if not isinstance(auto_enable_new, bool):
+        raise ValueError("auto_enable_new must be true or false")
+    return auto_enable_new
 
 
 def _validate_put(body: Any) -> tuple[bool, str | None, list[str]]:
@@ -247,6 +276,28 @@ def routes(ctx: AccountsContext) -> list[Route]:
         data = await asyncio.to_thread(list_plugins, _settings(ctx), locale=get_locale())
         return JSONResponse(data, headers=_NO_STORE)
 
+    async def plugins_settings_put(request: Request) -> Response:
+        principal = request_principal(request)
+        if not is_admin(principal):
+            return not_found()
+        if not same_origin(request):
+            return json_error(403, "forbidden")
+        body = await read_json_body(request)
+        try:
+            auto_enable_new = _validate_settings_put(body)
+        except ValueError as exc:
+            return json_error(400, "invalid_request", detail=str(exc))
+        try:
+            result = await asyncio.to_thread(
+                set_auto_enable_new, auto_enable_new, actor=principal.account_id, via="console", settings=_settings(ctx)
+            )
+        except PluginServiceError as exc:
+            return json_error(exc.status, exc.code, detail=str(exc), **exc.detail)
+        return JSONResponse(
+            {"auto_enable_new": result.auto_enable_new, "enabled_plugins": list(result.enabled_plugins)},
+            headers=_NO_STORE,
+        )
+
     async def plugin_put(request: Request) -> Response:
         principal = request_principal(request)
         if not is_admin(principal):
@@ -258,10 +309,6 @@ def routes(ctx: AccountsContext) -> list[Route]:
             enabled, digest, replace = _validate_put(body)
         except ValueError as exc:
             return json_error(400, "invalid_request", detail=str(exc))
-        if enabled:
-            refused = require_recent_auth(principal)
-            if refused is not None:
-                return refused
         plugin_id = request.path_params["id"]
         try:
             result = await asyncio.to_thread(
@@ -286,6 +333,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
     return [
         Route(ADMIN_PLUGINS_API_PATH, plugins_get, methods=["GET"]),
+        Route(ADMIN_PLUGINS_API_PATH, plugins_settings_put, methods=["PUT"]),
         Route(ADMIN_PLUGIN_API_PATH, plugin_put, methods=["PUT"]),
         Route(ADMIN_PLUGIN_API_PATH, plugin_delete, methods=["DELETE"]),
     ]

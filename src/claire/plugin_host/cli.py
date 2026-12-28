@@ -49,6 +49,7 @@ def cmd_list(args: Any) -> int:
         f"project plugin folder: {data['project_plugin_folder']}",
         f"plugin folder        : {data['plugin_folder']}",
         f"core commit          : {data['core_commit'] or 'unknown'}",
+        f"auto-enable new      : {'on' if data.get('auto_enable_new') else 'off'}",
         "",
         f"{'ID':<28} {'ORIGIN':<14} {'STATE':<20} {'VERSION':<16} REASON",
     ]
@@ -91,6 +92,24 @@ def cmd_disable(args: Any) -> int:
     except PluginServiceError as exc:
         return _fail(args, EXIT_ARGS if exc.status == 400 else EXIT_PRECONDITION, str(exc), code=exc.code, **exc.detail)
     _emit(args, {"id": args.plugin_id, "enabled": False}, f"disabled: {args.plugin_id}")
+    return EXIT_OK
+
+
+def cmd_auto_enable(args: Any) -> int:
+    from .service import PluginServiceError, set_auto_enable_new
+
+    enabled = args.state == "on"
+    try:
+        result = set_auto_enable_new(enabled, actor=None, via="cli")
+    except PluginServiceError as exc:
+        return _fail(args, EXIT_ARGS if exc.status == 400 else EXIT_PRECONDITION, str(exc), code=exc.code, **exc.detail)
+    enabled_list = list(result.enabled_plugins)
+    suffix = f" (enabled: {', '.join(enabled_list)})" if enabled_list else ""
+    _emit(
+        args,
+        {"auto_enable_new": result.auto_enable_new, "enabled_plugins": enabled_list},
+        f"auto-enable new: {'on' if result.auto_enable_new else 'off'}{suffix}",
+    )
     return EXIT_OK
 
 
@@ -301,6 +320,11 @@ def add_parser(sub: Any) -> None:
     pd.add_argument("--yes", "-y", action="store_true", help="no confirmation (the command asks none)")
     pd.add_argument("--json", action="store_true", help="output in JSON")
     pd.set_defaults(func=cmd_disable)
+
+    pae = ps.add_parser("auto-enable", help="turn automatic activation of new non-overlapping ingest plugins on or off")
+    pae.add_argument("state", choices=["on", "off"])
+    pae.add_argument("--json", action="store_true", help="output in JSON")
+    pae.set_defaults(func=cmd_auto_enable)
 
     pc = ps.add_parser("check", help="check plugin folders for contributors (manifest, digest, lock, overlap, imports, registration)")
     pc.add_argument("folder", nargs="?", default=None, help="the folder of one plugin (default: all plugins)")

@@ -33,6 +33,8 @@ map $http_x_forwarded_for $claire_edge_client {
 }
 limit_conn_zone $claire_edge_client zone=claire_edge_client:10m;
 limit_conn_zone $binary_remote_addr zone=claire_edge_peer:10m;
+limit_req_zone $claire_edge_client zone=claire_edge_req:10m rate=20r/s;
+limit_req_zone $binary_remote_addr zone=claire_edge_peer_req:10m rate=120r/s;
 
 server {
     listen ${CLAIRE_EDGE_PORT};
@@ -45,6 +47,10 @@ server {
     limit_conn claire_edge_client 32;
     limit_conn claire_edge_peer 256;
     limit_conn_status 429;
+    # Request-rate defense-in-depth against machine-speed automated probing even if an external proxy omits limit_req.
+    limit_req zone=claire_edge_req burst=60 nodelay;
+    limit_req zone=claire_edge_peer_req burst=240 nodelay;
+    limit_req_status 429;
 
     include claire/routes.conf;
 }

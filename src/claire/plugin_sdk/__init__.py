@@ -28,6 +28,7 @@ from ..ingest.fetchers.pdf import extract_pdf_bytes, slice_pdf_text
 from ..ingest.fetchers.presentation import PresentationExtract, PresentationFetchError, compose_video_presentations, extract_presentation
 from ..ingest.fetchers.video import fetch_video as fetch_media
 from ..ingest.fetchers.video import parse_ytdlp_extractor_args
+from ..ingest.fetchers.ytdlp_proxy import harden_ytdlp_proxy, ytdlp_guarded_proxy
 from ..ingest.fetchers.web import _extract_html as extract_html
 from ..ingest.fetchers.web import fetch_web, render_html_cdp
 from ..ingest.hosts import host_matches_any, url_host
@@ -84,6 +85,7 @@ __all__ = [
     "get_cached_video_file",
     "get_transcript_provider",
     "get_vision_provider",
+    "harden_ytdlp_proxy",
     "host_matches_any",
     "ingest_session",
     "parse_ytdlp_extractor_args",
@@ -93,4 +95,5 @@ __all__ = [
     "slice_document_text",
     "slice_pdf_text",
     "url_host",
+    "ytdlp_guarded_proxy",
 ]

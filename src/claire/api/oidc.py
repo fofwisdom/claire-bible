@@ -212,7 +212,7 @@ class OidcClient:
         """Execute an HTTP GET request using the configured client or a transient client."""
         if self._http_client is not None:
             return await self._http_client.get(url, headers=headers)
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with httpx.AsyncClient(timeout=10.0, trust_env=False, follow_redirects=False) as client:
             return await client.get(url, headers=headers)
 
     async def _post(
@@ -224,7 +224,7 @@ class OidcClient:
         """Execute an HTTP POST request using the configured client or a transient client."""
         if self._http_client is not None:
             return await self._http_client.post(url, data=data, headers=headers)
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with httpx.AsyncClient(timeout=10.0, trust_env=False, follow_redirects=False) as client:
             return await client.post(url, data=data, headers=headers)
 
     async def get_discovery_doc(self) -> dict[str, Any]:
@@ -542,13 +542,13 @@ class OidcClient:
 
         now = time.time()
         exp = payload.get("exp")
-        if exp is None or not isinstance(exp, (int, float)):
+        if exp is None or not isinstance(exp, (int, float)) or isinstance(exp, bool) or not math.isfinite(float(exp)):
             raise OidcVerificationError("Missing or invalid 'exp' claim in ID token")
         if exp + 60.0 < now:
             raise OidcVerificationError("ID token has expired")
 
         iat = payload.get("iat")
-        if iat is None or not isinstance(iat, (int, float)):
+        if iat is None or not isinstance(iat, (int, float)) or isinstance(iat, bool) or not math.isfinite(float(iat)):
             raise OidcVerificationError("Missing or invalid 'iat' claim in ID token")
         if iat - 60.0 > now:
             raise OidcVerificationError("ID token issued in the future")

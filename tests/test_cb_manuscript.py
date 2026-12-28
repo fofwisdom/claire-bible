@@ -1591,6 +1591,20 @@ def test_preflight_suppresses_empty_trusted_proxies_warning_when_cloudflare_ips_
     assert "preflight: OK" in output
 
 
+def test_preflight_warns_when_allow_private_networks_enabled_in_production(tmp_path, capsys):
+    _write_layout(tmp_path, dev=False)
+    env_path = tmp_path / ".env"
+    text = env_path.read_text(encoding="utf-8").replace("CLAIRE_FQDN=claire.example.com", "CLAIRE_FQDN=kb.example.com")
+    env_path.write_text(text + "CLAIRE_TRUSTED_PROXIES=192.168.10.5/32\nCLAIRE_ALLOW_PRIVATE_NETWORKS=1\n", encoding="utf-8")
+
+    with patch.object(cb.subprocess, "run", side_effect=_fake_success):
+        assert cb.main(["preflight"], root=tmp_path) == 0
+
+    output = capsys.readouterr().out
+    assert "CLAIRE_ALLOW_PRIVATE_NETWORKS is enabled in production" in output
+    assert "preflight: OK" in output
+
+
 def test_dev_preflight_does_not_report_empty_trusted_proxies(tmp_path, capsys):
     _write_layout(tmp_path)
     prod_path = tmp_path / ".env"
@@ -2026,6 +2040,7 @@ def test_compose_environment_edge_wiring_excludes_retired_rauthy_keys(tmp_path, 
 def test_app_policy_registers_reset_password_and_removes_internal_auth():
     assert "reset-password" in cb.APP_ONE_OFF_COMMANDS
     assert "setup-link" in cb.APP_ONE_OFF_COMMANDS
+    assert "security-audit" in cb.APP_ONE_OFF_COMMANDS
     for cmd in ("internal-auth-bootstrap", "internal-auth-cutover", "internal-auth-status", "internal-auth-sync"):
         assert cmd not in cb.APP_GUARDED_COMMANDS
 

@@ -4,12 +4,12 @@
 # License policy: build OpenH264 (BSD-2-Clause) and FFmpeg (LGPL-2.1-or-later) from pinned source archives.
 # Do NOT pass --enable-gpl, --enable-nonfree, or install GPL codecs (such as libx264).
 
-FROM python:3.15.2-slim AS builder
+FROM python:3.15.3-slim AS builder
 
-ARG OPENH264_VERSION=2.6.0
-ARG OPENH264_SHA256=558544ad358283a7ab2930d69a9ceddf913f4a51ee9bf1bfb9e377322af81a69
-ARG FFMPEG_VERSION=7.1.1
-ARG FFMPEG_SHA256=733984395e0dbbe5c046abda2dc49a5544e7e0e1e2366bba849222ae9e3a03b1
+ARG OPENH264_VERSION=2.7.0
+ARG OPENH264_SHA256=5178775c8b440073e70920e97d195efff721c0e56d0a78cc82c919e95d54924d
+ARG FFMPEG_VERSION=7.1.6
+ARG FFMPEG_SHA256=d1406dea139dba8b99409d78222272fe25fe30cc5dad7e11c70874f45e4ed17f
 
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential ca-certificates curl nasm pkg-config xz-utils zlib1g-dev \
     && rm -rf /var/lib/apt/lists/*
@@ -50,7 +50,7 @@ RUN curl -fsSL "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz" -o 
     && cp COPYING.LGPLv2.1 COPYING.LGPLv3 LICENSE.md /opt/licenses/ffmpeg/
 
 
-FROM python:3.15.2-slim
+FROM python:3.15.3-slim
 
 ENV PYTHONUNBUFFERED=1 \
     PATH="/opt/ffmpeg/bin:$PATH" \

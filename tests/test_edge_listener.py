@@ -213,7 +213,7 @@ def test_edge_files_have_the_rules_of_the_reverse_proxy():
     directives = [line for line in api.splitlines() if not line.startswith("#")]
     assert not [line for line in directives if line.startswith(("client_max_body_size", "proxy_request_buffering"))]
     dockerfile = (ROOT / "ops" / "edge" / "Dockerfile").read_text(encoding="utf-8")
-    assert "FROM nginx:1.30.7-alpine" in dockerfile
+    assert "FROM nginx:1.30.9-alpine" in dockerfile
     assert 'NGINX_ENVSUBST_FILTER="^CLAIRE_EDGE_"' in dockerfile
 
     edge_tmpl = (ROOT / "ops" / "edge" / "templates" / "edge.conf.template").read_text(encoding="utf-8")
@@ -262,10 +262,21 @@ def test_edge_body_limits_and_request_buffering_follow_the_limits_of_claire():
             assert "proxy_request_buffering off;" in body, path
 
     edge_tmpl = (ROOT / "ops" / "edge" / "templates" / "edge.conf.template").read_text(encoding="utf-8")
-    for line in ("client_header_timeout 15s;", "client_body_timeout 15s;", "limit_conn claire_edge_client 32;", "limit_conn claire_edge_peer 256;", "limit_conn_status 429;"):
+    for line in (
+        "client_header_timeout 15s;",
+        "client_body_timeout 15s;",
+        "limit_conn claire_edge_client 32;",
+        "limit_conn claire_edge_peer 256;",
+        "limit_conn_status 429;",
+        "limit_req zone=claire_edge_req burst=60 nodelay;",
+        "limit_req zone=claire_edge_peer_req burst=240 nodelay;",
+        "limit_req_status 429;",
+    ):
         assert line in edge_tmpl
     assert "limit_conn_zone $claire_edge_client zone=claire_edge_client:10m;" in edge_tmpl
     assert "limit_conn_zone $binary_remote_addr zone=claire_edge_peer:10m;" in edge_tmpl
+    assert "limit_req_zone $claire_edge_client zone=claire_edge_req:10m rate=20r/s;" in edge_tmpl
+    assert "limit_req_zone $binary_remote_addr zone=claire_edge_peer_req:10m rate=120r/s;" in edge_tmpl
     # envsubst replaces only CLAIRE_EDGE_* variables (Dockerfile): the nginx variables of the template have no such name.
     assert not re.findall(r"\$\{?CLAIRE_EDGE_(?!PORT|APP_HOST|HANDLE_HOST|API_SOCKET|FEDIFY|RESOLVER)", edge_tmpl)
 

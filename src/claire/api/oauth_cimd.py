@@ -20,7 +20,7 @@ from urllib.parse import unquote, urlsplit
 import httpx
 
 from ..ingest.fetchers.base import FetchError
-from ..ingest.fetchers.http import ACCEPT_ENCODING, ResponseTooLarge, aread_limited, check_ip_safety, outbound_deadline
+from ..ingest.fetchers.http import ACCEPT_ENCODING, ResponseTooLarge, aread_limited, check_ip_safety, outbound_deadline, run_outbound
 from ..store.auth_db import rate_limit_address_group
 
 log = logging.getLogger("claire.api.oauth_cimd")
@@ -40,6 +40,7 @@ MAX_REDIRECT_URI_LENGTH = 2048
 CIMD_RATE_LIMIT_WINDOW_SECONDS = 60.0
 CIMD_RATE_LIMIT_MAX_FETCHES = 20
 CIMD_RATE_LIMIT_MAX_KEYS = 10_000
+CIMD_MAX_CONCURRENT_FETCHES = 4
 
 FORBIDDEN_SYMMETRIC_AUTH_METHODS = frozenset({"client_secret_basic", "client_secret_post", "client_secret_jwt"})
 DANGEROUS_REDIRECT_SCHEMES = frozenset({"javascript", "data", "vbscript", "file", "blob", "about", "filesystem"})
@@ -90,14 +91,17 @@ _CACHE_LOCK = threading.Lock()
 _POSITIVE_CACHE: OrderedDict[str, _PositiveCacheEntry] = OrderedDict()
 _NEGATIVE_CACHE: OrderedDict[str, _NegativeCacheEntry] = OrderedDict()
 _FETCH_RATE_WINDOWS: OrderedDict[str, deque[float]] = OrderedDict()
+_ACTIVE_UNCACHED_FETCHES = 0
 
 
 def clear_cimd_cache() -> None:
     """Clear positive cache, negative cache, and rate-limit windows."""
+    global _ACTIVE_UNCACHED_FETCHES
     with _CACHE_LOCK:
         _POSITIVE_CACHE.clear()
         _NEGATIVE_CACHE.clear()
         _FETCH_RATE_WINDOWS.clear()
+        _ACTIVE_UNCACHED_FETCHES = 0
 
 
 def is_cimd_client_id(client_id: str, *, allow_http_for_tests: bool = False) -> bool:
@@ -316,14 +320,6 @@ async def _default_ssrf_safe_fetch(url: str) -> tuple[int, dict[str, str], bytes
     hostname = parsed.hostname or ""
     scheme = parsed.scheme
     port = parsed.port or (443 if scheme == "https" else 80)
-    pinned_ip = await asyncio.to_thread(_resolve_and_pin_host, hostname, port)
-
-    ip_literal = f"[{pinned_ip}]" if ":" in pinned_ip else pinned_ip
-    port_part = f":{parsed.port}" if parsed.port is not None else ""
-    path_query = parsed.path or "/"
-    if parsed.query:
-        path_query = f"{path_query}?{parsed.query}"
-    pinned_url = f"{scheme}://{ip_literal}{port_part}{path_query}"
 
     headers = {
         "Host": parsed.netloc,
@@ -337,6 +333,14 @@ async def _default_ssrf_safe_fetch(url: str) -> tuple[int, dict[str, str], bytes
     try:
         with outbound_deadline(CIMD_FETCH_TIMEOUT_SECONDS):
             async with asyncio.timeout(CIMD_FETCH_TIMEOUT_SECONDS):
+                # Keep blocking DNS resolution inside the deadline and on the isolated outbound pool.
+                pinned_ip = await run_outbound(_resolve_and_pin_host, hostname, port)
+                ip_literal = f"[{pinned_ip}]" if ":" in pinned_ip else pinned_ip
+                port_part = f":{parsed.port}" if parsed.port is not None else ""
+                path_query = parsed.path or "/"
+                if parsed.query:
+                    path_query = f"{path_query}?{parsed.query}"
+                pinned_url = f"{scheme}://{ip_literal}{port_part}{path_query}"
                 async with httpx.AsyncClient(follow_redirects=False, timeout=timeout, trust_env=False) as client:
                     req = client.build_request("GET", pinned_url, headers=headers, extensions=extensions)
                     async with client.stream("GET", req.url, headers=req.headers, extensions=req.extensions) as resp:
@@ -487,6 +491,12 @@ async def fetch_cimd_metadata(
 
     _enforce_fetch_rate_limit(client_ip, now)
 
+    global _ACTIVE_UNCACHED_FETCHES
+    with _CACHE_LOCK:
+        if _ACTIVE_UNCACHED_FETCHES >= CIMD_MAX_CONCURRENT_FETCHES:
+            raise CimdError("invalid_client", "Too many concurrent CIMD metadata fetches", status_code=429)
+        _ACTIVE_UNCACHED_FETCHES += 1
+
     try:
         if fetcher is not None:
             status_code, resp_headers, body = await fetcher(validated_id)
@@ -501,6 +511,9 @@ async def fetch_cimd_metadata(
         err = CimdError("invalid_client", f"Failed to load CIMD metadata: {type(exc).__name__}")
         _record_negative_cache(validated_id, err, time.monotonic())
         raise err from exc
+    finally:
+        with _CACHE_LOCK:
+            _ACTIVE_UNCACHED_FETCHES = max(0, _ACTIVE_UNCACHED_FETCHES - 1)
 
     ttl_seconds = _parse_cache_ttl(resp_headers)
     _record_positive_cache(validated_id, metadata, ttl_seconds, time.monotonic())

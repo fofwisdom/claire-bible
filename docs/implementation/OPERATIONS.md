@@ -159,6 +159,7 @@ All logs of the server are in one directory outside the data directory ([`TIME_A
 ./cb-manuscript app doctor
 ./cb-manuscript app status
 ./cb-manuscript app stats
+./cb-manuscript app security-audit --hours 24
 ./cb-manuscript app search "키워드"
 ./cb-manuscript app health
 ./cb-manuscript app queue status

@@ -71,6 +71,7 @@ def download_audio(url: str, settings: Any, workdir: Path) -> tuple[Path, float]
     from ..core.config import find_ffmpeg_executable
     from ..ingest.fetchers.base import FetchError
     from ..ingest.fetchers.video import _MediaDownloadLimits, check_media_url, parse_ytdlp_extractor_args
+    from ..ingest.fetchers.ytdlp_proxy import harden_ytdlp_proxy, ytdlp_guarded_proxy
 
     # yt-dlp reads only an http(s) URL that the private network policy allows (the guard of the ingest media fetcher).
     try:
@@ -81,34 +82,40 @@ def download_audio(url: str, settings: Any, workdir: Path) -> tuple[Path, float]
     info_opts: dict[str, Any] = {"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True, "playlistend": 1}
     if ext_args:
         info_opts["extractor_args"] = ext_args
-    with yt_dlp.YoutubeDL(info_opts) as ydl:
-        info = ydl.extract_info(url, download=False) or {}
-    duration = info.get("duration")
-    if not isinstance(duration, (int, float)):
-        raise LabRunError("duration_unknown")
-    if duration > MAX_AUDIO_SECONDS:
-        raise LabRunError("audio_too_long", f"{int(duration)} s")
-    ffmpeg = find_ffmpeg_executable(getattr(settings, "ffmpeg_bin", "ffmpeg"))
-    if ffmpeg is None:
-        raise LabRunError("ffmpeg_missing")
-    audio_opts: dict[str, Any] = {
-        "format": "ba[protocol!*=dash]/ba/b[height<=360]/b",
-        "outtmpl": str(workdir / "audio.%(ext)s"),
-        "ffmpeg_location": ffmpeg,
-        "quiet": True,
-        "no_warnings": True,
-        "retries": 5,
-    }
-    if ext_args:
-        audio_opts["extractor_args"] = ext_args
-    # The size limit, the live stream refusal, and the address check of each format URL of the ingest media fetcher.
-    limits = _MediaDownloadLimits(settings)
-    limits.apply(audio_opts)
-    try:
-        with yt_dlp.YoutubeDL(audio_opts) as ydl:
-            ydl.download([url])
-    except FetchError as exc:
-        raise LabRunError("download_refused", str(exc)) from exc
+    with ytdlp_guarded_proxy(settings) as proxy_url:
+        info_opts["proxy"] = proxy_url
+        with yt_dlp.YoutubeDL(info_opts) as ydl:
+            harden_ytdlp_proxy(ydl, proxy_url)
+            info = ydl.extract_info(url, download=False) or {}
+        duration = info.get("duration")
+        if not isinstance(duration, (int, float)):
+            raise LabRunError("duration_unknown")
+        if duration > MAX_AUDIO_SECONDS:
+            raise LabRunError("audio_too_long", f"{int(duration)} s")
+        ffmpeg = find_ffmpeg_executable(getattr(settings, "ffmpeg_bin", "ffmpeg"))
+        if ffmpeg is None:
+            raise LabRunError("ffmpeg_missing")
+        audio_opts: dict[str, Any] = {
+            "format": "ba[protocol!*=dash]/ba/b[height<=360]/b",
+            "outtmpl": str(workdir / "audio.%(ext)s"),
+            "ffmpeg_location": ffmpeg,
+            "quiet": True,
+            "no_warnings": True,
+            "retries": 5,
+            "proxy": proxy_url,
+            "hls_prefer_native": True,
+        }
+        if ext_args:
+            audio_opts["extractor_args"] = ext_args
+        # The size limit, the live stream refusal, and the address check of each format URL of the ingest media fetcher.
+        limits = _MediaDownloadLimits(settings)
+        limits.apply(audio_opts)
+        try:
+            with yt_dlp.YoutubeDL(audio_opts) as ydl:
+                harden_ytdlp_proxy(ydl, proxy_url)
+                ydl.download([url])
+        except FetchError as exc:
+            raise LabRunError("download_refused", str(exc)) from exc
     if limits.reason:
         raise LabRunError("download_refused", limits.reason)
     files = [p for p in workdir.glob("audio.*") if p.is_file() and not p.name.endswith((".part", ".ytdl"))]

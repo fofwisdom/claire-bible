@@ -38,7 +38,7 @@ def test_toolbox_dockerfile_multiarch_and_env_contract() -> None:
     dockerfile = (REPO_ROOT / "ops" / "dev" / "toolbox.Dockerfile").read_text(encoding="utf-8")
     instructions = "\n".join(line for line in dockerfile.splitlines() if not line.lstrip().startswith("#"))
 
-    assert "FROM python:3.15.2-slim" in instructions
+    assert "FROM python:3.15.3-slim" in instructions
     assert "denoland/deno:bin-2.9.8" in instructions
     assert "dpkg --print-architecture" in instructions
     assert "amd64" not in instructions
@@ -64,7 +64,7 @@ def test_cb_manuscript_dev_toolbox_builds_when_missing_and_runs_without_dotenv(t
     """Verify `./cb-manuscript dev toolbox` runs without .env/.env.dev, builds when missing, and never creates checkout .venv or node_modules."""
     dockerfile = tmp_path / "ops" / "dev" / "toolbox.Dockerfile"
     dockerfile.parent.mkdir(parents=True)
-    dockerfile.write_text("FROM python:3.15.2-slim\n", encoding="utf-8")
+    dockerfile.write_text("FROM python:3.15.3-slim\n", encoding="utf-8")
 
     calls: list[list[str]] = []
 
@@ -113,7 +113,7 @@ def test_toolbox_options_tty_network_build_and_deno_workdir(tmp_path: Path) -> N
     """Verify --build, --network, TTY -it flag, and deno workdir selection in ops/toolbox.py."""
     dockerfile = tmp_path / "ops" / "dev" / "toolbox.Dockerfile"
     dockerfile.parent.mkdir(parents=True)
-    dockerfile.write_text("FROM python:3.15.2-slim\n", encoding="utf-8")
+    dockerfile.write_text("FROM python:3.15.3-slim\n", encoding="utf-8")
 
     calls: list[list[str]] = []
 

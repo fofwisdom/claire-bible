@@ -716,6 +716,16 @@ FTS5 전문 검색과 벡터 임베딩 코사인 유사도를 결합한 하이�
     * `--budget-ms <ms>`: the budget in milliseconds; a time above it is over budget (default: 250).
     * `--json`: the full summary in JSON format (the content of the Support Bundle member `diagnostics/request_latency.json`).
 
+* `claire security-audit [--hours N] [--fail-on-alert] [--notify] [--json]`:
+  * **Read-only security posture and anomaly check**: Inspects runtime settings (`CLAIRE_TRUSTED_PROXIES`, `CLAIRE_ALLOW_PRIVATE_NETWORKS`), key file permissions under `data/auth/`, read-only `claire.db` state (plugin `auto_enable_new`, expired OAuth transient rows, active `write` grants), read-only `auth.db` state (stale `oidc_states`, active `login_throttle`), and dated API access logs (`<CLAIRE_LOG_DIR>/claire/api.log*`) for automated probing bursts (`src/claire/cli.py::cmd_security_audit`, `src/claire/ops/security_audit.py::run_security_audit`).
+  * **No database writes**: Does not create tables in `claire.db` or modify records.
+  * **Exit codes**: `0` for `ok`/`warn` (and `alert` unless `--fail-on-alert` is set); `1` when `--fail-on-alert` is set and `status` is `alert`; `2` when an option value is invalid.
+  * **Options**:
+    * `--hours N`: hours of API access logs to scan (default: 24, minimum: 1).
+    * `--fail-on-alert`: exit with status `1` when `status` is `alert`.
+    * `--notify`: send a Telegram alert through `src/claire/ops/notify.py::notify_owner` when `status` is `warn` or `alert`.
+    * `--json`: output the full report in JSON format.
+
 * `Telegram 봇: /support bundle [<일수>] [<대상>]`, `/support bundle list`, `/support bundle purge`:
   * **원격 진단 번들 발급**: 텔레그램 채팅창에서 `/support bundle` 명령으로 즉시 최근 1일(또는 지정 일수, 대상 문서)의 zstd 진단 번들을 생성하고 6시간 다운로드 링크를 회신받음. 관리자 봇은 `data/run/bot.sock` 유닉스 소켓이 열려 있으면 HMAC 서명(`data/auth/bot_service.key`)으로 내부 API(`POST /internal/bot/v1/support/bundle`)에 위임하고, 없으면 같은 프로세스에서 만든다. 멤버 봇은 계정 범위 번들을 만든다([TELEMETRY.md](TELEMETRY.md)).[^telemetry-implementation]
   * **인라인 원터치 액션 (`sb:{doc_id}`)**: 보관 문서의 공유 링크(`/p?s=token`) 또는 문서 ID를 봇에 전송하면 나타나는 스마트 액션 메뉴에 `[📦 Support Bundle 생성]` 버튼이 제공되어 원클릭으로 특정 문서 추적 번들 생성 가능.
@@ -1011,6 +1021,7 @@ The states of a target of `contribute submit`: `visible` (merged), `pending` (wa
 | `./cb-manuscript app plugin show <id>` / `uv run claire plugin show <id>` | 매니페스트, 다이제스트, 레코드, 겹침 그룹 |
 | `./cb-manuscript app plugin enable <id> --digest <sha256:…> [--replace <id> …]` / `uv run claire plugin enable ...` | 호스트 운영자 경로. 콘솔과 같은 검사(다이제스트 일치, 겹침 그룹의 켜진 플러그인을 `--replace`에 정확히 나열)와 감사 기록. 거부되면 종료 코드 4(인자 누락 2) |
 | `./cb-manuscript app plugin disable <id>` / `uv run claire plugin disable <id>` | 끄기 |
+| `./cb-manuscript app plugin auto-enable {on\|off}` / `uv run claire plugin auto-enable {on\|off}` | 새 적재 플러그인(유효하고 겹침이 없는 `new` 플러그인) 자동 활성화 설정 |
 | `uv run claire plugin check [<folder>]` | 기여자용(로컬 체크아웃): 매니페스트, 다이제스트, lock, 프로젝트 플러그인과의 겹침(프로젝트 플러그인만 실패), AST import 검사(`bible*`·`claire_bible*` 차단 포함), 추종 커밋이 `HEAD`의 조상인지, `register(ctx)`와 `[[provides]]` 일치. 서버 상태는 쓰지 않는다 |
 | `uv run claire plugin lock` | 기여자용(로컬 체크아웃): `plugins/project.lock`을 쓴다. `HEAD`의 lock과 다이제스트가 다르면 리비전이 `HEAD`보다 커야 한다(아니면 종료 코드 4) |
 | `uv run claire plugin new <id> --type ingest_adapter` | 기여자용(로컬 체크아웃): `plugins/ingest_adapter/_template`을 복사한다. `claire.` id는 프로젝트 플러그인 폴더로, 그 밖은 플러그인 폴더로. 추종 커밋은 실행 중인 코어의 커밋. 컨테이너에서는 플러그인 폴더가 읽기 전용이라 종료 코드 4 |

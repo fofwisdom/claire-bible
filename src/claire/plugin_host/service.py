@@ -43,6 +43,12 @@ class SwitchResult:
     replaced: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class AutoEnableResult:
+    auto_enable_new: bool
+    enabled_plugins: tuple[str, ...]
+
+
 def _settings(settings: Any) -> Any:
     if settings is None:
         from ..core.config import get_settings
@@ -84,6 +90,7 @@ def list_plugins(settings: Any = None, *, locale: str = "en") -> dict[str, Any]:
         "project_plugin_folder": str(rt.project_plugin_folder()),
         "plugin_folder": str(rt.plugin_folder(s)),
         "initialized": snap.initialized,
+        "auto_enable_new": snap.auto_enable_new,
         "unknown_folders": [str(p) for p in snap.unknown_folders],
         "plugins": plugins,
         "process_reports": read_process_reports(Path(s.data_dir)),
@@ -203,11 +210,44 @@ def delete_record(plugin_id: str, *, actor: int | None, via: str, settings: Any 
     runtime().invalidate()
 
 
+def set_auto_enable_new(
+    enabled: bool,
+    *,
+    actor: int | None,
+    via: str,
+    settings: Any = None,
+) -> AutoEnableResult:
+    """Turn automatic activation of new non-overlapping ingest plugins on or off."""
+    from ..store import db as dbm
+    from ..store import plugins as store
+
+    s = _settings(settings)
+    snap = snapshot(s)
+    by_id = {st.id: st for st in snap.statuses}
+    conn = dbm.connect_existing(rt.server_db_file(s))
+    try:
+        if store.read_records(conn) is None:
+            raise PluginServiceError(409, "plugin_store_not_started", "the plugin store has not started on this server; run `./cb-manuscript update`")
+        store.set_auto_enable_new(conn, enabled, changed_by=actor)
+        enabled_ids: tuple[str, ...] = ()
+        if enabled:
+            candidates = rt.auto_enable_candidates(snap.statuses)
+            if candidates:
+                enabled_ids = tuple(store.auto_enable_new_plugins(conn, candidates))
+    finally:
+        conn.close()
+    _audit(s, actor=actor, action="plugin.auto_enable_new", detail={"auto_enable_new": bool(enabled), "via": via})
+    for plugin_id in enabled_ids:
+        _audit(s, actor=actor, action="plugin.enable", detail=_audit_detail(by_id[plugin_id], "auto"))
+    runtime().invalidate()
+    return AutoEnableResult(auto_enable_new=bool(enabled), enabled_plugins=enabled_ids)
+
+
 def start_store(settings: Any = None) -> int | None:
     """The first start of the plugin store (§11 item 1), for ``claire migrate``. Return the count of enabled project plugins, or ``None`` when the store has started before or no project plugin exists."""
     from ..store import db as dbm
     from ..store import plugins as store
-    from .discovery import discover
+    from .discovery import compute_states, discover
 
     s = _settings(settings)
     discovery = discover(rt.project_plugin_folder(), rt.plugin_folder(s))
@@ -221,6 +261,13 @@ def start_store(settings: Any = None) -> int | None:
     conn = dbm.connect_existing(rt.server_db_file(s))
     try:
         count = store.initialize(conn, project_plugins)
+        if count is None:
+            records = store.read_records(conn)
+            if records is not None and records.auto_enable_new:
+                statuses = compute_states(discovery, records)
+                candidates = rt.auto_enable_candidates(statuses)
+                if candidates:
+                    store.auto_enable_new_plugins(conn, candidates)
     finally:
         conn.close()
     runtime().invalidate()
@@ -228,6 +275,7 @@ def start_store(settings: Any = None) -> int | None:
 
 
 __all__ = [
+    "AutoEnableResult",
     "PluginServiceError",
     "STATE_ENABLED",
     "SwitchResult",
@@ -235,6 +283,7 @@ __all__ = [
     "get_status",
     "list_plugins",
     "running_core_commit",
+    "set_auto_enable_new",
     "snapshot",
     "start_store",
     "switch_plugin",

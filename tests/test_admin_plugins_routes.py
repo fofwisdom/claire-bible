@@ -53,29 +53,61 @@ def test_only_the_administrator_sees_plugins(env):
     page = env.client.request("GET", "/admin/plugins", session=env.admin)
     assert page.status_code == 200
     assert 'data-plugin-switch="claire.alpha"' in page.text and 'data-plugin-switch="example.alt"' in page.text
+    assert 'id="admin-plugins-auto-enable"' in page.text
     assert "<caption>" in page.text and 'id="admin-plugin-dialog"' in page.text
 
 
-def test_switch_on_needs_step_up_digest_and_exact_replace(env):
+def test_switch_on_needs_digest_and_exact_replace_without_step_up(env):
     plugins = _plugins(env)
     assert plugins["claire.alpha"]["state"] == "enabled"
     alt = plugins["example.alt"]
     assert alt["state"] == "new" and [o["id"] for o in alt["overlap"]] == ["claire.alpha"]
 
     put = lambda body, session=env.admin: env.client.request("PUT", f"{API}/example.alt", session=session, json=body)  # noqa: E731
-    assert put({"enabled": True, "digest": alt["digest"], "replace": ["claire.alpha"]}, session=env.stale_admin).status_code == 401
     assert put({"enabled": True, "replace": ["claire.alpha"]}).json()["error"] == "digest_required"
     assert put({"enabled": True, "digest": "sha256:old", "replace": ["claire.alpha"]}).json()["error"] == "plugin_changed"
     refused = put({"enabled": True, "digest": alt["digest"]})
     assert refused.status_code == 409 and refused.json()["error"] == "plugin_overlap" and refused.json()["enabled"] == ["claire.alpha"]
     assert put({"enabled": True, "digest": alt["digest"], "other": 1}).status_code == 400
 
-    ok = put({"enabled": True, "digest": alt["digest"], "replace": ["claire.alpha"]})
+    ok = put({"enabled": True, "digest": alt["digest"], "replace": ["claire.alpha"]}, session=env.stale_admin)
     assert ok.status_code == 200 and ok.json()["replaced"] == ["claire.alpha"]
     plugins = _plugins(env)
     assert plugins["claire.alpha"]["state"] == "disabled" and plugins["example.alt"]["state"] == "enabled"
     actions = [(action, (detail or {}).get("plugin_id"), (detail or {}).get("replaced_by")) for _actor, action, detail in _audit_rows(env.settings)]
     assert ("plugin.disable", "claire.alpha", "example.alt") in actions and ("plugin.enable", "example.alt", None) in actions
+
+
+def test_auto_enable_new_option_api_and_ui(env):
+    make_plugin(env.settings.plugins_dir, "example.gamma", name="gamma", hosts=["gamma.test"])
+    rt.runtime().invalidate()
+
+    assert env.client.request("PUT", API, session=env.member, json={"auto_enable_new": True}).status_code == 404
+    assert env.client.request("PUT", API, session=env.admin, json={"auto_enable_new": "yes"}).status_code == 400
+    assert env.client.request("PUT", API, session=env.admin, json={"other": True}).status_code == 400
+
+    enabled = env.client.request("PUT", API, session=env.stale_admin, json={"auto_enable_new": True})
+    assert enabled.status_code == 200
+    assert enabled.json() == {"auto_enable_new": True, "enabled_plugins": ["example.gamma"]}
+
+    listing = env.client.request("GET", API, session=env.admin)
+    assert listing.status_code == 200
+    assert listing.json()["auto_enable_new"] is True
+    by_id = {p["id"]: p for p in listing.json()["plugins"]}
+    assert by_id["example.gamma"]["state"] == "enabled"
+    assert by_id["example.alt"]["state"] == "new"
+
+    page = env.client.request("GET", "/admin/plugins", session=env.admin)
+    assert page.status_code == 200
+    assert 'id="admin-plugins-auto-enable"' in page.text and " checked" in page.text.split('id="admin-plugins-auto-enable"', 1)[1].split("/>", 1)[0]
+
+    actions = [(action, (detail or {}).get("auto_enable_new"), (detail or {}).get("plugin_id")) for _actor, action, detail in _audit_rows(env.settings)]
+    assert ("plugin.auto_enable_new", True, None) in actions
+    assert ("plugin.enable", None, "example.gamma") in actions
+
+    disabled = env.client.request("PUT", API, session=env.stale_admin, json={"auto_enable_new": False})
+    assert disabled.status_code == 200
+    assert disabled.json() == {"auto_enable_new": False, "enabled_plugins": []}
 
 
 def test_switch_off_needs_no_step_up(env):

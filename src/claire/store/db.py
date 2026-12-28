@@ -8093,6 +8093,36 @@ def register_oauth_client(
 
 # A client of ``/oauth/register`` that got no grant (no row of ``oauth_tokens``) in this time after its registration and has no open code, transaction, or device code is deleted by ``prune_unused_oauth_clients`` (security review RATE-3).
 OAUTH_UNUSED_CLIENT_TTL: float = 86400.0
+OAUTH_MAX_ACTIVE_PENDING_REQUESTS: int = 1000
+OAUTH_MAX_ACTIVE_DEVICE_CODES: int = 500
+
+
+def count_active_oauth_pending_requests(conn: sqlite3.Connection, *, now: float | None = None) -> int:
+    """Return the count of unconsumed, non-expired browser OAuth pending requests."""
+    when = time.time() if now is None else float(now)
+    row = conn.execute("SELECT COUNT(*) FROM oauth_pending_requests WHERE expires_at>=? AND consumed_at IS NULL", (when,)).fetchone()
+    return int(row[0])
+
+
+def count_active_oauth_device_codes(conn: sqlite3.Connection, *, now: float | None = None) -> int:
+    """Return the count of non-expired RFC 8628 device authorization records."""
+    when = time.time() if now is None else float(now)
+    row = conn.execute("SELECT COUNT(*) FROM oauth_device_codes WHERE expires_at>=?", (when,)).fetchone()
+    return int(row[0])
+
+
+def prune_expired_oauth_transient_rows(conn: sqlite3.Connection, *, now: float | None = None) -> dict[str, int]:
+    """Delete expired or consumed OAuth pending requests, expired device codes, and expired authorization codes."""
+    when = time.time() if now is None else float(now)
+    cur_pending = conn.execute("DELETE FROM oauth_pending_requests WHERE expires_at<? OR consumed_at IS NOT NULL", (when,))
+    cur_device = conn.execute("DELETE FROM oauth_device_codes WHERE expires_at<?", (when,))
+    cur_codes = conn.execute("DELETE FROM oauth_codes WHERE expires_at<?", (when,))
+    conn.commit()
+    return {
+        "pending_requests": int(cur_pending.rowcount),
+        "device_codes": int(cur_device.rowcount),
+        "codes": int(cur_codes.rowcount),
+    }
 
 
 def count_recent_oauth_client_registrations(conn: sqlite3.Connection, *, since: float, api: str | None = None) -> int:
@@ -8458,71 +8488,96 @@ def refresh_oauth_token(
     expected_resource: str | None = None,
     access_ttl: float = OAUTH_ACCESS_TOKEN_TTL,
 ) -> tuple[str, str, str] | None:
-    """Rotate a refresh token, revoke the token family on replay, and enforce scope and resource bounds."""
+    """Rotate a refresh token atomically, revoke the token family on replay, and enforce scope and resource bounds."""
     if not refresh_token:
         return None
     now = time.time()
     refresh_hash = hash_oauth_secret(refresh_token)
-    row = conn.execute(
-        """SELECT token, refresh_token, client_id, client_name, scope, granted_scope, resource, token_family_id, expires_at, refresh_expires_at, rotated_at, revoked_at, account_id
-        FROM oauth_tokens WHERE refresh_token=?""",
-        (refresh_hash,),
-    ).fetchone()
-    if row is None:
-        return None
-    if client_id and row["client_id"] != client_id:
-        return None
-    family_id = row["token_family_id"]
-    if row["revoked_at"] is not None:
-        return None
-    if row["rotated_at"] is not None:
-        if family_id:
-            conn.execute("UPDATE oauth_tokens SET revoked_at=? WHERE token_family_id=? AND revoked_at IS NULL", (now, family_id))
-        else:
-            conn.execute("UPDATE oauth_tokens SET revoked_at=? WHERE refresh_token=? AND revoked_at IS NULL", (now, refresh_hash))
-        conn.commit()
-        return None
-    refresh_exp = row["refresh_expires_at"]
-    if refresh_exp is not None and float(refresh_exp) < now:
-        return None
+    nested = conn.in_transaction
+    if not nested:
+        conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute(
+            """SELECT token, refresh_token, client_id, client_name, scope, granted_scope, resource, token_family_id, expires_at, refresh_expires_at, rotated_at, revoked_at, account_id
+            FROM oauth_tokens WHERE refresh_token=?""",
+            (refresh_hash,),
+        ).fetchone()
+        if row is None:
+            if not nested and conn.in_transaction:
+                conn.rollback()
+            return None
+        if client_id and row["client_id"] != client_id:
+            if not nested and conn.in_transaction:
+                conn.rollback()
+            return None
+        family_id = row["token_family_id"]
+        if row["revoked_at"] is not None:
+            if not nested and conn.in_transaction:
+                conn.rollback()
+            return None
+        if row["rotated_at"] is not None:
+            if family_id:
+                conn.execute("UPDATE oauth_tokens SET revoked_at=? WHERE token_family_id=? AND revoked_at IS NULL", (now, family_id))
+            else:
+                conn.execute("UPDATE oauth_tokens SET revoked_at=? WHERE refresh_token=? AND revoked_at IS NULL", (now, refresh_hash))
+            if not nested and conn.in_transaction:
+                conn.commit()
+            return None
+        refresh_exp = row["refresh_expires_at"]
+        if refresh_exp is not None and float(refresh_exp) < now:
+            if not nested and conn.in_transaction:
+                conn.rollback()
+            return None
 
-    stored_resource = row["resource"]
-    if expected_resource is not None and stored_resource is not None and str(stored_resource) != str(expected_resource):
-        raise ValueError("invalid_target")
+        stored_resource = row["resource"]
+        if expected_resource is not None and stored_resource is not None and str(stored_resource) != str(expected_resource):
+            if not nested and conn.in_transaction:
+                conn.rollback()
+            raise ValueError("invalid_target")
 
-    base_scope = parse_oauth_scope(row["granted_scope"] or row["scope"] or "readonly")
-    effective_scope = base_scope
-    if requested_scope is not None and str(requested_scope).strip():
-        candidate_scope = parse_oauth_scope(requested_scope)
-        if not is_oauth_scope_subset(candidate_scope, base_scope):
-            raise ValueError("invalid_scope")
-        effective_scope = candidate_scope
+        base_scope = parse_oauth_scope(row["granted_scope"] or row["scope"] or "readonly")
+        effective_scope = base_scope
+        if requested_scope is not None and str(requested_scope).strip():
+            candidate_scope = parse_oauth_scope(requested_scope)
+            if not is_oauth_scope_subset(candidate_scope, base_scope):
+                if not nested and conn.in_transaction:
+                    conn.rollback()
+                raise ValueError("invalid_scope")
+            effective_scope = candidate_scope
 
-    cur = conn.execute(
-        """UPDATE oauth_tokens
-        SET rotated_at=?
-        WHERE token=? AND rotated_at IS NULL AND revoked_at IS NULL""",
-        (now, row["token"]),
-    )
-    if cur.rowcount != 1:
-        conn.rollback()
-        return None
+        cur = conn.execute(
+            """UPDATE oauth_tokens
+            SET rotated_at=?
+            WHERE token=? AND rotated_at IS NULL AND revoked_at IS NULL""",
+            (now, row["token"]),
+        )
+        if cur.rowcount != 1:
+            if family_id:
+                conn.execute("UPDATE oauth_tokens SET revoked_at=? WHERE token_family_id=? AND revoked_at IS NULL", (now, family_id))
+            if not nested and conn.in_transaction:
+                conn.commit()
+            return None
 
-    new_access = secrets.token_urlsafe(32)
-    new_refresh = secrets.token_urlsafe(32)
-    new_access_hash = hash_oauth_secret(new_access)
-    new_refresh_hash = hash_oauth_secret(new_refresh)
-    resolved_family = family_id or secrets.token_urlsafe(24)
-    resolved_refresh_exp = float(refresh_exp) if refresh_exp is not None else (now + OAUTH_REFRESH_TOKEN_TTL)
-    acct_id = int(row["account_id"]) if row["account_id"] is not None else ADMIN_ACCOUNT_ID
-    conn.execute(
-        """INSERT INTO oauth_tokens
-        (token, refresh_token, client_id, client_name, scope, granted_scope, resource, token_family_id, created_at, expires_at, refresh_expires_at, rotated_at, revoked_at, last_used_at, account_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)""",
-        (new_access_hash, new_refresh_hash, row["client_id"], row["client_name"], effective_scope, effective_scope, stored_resource, resolved_family, now, now + access_ttl, resolved_refresh_exp, now, acct_id),
-    )
-    conn.commit()
-    return new_access, new_refresh, effective_scope
+        new_access = secrets.token_urlsafe(32)
+        new_refresh = secrets.token_urlsafe(32)
+        new_access_hash = hash_oauth_secret(new_access)
+        new_refresh_hash = hash_oauth_secret(new_refresh)
+        resolved_family = family_id or secrets.token_urlsafe(24)
+        resolved_refresh_exp = float(refresh_exp) if refresh_exp is not None else (now + OAUTH_REFRESH_TOKEN_TTL)
+        acct_id = int(row["account_id"]) if row["account_id"] is not None else ADMIN_ACCOUNT_ID
+        conn.execute(
+            """INSERT INTO oauth_tokens
+            (token, refresh_token, client_id, client_name, scope, granted_scope, resource, token_family_id, created_at, expires_at, refresh_expires_at, rotated_at, revoked_at, last_used_at, account_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)""",
+            (new_access_hash, new_refresh_hash, row["client_id"], row["client_name"], effective_scope, effective_scope, stored_resource, resolved_family, now, now + access_ttl, resolved_refresh_exp, now, acct_id),
+        )
+        if not nested and conn.in_transaction:
+            conn.commit()
+        return new_access, new_refresh, effective_scope
+    except BaseException:
+        if not nested and conn.in_transaction:
+            conn.rollback()
+        raise
 
 
 def validate_oauth_token(

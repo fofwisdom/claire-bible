@@ -356,3 +356,65 @@ def test_cli_lock_refuses_change_without_new_revision(env, monkeypatch):
     monkeypatch.setattr("claire.plugin_host.lock.head_lock", lambda folder: head)
     (env.project / "ingest_adapter" / "claire.alpha" / "note.txt").write_text("change")
     assert main(["plugin", "lock"]) == 4
+
+
+def test_auto_enable_new_plugins_respects_state_and_overlap(env, monkeypatch, capsys):
+    from claire.cli import main
+    from claire.plugin_host.service import set_auto_enable_new, start_store, switch_plugin
+
+    make_plugin(env.project, "claire.alpha", hosts=["alpha.test"])
+    lock_project(env.project)
+    make_plugin(env.folder, "example.solo", name="solo", hosts=["solo.test"])
+    make_plugin(env.folder, "example.overlap", name="overlap", hosts=["alpha.test"])
+    make_plugin(env.folder, "example.off", name="off", hosts=["off.test"])
+    make_plugin(env.folder, "example.changed", name="changed", hosts=["changed.test"])
+
+    snap = rt.runtime().current()
+    assert snap.auto_enable_new is False
+    assert snap.status("claire.alpha").state == "enabled"
+    assert snap.status("example.solo").state == "new"
+    assert snap.status("example.overlap").state == "new"
+
+    # Prepare one explicitly disabled plugin and one changed plugin.
+    switch_plugin("example.off", enabled=True, digest=snap.status("example.off").digest, actor=1, via="test")
+    switch_plugin("example.off", enabled=False, actor=1, via="test")
+    changed_folder = env.folder / "ingest_adapter" / "example.changed"
+    switch_plugin("example.changed", enabled=True, digest=snap.status("example.changed").digest, actor=1, via="test")
+    (changed_folder / "note.txt").write_text("modified")
+
+    # Enabling auto_enable_new activates only valid, non-overlapping NEW plugins.
+    result = set_auto_enable_new(True, actor=1, via="test")
+    assert result.auto_enable_new is True
+    assert result.enabled_plugins == ("example.solo",)
+    snap = rt.runtime().current()
+    assert snap.auto_enable_new is True
+    assert snap.status("example.solo").state == "enabled"
+    assert snap.status("example.overlap").state == "new"
+    assert snap.status("example.off").state == "disabled"
+    assert snap.status("example.changed").state == "changed"
+
+    # Switching a plugin preserves auto_enable_new.
+    switch_plugin("example.solo", enabled=False, actor=1, via="test")
+    assert rt.runtime().current().auto_enable_new is True
+
+    # A plugin added later is auto-enabled on runtime refresh.
+    make_plugin(env.folder, "example.later", name="later", hosts=["later.test"])
+    rt.runtime().invalidate()
+    assert rt.runtime().current().status("example.later").state == "enabled"
+
+    # A plugin added later is also auto-enabled by start_store (claire migrate).
+    make_plugin(env.folder, "example.migrate", name="migrate", hosts=["migrate.test"])
+    assert start_store() is None
+    assert rt.runtime().current().status("example.migrate").state == "enabled"
+
+    # CLI auto-enable off / on and list --json output.
+    capsys.readouterr()
+    assert main(["plugin", "auto-enable", "off", "--json"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["data"]["auto_enable_new"] is False
+    assert main(["plugin", "list", "--json"]) == 0
+    listed = json.loads(capsys.readouterr().out)
+    assert listed["data"]["auto_enable_new"] is False
+    assert main(["plugin", "auto-enable", "on", "--json"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["data"]["auto_enable_new"] is True

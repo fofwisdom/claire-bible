@@ -715,6 +715,7 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         ("POST", "/api/admin/alias-correction/sweep"),
         ("PUT", "/api/admin/graph/document-merge/settings"),
         ("POST", "/api/admin/graph/document-merge/sweep"),
+        ("PUT", "/api/admin/plugins"),
         ("PUT", "/api/admin/plugins/{id}"),
         ("PUT", "/api/admin/server/ui-style"),
         ("DELETE", "/api/admin/plugins/{id}"),

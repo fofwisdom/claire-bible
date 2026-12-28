@@ -3,6 +3,7 @@
 Value (JSON)::
 
     {"initialized_at": 1763500000.0,
+     "auto_enable_new": false,
      "records": {"claire.youtube": {"enabled": true, "approved_digest": "sha256:…", "approved_revision": 1,
                                     "changed_at": 1763500000.0, "changed_by": 1}}}
 
@@ -47,6 +48,7 @@ class PluginRecord:
 class PluginRecords:
     initialized_at: float
     records: dict[str, PluginRecord]
+    auto_enable_new: bool = False
 
 
 def _parse(raw: str) -> PluginRecords:
@@ -62,14 +64,22 @@ def _parse(raw: str) -> PluginRecords:
             )
             for plugin_id, item in data["records"].items()
         }
-        return PluginRecords(initialized_at=float(data["initialized_at"]), records=records)
+        return PluginRecords(
+            initialized_at=float(data["initialized_at"]),
+            records=records,
+            auto_enable_new=bool(data.get("auto_enable_new", False)),
+        )
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
         raise PluginRecordError(f"server_settings.{SETTING_KEY} is not valid: {exc}") from exc
 
 
 def _dump(records: PluginRecords) -> str:
     return json.dumps(
-        {"initialized_at": records.initialized_at, "records": {k: v.to_dict() for k, v in sorted(records.records.items())}},
+        {
+            "initialized_at": records.initialized_at,
+            "auto_enable_new": bool(records.auto_enable_new),
+            "records": {k: v.to_dict() for k, v in sorted(records.records.items())},
+        },
         ensure_ascii=False,
         sort_keys=True,
     )
@@ -165,10 +175,74 @@ def switch(
             changed_at=ts,
             changed_by=changed_by,
         )
-        result = PluginRecords(initialized_at=current.initialized_at, records=records)
+        result = PluginRecords(initialized_at=current.initialized_at, records=records, auto_enable_new=current.auto_enable_new)
         _write(conn, result, updated_by=changed_by, now=ts)
         conn.execute("COMMIT")
         return result
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+
+
+def set_auto_enable_new(
+    conn: sqlite3.Connection,
+    enabled: bool,
+    *,
+    changed_by: int | None,
+    now: float | None = None,
+) -> PluginRecords:
+    """Set whether newly discovered valid non-overlapping ingest plugins are enabled automatically."""
+    ts = time.time() if now is None else now
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        current = read_records(conn)
+        if current is None:
+            raise PluginRecordError("the plugin store has not started on this server")
+        result = PluginRecords(initialized_at=current.initialized_at, records=current.records, auto_enable_new=bool(enabled))
+        _write(conn, result, updated_by=changed_by, now=ts)
+        conn.execute("COMMIT")
+        return result
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+
+
+def auto_enable_new_plugins(
+    conn: sqlite3.Connection,
+    candidates: list[tuple[str, int, str]],
+    *,
+    now: float | None = None,
+) -> list[str]:
+    """Enable each candidate ``(plugin_id, revision, digest)`` that has no record yet when ``auto_enable_new`` is on."""
+    ts = time.time() if now is None else now
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        current = read_records(conn)
+        if current is None or not current.auto_enable_new:
+            conn.execute("COMMIT")
+            return []
+        records = dict(current.records)
+        enabled_ids: list[str] = []
+        for plugin_id, revision, digest in candidates:
+            if plugin_id in records:
+                continue
+            records[plugin_id] = PluginRecord(
+                enabled=True,
+                approved_digest=digest,
+                approved_revision=revision,
+                changed_at=ts,
+                changed_by=None,
+            )
+            enabled_ids.append(plugin_id)
+        if enabled_ids:
+            _write(
+                conn,
+                PluginRecords(initialized_at=current.initialized_at, records=records, auto_enable_new=current.auto_enable_new),
+                updated_by=None,
+                now=ts,
+            )
+        conn.execute("COMMIT")
+        return enabled_ids
     except BaseException:
         conn.execute("ROLLBACK")
         raise
@@ -184,7 +258,7 @@ def delete_record(conn: sqlite3.Connection, plugin_id: str, *, changed_by: int |
             conn.execute("COMMIT")
             return False
         records = {k: v for k, v in current.records.items() if k != plugin_id}
-        _write(conn, PluginRecords(initialized_at=current.initialized_at, records=records), updated_by=changed_by, now=ts)
+        _write(conn, PluginRecords(initialized_at=current.initialized_at, records=records, auto_enable_new=current.auto_enable_new), updated_by=changed_by, now=ts)
         conn.execute("COMMIT")
         return True
     except BaseException:

@@ -53,5 +53,5 @@ digest = "sha256:02b9ba2707d2338dff3c31b0d324a8a8a17b95ff695993185ef9625b04806cf
 
 [[plugin]]
 id = "claire.youtube"
-revision = 5
-digest = "sha256:a4261bd238fa91069ae380450072a860bec4e304fedf9fda4e825fd3f7ff4abe"
+revision = 7
+digest = "sha256:8af306bbad227f1456bb3798be8e97ababe6640e614f7571e63b78739f9b6dbe"

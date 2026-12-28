@@ -28,11 +28,13 @@ from claire.plugin_sdk import (
     format_chapters,
     get_cached_video_file,
     get_transcript_provider,
+    harden_ytdlp_proxy,
     host_matches_any,
     parse_ytdlp_extractor_args,
     save_video_file_to_cache,
     slice_document_text,
     url_host,
+    ytdlp_guarded_proxy,
 )
 
 _ctx: PluginContext | None = None
@@ -273,10 +275,13 @@ def extract_youtube_ytdlp(
     info: dict[str, Any] = {}
     caption = CaptionAcquisition()
     try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(url, download=False) or {}
-            if info:
-                caption = acquire_caption(info, target_langs, ydl)
+        with ytdlp_guarded_proxy(settings) as proxy_url:
+            ydl_opts["proxy"] = proxy_url
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                harden_ytdlp_proxy(ydl, proxy_url)
+                info = ydl.extract_info(url, download=False) or {}
+                if info:
+                    caption = acquire_caption(info, target_langs, ydl)
     except Exception as e:
         logger.warning("yt-dlp metadata extraction failed for %s: %s", url, e)
     return info, caption
@@ -374,15 +379,22 @@ def transcribe_youtube_audio(
             audio_opts["extractor_args"] = ext_args
         downloaded_file: Path | None = None
         try:
-            try:
-                with yt_dlp.YoutubeDL(audio_opts) as ydl:
-                    ydl.download([url])
-            except Exception as dl_err:
-                logger.debug("Primary audio format download failed for %s, trying fallback: %s", url, dl_err)
-                fallback_opts = dict(audio_opts)
-                fallback_opts["format"] = "ba/b[height<=360]/b"
-                with yt_dlp.YoutubeDL(fallback_opts) as ydl:
-                    ydl.download([url])
+            with ytdlp_guarded_proxy(settings) as proxy_url:
+                audio_opts["proxy"] = proxy_url
+                audio_opts["hls_prefer_native"] = True
+                try:
+                    with yt_dlp.YoutubeDL(audio_opts) as ydl:
+                        harden_ytdlp_proxy(ydl, proxy_url)
+                        ydl.download([url])
+                except Exception as dl_err:
+                    logger.debug("Primary audio format download failed for %s, trying fallback: %s", url, dl_err)
+                    fallback_opts = dict(audio_opts)
+                    fallback_opts["format"] = "ba/b[height<=360]/b"
+                    fallback_opts["proxy"] = proxy_url
+                    fallback_opts["hls_prefer_native"] = True
+                    with yt_dlp.YoutubeDL(fallback_opts) as ydl:
+                        harden_ytdlp_proxy(ydl, proxy_url)
+                        ydl.download([url])
 
             audio_candidates = [
                 p for p in Path(tmp_dir).glob("audio.*")

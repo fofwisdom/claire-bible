@@ -206,6 +206,8 @@ async def run_cycle(ctx: AccountsContext) -> dict[str, int]:
         try:
             # The kept tokens of signups that were not completed hold a grant: delete the expired rows also while the server runs.
             auth_db.prune_expired_idp_rows(auth_conn)
+            auth_db.prune_stale_oidc_states(auth_conn)
+            auth_db.prune_login_throttle(auth_conn)
             return [(grant.account_id, grant.provider_id) for grant in auth_db.list_idp_account_grants(auth_conn)]
         finally:
             auth_conn.close()

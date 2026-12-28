@@ -64,8 +64,15 @@ DCR_MAX_BODY_BYTES = 16 * 1024
 DCR_DAILY_REGISTRATION_CAP = 1000
 _DCR_RATE_LIMIT_WINDOW_SECONDS = 60.0
 _DCR_RATE_LIMIT_MAX_REQUESTS = 60
+_AUTHORIZE_RATE_LIMIT_MAX_REQUESTS = 60
+_TOKEN_RATE_LIMIT_MAX_REQUESTS = 120
 _DEVICE_RATE_LIMIT_MAX_REQUESTS = 60
+_DEVICE_VERIFY_RATE_LIMIT_MAX_REQUESTS = 30
+_OAUTH_MAX_STATE_LENGTH = 512
+_OAUTH_MAX_PKCE_CHALLENGE_LENGTH = 128
+_TRANSIENT_PRUNE_INTERVAL_SECONDS = 300.0
 _RATE_LOCK = threading.Lock()
+_last_transient_prune_at = 0.0
 # The request times of each ``{bucket}:{IP group}`` key, least recently used first. A key without a time in the window is removed (security review RATE-3).
 _PUBLIC_ENDPOINT_WINDOWS: OrderedDict[str, deque[float]] = OrderedDict()
 # The most keys that the map keeps. When a new key comes and the map is full, the least recently used key goes: an attacker with many addresses cannot grow the memory without bound, and the other clients are not refused because the map is full.
@@ -1007,6 +1014,22 @@ async def handle_authorization_server_metadata(request: Request) -> Response:
     return JSONResponse(payload, headers={"Cache-Control": "public, max-age=3600"})
 
 
+def _maybe_prune_oauth_transient(conn: sqlite3.Connection, *, force: bool = False) -> None:
+    """Prune expired OAuth pending requests, device codes, and codes at most once per interval unless forced."""
+    global _last_transient_prune_at
+    now_mono = time.monotonic()
+    with _RATE_LOCK:
+        if not force and _last_transient_prune_at > 0.0 and (now_mono - _last_transient_prune_at) < _TRANSIENT_PRUNE_INTERVAL_SECONDS:
+            return
+        _last_transient_prune_at = now_mono
+    dbm.prune_expired_oauth_transient_rows(conn)
+
+
+def _is_valid_pkce_challenge(value: str) -> bool:
+    """Accept printable ASCII PKCE challenges without whitespace up to 128 characters."""
+    return bool(value) and len(value) <= _OAUTH_MAX_PKCE_CHALLENGE_LENGTH and all(0x21 <= ord(ch) <= 0x7E for ch in value)
+
+
 async def handle_register(request: Request) -> Response:
     """POST /oauth/register (RFC 7591 Dynamic Client Registration)."""
     config: WebRuntimeConfig = request.app.state.runtime_config
@@ -1051,8 +1074,10 @@ async def handle_register(request: Request) -> Response:
 
     conn = dbm.connect_existing(config.db_file)
     try:
-        if dbm.count_recent_oauth_client_registrations(conn, since=time.time() - 86400.0) >= DCR_DAILY_REGISTRATION_CAP:
-            log.warning("oauth registration refused: the server has %d client registrations in the last 24 hours (DCR_DAILY_REGISTRATION_CAP)", DCR_DAILY_REGISTRATION_CAP)
+        now = time.time()
+        dbm.prune_unused_oauth_clients(conn, older_than=now - dbm.OAUTH_UNUSED_CLIENT_TTL, now=now, api="mcp")
+        if dbm.count_recent_oauth_client_registrations(conn, since=now - 86400.0, api="mcp") >= DCR_DAILY_REGISTRATION_CAP:
+            log.warning("oauth registration refused: the server has %d MCP client registrations in the last 24 hours (DCR_DAILY_REGISTRATION_CAP)", DCR_DAILY_REGISTRATION_CAP)
             return JSONResponse({"error": "invalid_client_metadata", "error_description": "The server has too many client registrations in the last 24 hours. Try again later."}, status_code=429, headers={"Cache-Control": "no-store", "Retry-After": "3600"})
         reg = dbm.register_oauth_client(conn, client_name, redirect_uris, confidential=confidential)
     finally:
@@ -1114,12 +1139,17 @@ async def _handle_authorize(request: Request) -> Response:
                 api = _resource_api(resource, origin)
                 client_badge = _client_badge_text(client_id, allow_http=allow_http)
             else:
+                req_ip = client_ip(request.scope, config.trusted_proxies)
+                if not _check_public_rate_limit("oauth_authorize", req_ip, _AUTHORIZE_RATE_LIMIT_MAX_REQUESTS):
+                    return JSONResponse({"error": "invalid_request", "error_description": "Too many authorization requests"}, status_code=429, headers={**no_store_headers, "Retry-After": "60"})
                 client_id = params.get("client_id", "")
                 redirect_uri = params.get("redirect_uri", "")
                 response_type = params.get("response_type", "")
                 code_challenge = params.get("code_challenge", "")
                 code_challenge_method = params.get("code_challenge_method", "")
                 state = params.get("state", "")
+                if len(state) > _OAUTH_MAX_STATE_LENGTH:
+                    return JSONResponse({"error": "invalid_request", "error_description": "state parameter is too long"}, status_code=400, headers=no_store_headers)
                 if response_type != "code":
                     return JSONResponse({"error": "unsupported_response_type"}, status_code=400, headers=no_store_headers)
                 if not client_id or not redirect_uri:
@@ -1139,7 +1169,7 @@ async def _handle_authorize(request: Request) -> Response:
                         return JSONResponse({"error": checked[1][0], "error_description": checked[1][1]}, status_code=400, headers=no_store_headers)
                     scope, resource = checked
                 else:
-                    if code_challenge_method != "S256" or not code_challenge:
+                    if code_challenge_method != "S256" or not _is_valid_pkce_challenge(code_challenge):
                         return JSONResponse({"error": "invalid_request", "error_description": "PKCE S256 code_challenge is required"}, status_code=400, headers=no_store_headers)
                     try:
                         scope = dbm.parse_oauth_scope(params.get("scope"))
@@ -1152,6 +1182,12 @@ async def _handle_authorize(request: Request) -> Response:
                         return JSONResponse({"error": exc.error, "error_description": exc.description}, status_code=400, headers=no_store_headers)
 
             if authed_acc is None:
+                if not tx_param:
+                    _maybe_prune_oauth_transient(conn)
+                    if dbm.count_active_oauth_pending_requests(conn) >= dbm.OAUTH_MAX_ACTIVE_PENDING_REQUESTS:
+                        _maybe_prune_oauth_transient(conn, force=True)
+                        if dbm.count_active_oauth_pending_requests(conn) >= dbm.OAUTH_MAX_ACTIVE_PENDING_REQUESTS:
+                            return JSONResponse({"error": "invalid_request", "error_description": "Too many pending authorization requests"}, status_code=429, headers={**no_store_headers, "Retry-After": "60"})
                 tx_id = tx_param or dbm.create_oauth_pending_request(
                     conn,
                     client_id=client_id,
@@ -1198,6 +1234,10 @@ async def _handle_authorize(request: Request) -> Response:
     if _cookie_present or request.headers.get("origin") or request.headers.get("sec-fetch-site"):
         if not same_origin(request):
             return JSONResponse({"error": "access_denied", "error_description": "Cross-origin request rejected"}, status_code=403, headers=no_store_headers)
+
+    req_ip = client_ip(request.scope, config.trusted_proxies)
+    if not _check_public_rate_limit("device_verify", req_ip, _DEVICE_VERIFY_RATE_LIMIT_MAX_REQUESTS):
+        return JSONResponse({"error": "invalid_request", "error_description": "Too many device verification requests"}, status_code=429, headers={**no_store_headers, "Retry-After": "60"})
 
     form = await request.form()
     action = str(form.get("action") or "").strip().lower()
@@ -1371,6 +1411,9 @@ async def _handle_token(request: Request) -> Response:
     config: WebRuntimeConfig = request.app.state.runtime_config
     origin = config.public_origin.rstrip("/")
     no_store = {"Cache-Control": "no-store", "Pragma": "no-cache"}
+    req_ip = client_ip(request.scope, config.trusted_proxies)
+    if not _check_public_rate_limit("oauth_token", req_ip, _TOKEN_RATE_LIMIT_MAX_REQUESTS):
+        return JSONResponse({"error": "invalid_request", "error_description": "Too many token requests"}, status_code=429, headers={**no_store, "Retry-After": "60"})
     params, raw_resources = await _parse_request_params(request)
     grant_type = str(params.get("grant_type") or "")
 
@@ -1743,6 +1786,12 @@ async def handle_device_authorization(request: Request) -> Response:
         if resolved_client.api != "mcp":
             return JSONResponse({"error": "unauthorized_client", "error_description": "The client cannot use the device flow"}, status_code=400, headers=no_store)
 
+        _maybe_prune_oauth_transient(conn)
+        if dbm.count_active_oauth_device_codes(conn) >= dbm.OAUTH_MAX_ACTIVE_DEVICE_CODES:
+            _maybe_prune_oauth_transient(conn, force=True)
+            if dbm.count_active_oauth_device_codes(conn) >= dbm.OAUTH_MAX_ACTIVE_DEVICE_CODES:
+                return JSONResponse({"error": "invalid_request", "error_description": "Too many active device authorization requests"}, status_code=429, headers={**no_store, "Retry-After": "60"})
+
         dc = dbm.create_oauth_device_code(
             conn,
             client_id=client_id,
@@ -1781,6 +1830,10 @@ async def handle_device_verification(request: Request) -> Response:
 
     if request.method in ("GET", "HEAD"):
         raw_code = "".join(c for c in request.query_params.get("user_code", "") if c.isalnum() or c == "-")[:16]
+        if raw_code:
+            req_ip = client_ip(request.scope, config.trusted_proxies)
+            if not _check_public_rate_limit("device_verify", req_ip, _DEVICE_VERIFY_RATE_LIMIT_MAX_REQUESTS):
+                return JSONResponse({"error": "invalid_request", "error_description": "Too many device verification requests"}, status_code=429, headers={**no_store_headers, "Retry-After": "60"})
         conn = dbm.connect_existing(config.db_file)
         try:
             authed_acc, device_binding = _resolve_session_account(conn, cookie_token)
@@ -1817,6 +1870,10 @@ async def handle_device_verification(request: Request) -> Response:
     if _cookie_present or request.headers.get("origin") or request.headers.get("sec-fetch-site"):
         if not same_origin(request):
             return JSONResponse({"error": "access_denied", "error_description": "Cross-origin request rejected"}, status_code=403, headers=no_store_headers)
+
+    req_ip = client_ip(request.scope, config.trusted_proxies)
+    if not _check_public_rate_limit("device_verify", req_ip, _DEVICE_VERIFY_RATE_LIMIT_MAX_REQUESTS):
+        return JSONResponse({"error": "invalid_request", "error_description": "Too many device verification requests"}, status_code=429, headers={**no_store_headers, "Retry-After": "60"})
 
     form = await request.form()
     user_code = str(form.get("user_code") or "").strip()

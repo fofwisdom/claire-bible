@@ -173,6 +173,7 @@ APP_ONE_OFF_COMMANDS = {
     "reembed",
     "telemetry",
     "request-latency",
+    "security-audit",
     "support-bundle",
     "providers",
     "doc",
@@ -4198,6 +4199,17 @@ def _trusted_proxies_notice(runtime: Runtime) -> str | None:
     )
 
 
+def _warn_security_posture(runtime: Runtime) -> list[str]:
+    """Return non-blocking production security posture warnings for preflight."""
+    warnings: list[str] = []
+    if not runtime.dev and _truthy_flag(_effective(runtime.values, "CLAIRE_ALLOW_PRIVATE_NETWORKS")):
+        warnings.append(
+            "CLAIRE_ALLOW_PRIVATE_NETWORKS is enabled in production. This relaxes SSRF private-network blocking. "
+            "Disable it unless required, or narrow targets with CLAIRE_PRIVATE_NETWORK_ALLOWLIST."
+        )
+    return warnings
+
+
 def command_preflight(runtime: Runtime) -> int:
     run_command(("docker", "--version"), cwd=runtime.layout.root)
     run_command(("docker", "compose", "version"), cwd=runtime.layout.root)
@@ -4218,6 +4230,8 @@ def command_preflight(runtime: Runtime) -> int:
     trusted_proxies_notice = _trusted_proxies_notice(runtime)
     if trusted_proxies_notice is not None:
         print(f"cb-manuscript: Warning: {trusted_proxies_notice}")
+    for warning in _warn_security_posture(runtime):
+        print(f"cb-manuscript: Warning: {warning}")
 
     print(f"root: {runtime.layout.root}")
     print(f"profile: {runtime.environment}")

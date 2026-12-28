@@ -6141,6 +6141,15 @@ def create_app(
 
     async def syndication_link_preview_route(request: Request) -> JSONResponse:
         """``POST /api/syndication/link-preview``: SSRF-safe plain-text reader preview for an external ``http(s)`` link."""
+        from . import oauth
+        from .principal import request_principal
+        from .security import client_ip
+
+        principal = request_principal(request)
+        limiter_key = f"acct:{principal.account_id}" if principal.account_id is not None else client_ip(request.scope, runtime_cfg.trusted_proxies)
+        if not oauth._check_public_rate_limit("link_preview", limiter_key, 30):
+            return JSONResponse({"ok": False, "error": "rate_limited"}, status_code=429, headers={"Retry-After": "60", "Cache-Control": "no-store"})
+
         body = await _json_object(request)
         raw_url = body.get("url")
         if not isinstance(raw_url, str):
@@ -9728,17 +9737,41 @@ def create_app(
                 conn.close()
 
         def _daily_data_sweeps() -> None:
-            # The clients of /oauth/register that got no grant (security review RATE-3). An error here does not stop the sweep of the stored translations.
+            # The clients of /oauth/register that got no grant (security review RATE-3) and expired transient OAuth rows. An error here does not stop the sweep of the stored translations.
             try:
                 oauth_conn = dbm.connect_existing(s.db_file)
                 try:
                     pruned = dbm.prune_unused_oauth_clients(oauth_conn)
+                    transient = dbm.prune_expired_oauth_transient_rows(oauth_conn)
                 finally:
                     oauth_conn.close()
                 if pruned:
                     log.info("oauth clients: %d registered client(s) without a grant deleted", pruned)
+                if any(transient.values()):
+                    log.info(
+                        "oauth transient rows deleted: pending=%d device=%d codes=%d",
+                        transient["pending_requests"],
+                        transient["device_codes"],
+                        transient["codes"],
+                    )
             except Exception as exc:  # noqa: BLE001
                 log.warning("oauth client sweep failed: %s", type(exc).__name__)
+            try:
+                from ..store import auth_db as _auth_db
+
+                auth_path = _auth_db.auth_db_path(s.data_dir)
+                if auth_path.is_file():
+                    auth_conn = sqlite3.connect(str(auth_path), timeout=5.0)
+                    try:
+                        auth_conn.execute("PRAGMA busy_timeout=5000;")
+                        pruned_states = _auth_db.prune_stale_oidc_states(auth_conn)
+                        pruned_throttle = _auth_db.prune_login_throttle(auth_conn)
+                    finally:
+                        auth_conn.close()
+                    if pruned_states or pruned_throttle:
+                        log.info("auth transient rows deleted: oidc_states=%d login_throttle=%d", pruned_states, pruned_throttle)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("auth transient sweep failed: %s", type(exc).__name__)
             _stored_translation_sweep()
 
         media_cleanup_task = asyncio.create_task(_media_cleanup_scheduler(s, after_retention=_daily_data_sweeps))

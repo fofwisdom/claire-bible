@@ -13,9 +13,9 @@ dependencies = [
     "lxml>=6.1",
     "youtube-transcript-api>=1.2",
     "python-slugify>=9.2",
-    "pypdf>=7.1",
+    "pypdf>=7.2.0",
     "pypdfium2>=5.15",
-    "starlette>=1.10,<2",
+    "starlette>=1.11.2,<2",
     "uvicorn>=0.54,<1",
     "mcp>=2.3",
     "beautifulsoup4>=4.15",
@@ -30,8 +30,8 @@ dependencies = [
 [project.optional-dependencies]
 vec = ["sqlite-vec>=0.1.9"]
 # Stealth scraping for anti-bot and JS pages (escalation path): curl-cffi gives browser TLS fingerprints, and patchright controls system Chromium.
-stealth = ["curl-cffi>=0.17.0", "patchright>=1.64.4"]
-audio = ["yt-dlp[curl-cffi]>=2024.8.0"]
+stealth = ["curl-cffi>=0.17.1", "patchright>=1.64.4"]
+audio = ["yt-dlp[curl-cffi]>=2026.12.12"]
 # 한국어 형태소 분석 검색 (Apache 2.0 라이선스 보장 버전 고정)
 ko = ["kiwipiepy>=0.25.1"]
 dev = ["pytest>=9.2", "pytest-asyncio>=1.5", "httpx2>=2.16,<3", "pytest-xdist>=3.8", "pytest-timeout>=2.4", "ty>=0.0.107"]

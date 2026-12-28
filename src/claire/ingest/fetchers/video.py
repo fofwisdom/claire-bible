@@ -24,6 +24,7 @@ from .captions import (
     format_chapters,
     is_valid_speech_vtt,
 )
+from .ytdlp_proxy import harden_ytdlp_proxy, ytdlp_guarded_proxy
 
 logger = logging.getLogger(__name__)
 
@@ -221,20 +222,23 @@ def fetch_video(
         if ext_args:
             ydl_opts["extractor_args"] = ext_args
 
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            try:
-                info = ydl.extract_info(resolved_url, download=False) or {}
-            except Exception as e:
-                logger.warning("yt-dlp metadata extraction failed for %s: %s", resolved_url, e)
-                # 원본 URL로 재시도
-                if resolved_url != url:
-                    try:
-                        check_media_url(url, settings)
-                        info = ydl.extract_info(url, download=False) or {}
-                    except Exception:  # noqa: BLE001
-                        pass
-            if info:
-                caption = acquire_caption(info, target_langs, ydl)
+        with ytdlp_guarded_proxy(settings) as proxy_url:
+            ydl_opts["proxy"] = proxy_url
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                harden_ytdlp_proxy(ydl, proxy_url)
+                try:
+                    info = ydl.extract_info(resolved_url, download=False) or {}
+                except Exception as e:
+                    logger.warning("yt-dlp metadata extraction failed for %s: %s", resolved_url, e)
+                    # 원본 URL로 재시도
+                    if resolved_url != url:
+                        try:
+                            check_media_url(url, settings)
+                            info = ydl.extract_info(url, download=False) or {}
+                        except Exception:  # noqa: BLE001
+                            pass
+                if info:
+                    caption = acquire_caption(info, target_langs, ydl)
     except ImportError:
         logger.info("yt-dlp is not installed, falling back to minimal video fetch")
 
@@ -343,17 +347,24 @@ def fetch_video(
                     try:
                         import yt_dlp
 
-                        try:
-                            with yt_dlp.YoutubeDL(audio_opts) as ydl:
-                                ydl.download([resolved_url])
-                        except Exception as dl_err:
-                            if limits.reason:
-                                raise FetchError(limits.reason) from dl_err
-                            logger.debug("Primary audio format download failed, trying fallback: %s", dl_err)
-                            fallback_opts = dict(audio_opts)
-                            fallback_opts["format"] = "ba/b[height<=360]/b"
-                            with yt_dlp.YoutubeDL(fallback_opts) as ydl:
-                                ydl.download([resolved_url])
+                        with ytdlp_guarded_proxy(settings) as proxy_url:
+                            audio_opts["proxy"] = proxy_url
+                            audio_opts["hls_prefer_native"] = True
+                            try:
+                                with yt_dlp.YoutubeDL(audio_opts) as ydl:
+                                    harden_ytdlp_proxy(ydl, proxy_url)
+                                    ydl.download([resolved_url])
+                            except Exception as dl_err:
+                                if limits.reason:
+                                    raise FetchError(limits.reason) from dl_err
+                                logger.debug("Primary audio format download failed, trying fallback: %s", dl_err)
+                                fallback_opts = dict(audio_opts)
+                                fallback_opts["format"] = "ba/b[height<=360]/b"
+                                fallback_opts["proxy"] = proxy_url
+                                fallback_opts["hls_prefer_native"] = True
+                                with yt_dlp.YoutubeDL(fallback_opts) as ydl:
+                                    harden_ytdlp_proxy(ydl, proxy_url)
+                                    ydl.download([resolved_url])
                         if limits.reason:
                             raise FetchError(limits.reason)
 

@@ -242,13 +242,11 @@ def _is_trusted(address: _IPAddress, trusted: tuple[_IPNetwork, ...]) -> bool:
 
 
 def client_ip(scope: Scope, trusted_proxies: tuple[_IPNetwork, ...]) -> str:
-    """로그인 실패 제한 키로 쓸 클라이언트 IP.
+    """로그인 실패 제한 키와 접근 로그 ``client_group`` 귀속에 쓸 클라이언트 IP.
 
     - 바로 앞 피어(ASGI ``client``)가 ``trusted_proxies``에 없으면 피어 주소를 쓴다. 목록이 비면 항상 피어다.
     - 신뢰 피어이면 ``X-Forwarded-For``를 오른쪽부터 읽어 신뢰 목록에 없는 첫 주소를 쓴다. 왼쪽 값은 클라이언트가 마음대로 넣을 수 있어 그보다 왼쪽은 보지 않는다. 모든 항목이 신뢰 대역이면 가장 왼쪽 항목을 쓴다.
     - 헤더가 없거나, 여러 줄이거나, 항목 하나라도 IP 주소가 아니면(포트·빈 항목·``unknown`` 등) 피어 주소를 쓴다. 헤더를 추측해 고치지 않는다(C1).
-
-    접근 로그의 IP 표기는 이 함수를 쓰지 않는다.
     """
     client = scope.get("client")
     peer_raw = client[0] if client and client[0] else ""
@@ -1135,6 +1133,7 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("HEAD", "/admin/plugins"): _system("admin", "none"),
     ("GET", "/api/admin/plugins"): _system("admin", "none"),
     ("HEAD", "/api/admin/plugins"): _system("admin", "none"),
+    ("PUT", "/api/admin/plugins"): _system("admin", "none"),
     ("PUT", "/api/admin/plugins/{id}"): _system("admin", "none"),
     ("DELETE", "/api/admin/plugins/{id}"): _system("admin", "none"),
     # ALIAS_CORRECTION_DESIGN.md Sections 11 and 12.2: the graph maintenance (the server administrator only).
@@ -2918,14 +2917,27 @@ class SafeAccessLogMiddleware:
         finally:
             elapsed_ms = (time.perf_counter() - started) * 1000
             log.info(
-                "request id=%s method=%s path=%s status=%d duration_ms=%.1f%s",
+                "request id=%s method=%s path=%s status=%d duration_ms=%.1f client_group=%s scope=%s%s",
                 request_id,
                 scope.get("method", "-"),
                 _safe_log_path(str(scope.get("path", "")), method=str(scope.get("method", "")), inner_path=getattr(state.get(PARSED_PREFIX_STATE_KEY), "inner_path", None)),
                 status,
                 elapsed_ms,
+                _access_log_client_group(scope, self.config),
+                str(state.get(_AUTH_SCOPE_KEY) or "-"),
                 _activitypub_log_suffix(scope),
             )
+
+
+def _access_log_client_group(scope: Scope, config: WebRuntimeConfig | None) -> str:
+    """Return a privacy-preserving client group (IPv4 address or IPv6 /64 prefix) for access-log attribution."""
+    trusted = config.trusted_proxies if config is not None else ()
+    raw_ip = client_ip(scope, trusted)
+    if not raw_ip or raw_ip == "-":
+        return "-"
+    from ..store.auth_db import rate_limit_address_group
+
+    return rate_limit_address_group(raw_ip)
 
 
 _AGENT_SERVER_RE = re.compile(r"\+https?://([A-Za-z0-9.-]{1,253}(?::[0-9]{1,5})?)")

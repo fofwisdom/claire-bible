@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import time
 from typing import Any
+from xml.sax.saxutils import escape as xml_escape
 
 from starlette.requests import Request
 from starlette.responses import FileResponse, HTMLResponse, PlainTextResponse, Response
@@ -68,6 +69,26 @@ def public_sitemap_targets(settings: Settings, theme_mgr: KnowledgeBaseManager |
     return [(settings.db_file, 0)]
 
 
+def _canonical_public_base_url(request: Request, settings: Settings) -> tuple[str, str]:
+    """Return ``(cache_key, base_url)`` derived strictly from runtime config or settings, never from untrusted ``X-Forwarded-Proto``."""
+    runtime_cfg = getattr(getattr(request, "app", None), "state", None)
+    cfg = getattr(runtime_cfg, "runtime_config", None) if runtime_cfg is not None else None
+    public_origin = getattr(cfg, "public_origin", None)
+    if isinstance(public_origin, str) and public_origin.strip():
+        base_url = public_origin.strip().rstrip("/")
+        return base_url, base_url
+    host_header = (request.headers.get("host") or "").strip()
+    authority = host_header or str(getattr(settings, "fqdn", "") or "").strip() or "localhost"
+    env = str(getattr(settings, "environment", "") or "").strip().lower()
+    if env == "production":
+        proto = "https"
+    else:
+        raw_scheme = str(request.url.scheme or "").strip().lower()
+        proto = raw_scheme if raw_scheme in ("http", "https") else "https"
+    base_url = f"{proto}://{authority}".rstrip("/")
+    return base_url, base_url
+
+
 def build_public_site_routes(
     *,
     settings: Settings,
@@ -118,10 +139,8 @@ def build_public_site_routes(
             has_public_targets = False
         else:
             has_public_targets = bool(await asyncio.to_thread(public_sitemap_targets, settings, theme_mgr))
-        host_header = request.headers.get("host") or ""
-        proto = request.headers.get("x-forwarded-proto") or request.url.scheme or "https"
-        authority = host_header or getattr(settings, "fqdn", "") or "localhost"
-        sitemap_url = f"{proto}://{authority}/sitemap.xml"
+        _cache_key, base_url = _canonical_public_base_url(request, settings)
+        sitemap_url = f"{base_url}/sitemap.xml"
         content = public_crawling.render_robots_txt(config, has_public_targets=has_public_targets, sitemap_url=sitemap_url)
         return PlainTextResponse(content, media_type="text/plain; charset=utf-8")
 
@@ -134,15 +153,12 @@ def build_public_site_routes(
         if not target_dbs:
             return PlainTextResponse("Not Found", status_code=404)
 
-        host_header = request.headers.get("host") or ""
-        proto = request.headers.get("x-forwarded-proto") or request.url.scheme or "https"
-        authority = host_header or getattr(settings, "fqdn", "") or "localhost"
-        base_url = f"{proto}://{authority}".rstrip("/")
+        cache_key, base_url = _canonical_public_base_url(request, settings)
 
         cache_ttl = config.sitemap_cache_ttl
         now = time.time()
         if cache_ttl > 0:
-            cached = sitemap_cache.get(authority)
+            cached = sitemap_cache.get(cache_key)
             if cached is not None:
                 cached_at, cached_etag, cached_xml = cached
                 if now - cached_at < cache_ttl:
@@ -171,11 +187,12 @@ def build_public_site_routes(
             except Exception:
                 pass
 
+        escaped_root = xml_escape(f"{base_url}/")
         xml_lines = [
             '<?xml version="1.0" encoding="UTF-8"?>',
             '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
             "  <url>",
-            f"    <loc>{base_url}/</loc>",
+            f"    <loc>{escaped_root}</loc>",
             "    <changefreq>daily</changefreq>",
             "    <priority>1.0</priority>",
             "  </url>",
@@ -187,7 +204,7 @@ def build_public_site_routes(
             if not tok or tok in seen_tokens:
                 continue
             seen_tokens.add(tok)
-            loc = permalinks.permalink_url(base_url, tok)
+            loc = xml_escape(permalinks.permalink_url(base_url, tok))
             lastmod = ""
             fetched_at = doc.get("fetched_at")
             published_at = doc.get("published_at")
@@ -198,7 +215,7 @@ def build_public_site_routes(
                 except Exception:
                     pass
             elif published_at and isinstance(published_at, str) and len(published_at) >= 10:
-                lastmod = published_at.strip()
+                lastmod = xml_escape(published_at.strip())
 
             xml_lines.append("  <url>")
             xml_lines.append(f"    <loc>{loc}</loc>")
@@ -212,9 +229,9 @@ def build_public_site_routes(
         xml_bytes = "\n".join(xml_lines).encode("utf-8")
         etag = f'"{hashlib.md5(xml_bytes).hexdigest()}"'
         if cache_ttl > 0:
-            sitemap_cache[authority] = (now, etag, xml_bytes)
+            sitemap_cache[cache_key] = (now, etag, xml_bytes)
         else:
-            sitemap_cache.pop(authority, None)
+            sitemap_cache.pop(cache_key, None)
 
         if request.headers.get("if-none-match") == etag:
             return Response(status_code=304, headers={"ETag": etag})

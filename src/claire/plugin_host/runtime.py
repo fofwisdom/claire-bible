@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import ORIGIN_PROJECT, STATE_ENABLED, STATE_FAILED, STATE_INVALID, TYPE_INGEST_ADAPTER
+from . import ORIGIN_PROJECT, STATE_ENABLED, STATE_FAILED, STATE_INVALID, STATE_NEW, TYPE_INGEST_ADAPTER
 from .context import PluginCommand, PluginContext, RegisteredEntry
 from .discovery import PluginStatus, compute_states, discover
 from .manifest import python_name
@@ -72,12 +72,59 @@ class Snapshot:
     unknown_folders: list[Path]
     initialized: bool
     restart_needed: list[str] = field(default_factory=list)
+    auto_enable_new: bool = False
 
     def status(self, plugin_id: str) -> PluginStatus | None:
         for status in self.statuses:
             if status.id == plugin_id:
                 return status
         return None
+
+
+def auto_enable_candidates(statuses: list[PluginStatus]) -> list[tuple[str, int, str]]:
+    """Return ``(id, revision, digest)`` tuples for new, valid, non-overlapping ingest plugins."""
+    return [
+        (s.id, s.manifest.revision, s.digest)
+        for s in statuses
+        if s.state == STATE_NEW
+        and s.plugin_type == TYPE_INGEST_ADAPTER
+        and not s.overlap_group
+        and s.manifest is not None
+        and s.digest is not None
+    ]
+
+
+def _audit_auto_enabled(db_file: Path, by_id: dict[str, PluginStatus], enabled_ids: list[str]) -> None:
+    """Record ``plugin.enable`` (``via="auto"``) in ``auth.db`` when available without blocking plugin load."""
+    try:
+        from ..store import auth_db
+        from ..store import db as dbm
+
+        auth_path = auth_db.auth_db_path(db_file.parent)
+        if not auth_path.is_file():
+            return
+        conn = auth_db.connect_auth_db(auth_path)
+        try:
+            for plugin_id in enabled_ids:
+                status = by_id.get(plugin_id)
+                manifest = status.manifest if status else None
+                auth_db.record_admin_audit(
+                    conn,
+                    actor_account_id=dbm.ADMIN_ACCOUNT_ID,
+                    action="plugin.enable",
+                    detail={
+                        "plugin_id": plugin_id,
+                        "revision": manifest.revision if manifest else None,
+                        "core_commit": manifest.core_commit if manifest else None,
+                        "digest": status.digest if status else None,
+                        "origin": status.origin if status else None,
+                        "via": "auto",
+                    },
+                )
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001 - auditing must never break plugin loading
+        log.warning("auto-enabled plugin audit failed: %s", exc)
 
 
 def _ensure_namespace(name: str) -> None:
@@ -224,6 +271,28 @@ class PluginRuntime:
         discovery = discover(project, folder)
         records, initialized = self._read_records(db_file, discovery)
         statuses = compute_states(discovery, records)
+        if initialized and records is not None and records.auto_enable_new:
+            candidates = auto_enable_candidates(statuses)
+            if candidates:
+                from ..store import plugins as store
+                from ..store.db import connect_existing
+
+                by_id = {s.id: s for s in statuses}
+                try:
+                    conn = connect_existing(db_file)
+                    try:
+                        enabled_ids = store.auto_enable_new_plugins(conn, candidates)
+                        if enabled_ids:
+                            records = store.read_records(conn)
+                    finally:
+                        conn.close()
+                except sqlite3.OperationalError as exc:
+                    log.warning("auto-enable plugin update failed on %s: %s", db_file, exc)
+                    enabled_ids = []
+                if enabled_ids:
+                    log.info("auto-enabled %d new ingest plugin(s): %s", len(enabled_ids), ", ".join(enabled_ids))
+                    _audit_auto_enabled(db_file, by_id, enabled_ids)
+                    statuses = compute_states(discovery, records)
         entries: list[RegisteredEntry] = []
         commands: dict[str, dict[str, PluginCommand]] = {}
         restart_needed: list[str] = []
@@ -265,7 +334,15 @@ class PluginRuntime:
             entries.extend(loaded.context.entries)
             if loaded.context.commands:
                 commands[status.id] = dict(loaded.context.commands)
-        snapshot = Snapshot(statuses=statuses, entries=entries, commands=commands, unknown_folders=list(discovery.unknown_folders), initialized=initialized, restart_needed=restart_needed)
+        snapshot = Snapshot(
+            statuses=statuses,
+            entries=entries,
+            commands=commands,
+            unknown_folders=list(discovery.unknown_folders),
+            initialized=initialized,
+            restart_needed=restart_needed,
+            auto_enable_new=bool(records.auto_enable_new) if records is not None else False,
+        )
         self._write_report(snapshot)
         return snapshot
 

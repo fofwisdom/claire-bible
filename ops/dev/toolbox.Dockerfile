@@ -2,7 +2,7 @@
 # Build context: repository root. Supports linux/amd64 and linux/arm64 with no amd64-only URLs.
 
 FROM denoland/deno:bin-2.9.8 AS deno-bin
-FROM python:3.15.2-slim
+FROM python:3.15.3-slim
 
 ENV PYTHONUNBUFFERED=1 \
     CLAIRE_IGNORE_DOTENV=1 \

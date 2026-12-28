@@ -1,4 +1,4 @@
-FROM python:3.15.2-slim
+FROM python:3.15.3-slim
 
 WORKDIR /app
 
@@ -14,9 +14,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 
 COPY pyproject.toml uv.lock README.md ./
 # stealth extra = curl-cffi + patchright, audio extra = yt-dlp[curl-cffi], ko extra = kiwipiepy
-# 최신 비디오 플랫폼 시그니처 대응을 위해 yt-dlp는 빌드 시 항상 최신 릴리스로 업그레이드
+# All Python dependencies (including yt-dlp[curl-cffi]) are pinned and hash-verified via uv.lock.
 RUN uv sync --locked --no-dev --no-install-project --extra stealth --extra audio --extra ko \
-    && uv pip install --no-cache -U "yt-dlp[curl-cffi]" \
     && uv cache clean && rm -rf /root/.cache
 
 # 애플리케이션 소스 변경은 위의 대형 의존성 레이어를 무효화하지 않는다.

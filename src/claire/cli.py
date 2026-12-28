@@ -4980,6 +4980,53 @@ def _latency_ms(value: Any) -> str:
     return "-" if value is None else f"{float(value):.1f}"
 
 
+def cmd_security_audit(args) -> int:
+    """Run read-only security posture checks and access-log anomaly detection."""
+    from .ops.security_audit import run_security_audit
+
+    hours = int(args.hours)
+    if hours < 1:
+        print(f"Error: hours must be at least 1 (got {hours})", file=sys.stderr)
+        return 2
+
+    s = get_settings()
+    report = run_security_audit(s, hours=hours)
+
+    if getattr(args, "notify", False) and report["status"] in ("warn", "alert"):
+        from .ops.notify import notify_owner
+
+        lines = [
+            f"[Claire Security Audit] status={report['status']} (last {hours}h)",
+            f"posture_findings={report['summary']['posture_findings']} log_anomalies={report['summary']['log_anomalies']}",
+        ]
+        for finding in report["posture"]["findings"][:5]:
+            lines.append(f"- [{finding['severity']}] {finding['id']}: {finding['message']}")
+        for anomaly in report["log_anomalies"]["anomalies"][:5]:
+            lines.append(f"- [{anomaly['severity']}] {anomaly['kind']} client={anomaly['client_group']} count={anomaly['count']}")
+        notify_owner(s.telegram_bot_token, s.notify_chat_id, "\n".join(lines))
+
+    if getattr(args, "json", False):
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        print("=" * 80)
+        print(f"claire: [Security Audit] status={report['status']} (last {hours}h)")
+        print("=" * 80)
+        print(f"• Posture findings : {report['summary']['posture_findings']}")
+        for finding in report["posture"]["findings"]:
+            print(f"  - [{finding['severity']}] {finding['id']}: {finding['message']}")
+        print(f"• Access-log state : {report['log_anomalies']['state']} (anomalies: {report['summary']['log_anomalies']})")
+        for anomaly in report["log_anomalies"]["anomalies"]:
+            print(f"  - [{anomaly['severity']}] {anomaly['kind']} client={anomaly['client_group']} count={anomaly['count']} peak={anomaly['peak_at']}")
+        if report["recommendations"]:
+            print("• Recommendations  :")
+            for rec in report["recommendations"]:
+                print(f"  - {rec}")
+
+    if getattr(args, "fail_on_alert", False) and report["status"] == "alert":
+        return 1
+    return 0
+
+
 def cmd_request_latency(args) -> int:
     """Print the summary of the HTTP response times from the API access log (docs/implementation/TELEMETRY.md Section 3.9)."""
     import time
@@ -6230,6 +6277,17 @@ def build_parser() -> argparse.ArgumentParser:
     prl_times.add_argument("--budget-ms", type=float, default=250.0, help="the budget in milliseconds: a time above it is over budget (default: 250)")
     prl_times.add_argument("--json", action="store_true", help="output the full summary in JSON format")
     prl_times.set_defaults(func=cmd_request_latency)
+
+    psa = sub.add_parser(
+        "security-audit",
+        help="run read-only security posture checks and access-log anomaly detection",
+        description="Inspect runtime security settings, auth key file permissions, OAuth/auth transient backlogs, and dated API access logs for automated probing bursts.",
+    )
+    psa.add_argument("--hours", type=int, default=24, help="hours of API access logs to scan (default: 24, minimum: 1)")
+    psa.add_argument("--fail-on-alert", action="store_true", help="exit with status 1 when status is alert")
+    psa.add_argument("--notify", action="store_true", help="send a Telegram alert when status is warn or alert")
+    psa.add_argument("--json", action="store_true", help="output the full report in JSON format")
+    psa.set_defaults(func=cmd_security_audit)
 
     sub.add_parser(
         "health",

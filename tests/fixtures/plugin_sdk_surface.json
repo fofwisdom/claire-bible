@@ -172,6 +172,9 @@
   "get_vision_provider": {
     "function": "(settings: 'Any' = None) -> 'VisionTranscriptProvider'"
   },
+  "harden_ytdlp_proxy": {
+    "function": "(ydl: 'Any', proxy_url: 'str') -> 'None'"
+  },
   "host_matches_any": {
     "function": "(host: 'str | None', patterns: 'Iterable[str]') -> 'bool'"
   },
@@ -198,5 +201,8 @@
   },
   "url_host": {
     "function": "(url: 'str') -> 'str | None'"
+  },
+  "ytdlp_guarded_proxy": {
+    "function": "(settings: 'Any') -> 'Generator[str]'"
   }
 }

@@ -196,6 +196,7 @@ ADMIN_KEYS = {
     ("PUT", "/api/admin/graph/document-merge/settings"),
     ("POST", "/api/admin/graph/document-merge/sweep"),
     *((m, p) for p in ("/admin/plugins", "/api/admin/plugins") for m in ("GET", "HEAD")),
+    ("PUT", "/api/admin/plugins"),
     ("PUT", "/api/admin/plugins/{id}"),
     ("DELETE", "/api/admin/plugins/{id}"),
     ("GET", "/openapi/admin.json"),

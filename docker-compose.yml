@@ -119,6 +119,15 @@ services:
       context: sidecar/fedify
     restart: unless-stopped
     user: "${CB_UID:-1000}:${CB_GID:-1000}"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: "512m"
+    pids_limit: 128
     environment:
       TZ: "UTC"
       CLAIRE_FEDIFY_SOCKET: "/data/run/federation.sock"
@@ -165,6 +174,13 @@ services:
       context: ops/edge
     restart: unless-stopped
     user: "${CB_UID:-1000}:${CB_GID:-1000}"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: "256m"
+    pids_limit: 128
     environment:
       TZ: "UTC"
       CLAIRE_EDGE_PORT: "8080"

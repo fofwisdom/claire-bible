@@ -11,15 +11,15 @@ const PLUGIN_FOLDER = path.resolve(__dirname, '..', 'data', 'e2e-plugins', 'inge
 const HOST = 'e2e-plugin.test';
 const CORE_COMMIT = 'b8694402b6ee0ce08f5af1a6af2853bb911575d5';
 
-function writePlugin(id, name, title) {
+function writePlugin(id, name, title, host = HOST) {
   const folder = path.join(PLUGIN_FOLDER, id);
   fs.mkdirSync(folder, { recursive: true, mode: 0o755 });
   const manifest = [
     'manifest = 1', `id = "${id}"`, 'type = "ingest_adapter"', 'revision = 1', `core_commit = "${CORE_COMMIT}"`, 'api = 1',
     'entry = "adapter:register"', 'license = "MIT"', 'maturity = "experimental"', '',
     '[text.en]', `name = "${name}"`, 'description = "Test plugin of the E2E tests. It answers from fixed text."', '',
-    '[[provides]]', 'kind = "fetcher"', `name = "${id.replace('.', '_')}"`, 'priority = 100', `hosts = ["${HOST}"]`, `source_types = ["${id}"]`, '',
-    '[permissions]', `network = ["${HOST}"]`, '',
+    '[[provides]]', 'kind = "fetcher"', `name = "${id.replace('.', '_')}"`, 'priority = 100', `hosts = ["${host}"]`, `source_types = ["${id}"]`, '',
+    '[permissions]', `network = ["${host}"]`, '',
   ].join('\n');
   const adapter = [
     'from claire.plugin_sdk import BaseFetcher, Document, content_hash',
@@ -113,6 +113,23 @@ test('/admin/plugins: the server administrator installs, switches on and off, an
   await expect(row(page, 'example.e2e_alpha')).toHaveAttribute('data-plugin-state', 'disabled');
   const third = await ingest(page, `https://${HOST}/item/3`);
   expect(third.body.title).toBe('E2E beta document');
+
+  // Auto-enable: enabling the option activates newly dropped non-overlapping plugins automatically.
+  const autoHost = 'e2e-auto.test';
+  writePlugin('example.e2e_auto', 'E2E Auto', 'E2E auto document', autoHost);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await expect(row(page, 'example.e2e_auto')).toHaveAttribute('data-plugin-state', 'new');
+  await Promise.all([page.waitForEvent('load'), page.locator('#admin-plugins-auto-enable').click()]);
+  await expect(page.locator('#admin-plugins-auto-enable')).toBeChecked();
+  await expect(row(page, 'example.e2e_auto')).toHaveAttribute('data-plugin-state', 'enabled');
+  await expect(row(page, 'example.e2e_alpha')).toHaveAttribute('data-plugin-state', 'disabled');
+  const fourth = await ingest(page, `https://${autoHost}/item/4`);
+  expect(fourth.status).toBe(200);
+  expect(fourth.body.title).toBe('E2E auto document');
+  expect(fourth.body.source_type).toBe('example.e2e_auto');
+  // Turn auto-enable back off cleanly.
+  await page.locator('#admin-plugins-auto-enable').click();
+  await expect(page.locator('#admin-plugins-auto-enable')).not.toBeChecked();
 
   expect(errors.filter((e) => !/Failed to load resource/.test(e))).toEqual([]);
   fs.rmSync(PLUGIN_FOLDER, { recursive: true, force: true });

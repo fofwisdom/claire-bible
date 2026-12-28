@@ -815,6 +815,10 @@ def routes(ctx: AccountsContext) -> list[Route]:
         )
 
     async def oidc_start(request: Request) -> Response:
+        from .. import oauth
+
+        if not oauth._check_public_rate_limit("oidc_start", client_ip(request, ctx), 60):
+            return idp_failure(request, 429, "too_many_attempts", "auth.idp.error.throttled", next_step=NEXT_LOGIN, headers={"Retry-After": "60"})
         provider_id = request.path_params.get("id", "")
         provider = await asyncio.to_thread(find_provider, ctx, provider_id, include_secrets=True)
         if provider is None or not provider.enabled:
@@ -837,20 +841,15 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
             ip = client_ip(request, ctx)
             norm_code = normalize_invite_code(raw_invite)
-            if not validate_invite_code_syntax(norm_code):
-                auth_conn = open_auth_db(ctx)
-                try:
-                    auth_db.record_invite_failure(auth_conn, ip=ip)
-                finally:
-                    auth_conn.close()
-                return not_found()
-
             auth_conn = open_auth_db(ctx)
             try:
                 decision = auth_db.check_invite_throttle(auth_conn, ip=ip)
                 if not decision.allowed:
                     delay = retry_after_seconds(decision.retry_after)
                     return idp_failure(request, 429, "too_many_attempts", "auth.idp.error.throttled", next_step=NEXT_LOGIN, headers={"Retry-After": str(delay)})
+                if not validate_invite_code_syntax(norm_code):
+                    auth_db.record_invite_failure(auth_conn, ip=ip)
+                    return not_found()
                 inv = auth_db.get_invitation_by_code(auth_conn, norm_code, check_active=True)
                 purpose = "signup"
                 invitation_id = inv.id
@@ -1813,7 +1812,11 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
     async def backchannel_logout(request: Request) -> Response:
         """Back-channel logout from the IdP server (OpenID Connect Back-Channel Logout 1.0; decision XD3, revised XA6). The request has no cookie and no `Origin`: the signed logout token is its proof."""
+        from .. import oauth
+
         no_store = {"Cache-Control": "no-store"}
+        if not oauth._check_public_rate_limit("oidc_backchannel_logout", client_ip(request, ctx), 60):
+            return JSONResponse({"error": "too_many_requests"}, status_code=429, headers={**no_store, "Retry-After": "60"})
 
         def _invalid() -> Response:
             return JSONResponse({"error": "invalid_request"}, status_code=400, headers=no_store)
