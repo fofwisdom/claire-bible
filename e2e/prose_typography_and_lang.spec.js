@@ -73,7 +73,8 @@ test('cb-prose Card B typography, language profiles, lang="" isolation, clamps, 
           <section style="border:1px solid var(--border,#ddd);border-radius:8px;padding:10px 14px;">
             <div style="font-size:11px;font-weight:600;margin-bottom:4px;opacity:.8;">lang="ko" (1em indent, hyphens: none)</div>
             <div class="doc-content cb-prose" lang="ko">
-              <p id="p-ko" style="margin:.35em 0;">한국어 본문 문단은 첫 줄 들여쓰기 1em과 양쪽 정렬, 엄격한 줄바꿈 규칙을 적용하여 단어 간격이 과도하게 벌어지지 않도록 정리합니다. TypeScript의 Discriminated Union과 Exhaustiveness Check를 쓰는 이유도 자연스럽게 정렬됩니다.</p>
+              <h2 id="h2-ko" style="margin:.2em 0;font-size:15px;">한국어 소제목 어절 유지 테스트</h2>
+              <p id="p-ko" style="margin:.35em 0;">한국어 본문 문단은 첫 줄 들여쓰기 1em과 양쪽 정렬, 엄격한 줄바꿈 규칙을 적용하여 단어 간격이 과도하게 벌어지지 않도록 정리합니다. TypeScript의 <code id="inline-code">DiscriminatedUnionWithVeryLongIdentifierName</code>과 Exhaustiveness Check를 쓰는 이유도 자연스럽게 정렬됩니다.</p>
               <p id="p-ko-2" style="margin:.35em 0;">한국어 후속 문단 역시 첫 줄 들여쓰기 1em과 문단 간 여백을 유지하며 <a id="link-bare-url" class="cb-prose-url" href="https://www.yna.co.kr/view/AKR20261217068500009">https://www.yna.co.kr/view/AKR20261217068500009</a> 같은 긴 URL을 자연스럽게 줄바꿈합니다.</p>
               <blockquote id="bq-ko" style="margin:.35em 0;"><p id="p-bq-ko" style="margin:0;">인용문 내부 문단은 들여쓰기 0과 하이픈 비활성을 유지합니다.</p><p id="p-bq-ko-2" style="margin:0;">인용문 후속 문단도 들여쓰기 0을 유지합니다.</p></blockquote>
               <div lang="ru" id="nested-ru"><p id="p-nested-ru" style="margin:.35em 0;">Вложенный текст на русском языке не наследует корейский отступ 1em.</p><p id="p-nested-ru-2" style="margin:.35em 0;">Второй абзац также сохраняет отступ 0.</p></div>
@@ -92,12 +93,14 @@ test('cb-prose Card B typography, language profiles, lang="" isolation, clamps, 
             <div class="doc-content cb-prose" lang="en"><p id="p-en">English prose uses zero first-line indentation on the opening paragraph with automatic hyphenation so justified paragraphs across internationalization boundaries remain balanced without rivers of whitespace.</p><p id="p-en-2">Subsequent English paragraphs apply a 1.5em first-line indent with collapsed vertical margins, matching classic print typography while preserving <a id="link-prose" href="https://github.com/mastodon/mastodon/releases">GitHub releases page</a> wrapping.</p></div>
             <div class="doc-content cb-prose" lang="fr"><p id="p-fr">La typographie française utilise la césure automatique et un alignement justifié sans retrait de première ligne pour assurer une lecture fluide.</p><p id="p-fr-2">Le paragraphe suivant applique un retrait de 1.5em sans espace vertical supplémentaire entre les alinéas.</p></div>
             <div class="doc-content cb-prose" lang="en"><p id="p-one-line">Short one-line note stays start-aligned.</p></div>
+            <div class="doc-content cb-prose" lang="en"><p id="p-media-video"><video></video></p><p id="p-after-media">Paragraph after standalone video restores first-paragraph zero indent.</p></div>
+            <div style="width:260px;"><div class="doc-content cb-prose" lang="ko"><p id="p-narrow-ko" style="margin:.35em 0;">좁은 컨테이너에서는 단어 간격 벌어짐을 막기 위해 시작 정렬로 폴백합니다.</p></div></div>
           </section>
           <section style="border:1px solid var(--border,#ddd);border-radius:8px;padding:10px 14px;">
             <div style="font-size:11px;font-weight:600;margin-bottom:4px;opacity:.8;">Top-level lang="" Isolation &amp; Exclusions</div>
             <div class="uh-post-body cb-prose" lang=""><p id="p-top-empty" style="margin:.3em 0;">Unlabelled prose with explicit lang="" inside &lt;html lang="ko"&gt; must have 0px text-indent and hyphens: none.</p><p id="p-top-empty-2" style="margin:.3em 0;">Second unlabelled paragraph also keeps 0px text-indent and hyphens: none.</p></div>
             <div class="cb-prose" lang="ko">
-              <pre id="ex-pre" style="margin:.3em 0;padding:4px 8px;font-size:12px;">function hello() { return "long_unbroken_identifier_stays_left"; }</pre>
+              <pre id="ex-pre" style="margin:.3em 0;padding:4px 8px;font-size:12px;"><code id="pre-code">function hello() { return "long_unbroken_identifier_stays_left"; }</code></pre>
               <div class="mathblock" id="ex-math" style="margin:.25em 0;"><p id="p-ex-math" style="margin:0;font-size:13px;">E = mc^2</p></div>
               <table style="margin:.25em 0;font-size:13px;"><tr><td id="ex-td" style="padding:2px 6px;"><p id="p-ex-td" style="margin:0;">표 셀 문단은 들여쓰기 없음</p></td></tr></table>
             </div>
@@ -125,13 +128,16 @@ test('cb-prose Card B typography, language profiles, lang="" isolation, clamps, 
         lineBreak: cs.lineBreak,
         textAlign: cs.textAlign,
         textAlignLast: cs.textAlignLast,
+        textWrap: cs.textWrap,
       };
     };
 
     const srcnone = document.getElementById('ex-srcnone');
     return {
+      h2Ko: read('#h2-ko'),
       ko: read('#p-ko'),
       ko2: read('#p-ko-2'),
+      inlineCode: read('#inline-code'),
       ja: read('#p-ja'),
       zh: read('#p-zh'),
       zhHans: read('#p-zh-hans'),
@@ -141,6 +147,9 @@ test('cb-prose Card B typography, language profiles, lang="" isolation, clamps, 
       fr: read('#p-fr'),
       fr2: read('#p-fr-2'),
       oneLine: read('#p-one-line'),
+      mediaVideo: read('#p-media-video'),
+      afterMedia: read('#p-after-media'),
+      narrowKo: read('#p-narrow-ko'),
       nestedRu: read('#p-nested-ru'),
       nestedRu2: read('#p-nested-ru-2'),
       nestedEmpty: read('#p-nested-empty'),
@@ -149,6 +158,7 @@ test('cb-prose Card B typography, language profiles, lang="" isolation, clamps, 
       bqKo: read('#p-bq-ko'),
       bqKo2: read('#p-bq-ko-2'),
       pre: read('#ex-pre'),
+      preCode: read('#pre-code'),
       math: read('#p-ex-math'),
       td: read('#p-ex-td'),
       clSynd: read('#cl-synd'),
@@ -182,9 +192,15 @@ test('cb-prose Card B typography, language profiles, lang="" isolation, clamps, 
   expect(results.topEmpty).toMatchObject({ textIndent: '0px', hyphens: 'none', wordBreak: 'normal', overflowWrap: 'break-word', lineBreak: 'strict', textAlign: 'justify', textAlignLast: 'start' });
   expect(results.topEmpty2).toMatchObject({ textIndent: '0px', hyphens: 'none' });
 
-  // Structural exclusions.
-  expect(results.bqKo).toMatchObject({ textIndent: '0px', hyphens: 'none' });
-  expect(results.bqKo2).toMatchObject({ textIndent: '0px', hyphens: 'none' });
+  // Structural exclusions & KLREQ+HWP refinements.
+  expect(results.h2Ko).toMatchObject({ wordBreak: 'keep-all', textWrap: 'balance', textAlign: 'start', textIndent: '0px' });
+  expect(results.inlineCode).toMatchObject({ overflowWrap: 'anywhere' });
+  expect(results.preCode).toMatchObject({ overflowWrap: 'normal' });
+  expect(results.mediaVideo).toMatchObject({ textIndent: '0px', textAlign: 'start' });
+  expect(results.afterMedia).toMatchObject({ textIndent: '0px' });
+  expect(results.narrowKo).toMatchObject({ textAlign: 'start', textIndent: '16px' });
+  expect(results.bqKo).toMatchObject({ textIndent: '0px', hyphens: 'none', textAlign: 'start' });
+  expect(results.bqKo2).toMatchObject({ textIndent: '0px', hyphens: 'none', textAlign: 'start' });
   expect(results.pre).toMatchObject({ textIndent: '0px', hyphens: 'none', textAlign: 'start' });
   expect(results.math).toMatchObject({ textIndent: '0px', hyphens: 'none', textAlign: 'start' });
   expect(results.td).toMatchObject({ textIndent: '0px', hyphens: 'none' });

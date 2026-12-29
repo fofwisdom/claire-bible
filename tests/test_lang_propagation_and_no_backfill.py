@@ -385,7 +385,10 @@ async def test_usercontent_routes_emit_cb_prose_and_exact_lang_without_ko_guess(
     text = body.decode("utf-8")
     assert st == 200
     assert '<body class="cb-prose" lang="fr">' in text
-    assert ".cb-prose:is(:lang(ko),:lang(ja))" in text
+    assert ".cb-prose:is(:lang(ko), :lang(ja))" in text
+    assert "word-break: keep-all" in text
+    assert "@container cb-prose (max-inline-size: 20em)" in text
+    assert "hanging-punctuation: allow-end" in text
 
     # render_remote_rendition_route preserves "en" and keeps NULL as lang="" (no "ko" guess).
     tok_en = usercontent.create_public_render_token("remote_rendition", rr_key, secret_service=sec, now=now)

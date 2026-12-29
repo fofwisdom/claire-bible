@@ -55,7 +55,7 @@ Create `src/bible/static/css/prose.css` and load it immediately after base theme
 | **User Home / Profile** | `src/claire/api/templates/private_profile.html` | Immediately after `theme.css` / `shared_ui.css`, before `user_home.css` |
 | **Note Permalink** | `src/claire/api/templates/note_item.html` | Immediately after `theme.css`, before the page's inline `<style>` block |
 | **Local Doc Iframe** | `src/claire/api/usercontent.py::render_doc_route` | Add `<link rel="stylesheet" href="/static/css/theme.css">` and `<link rel="stylesheet" href="/static/css/prose.css">` before `/static/css/reader.css` and `/static/css/doc_view.css` |
-| **Sandboxed Remote Iframe** | `src/claire/api/usercontent.py::remote_item_response` & `_REMOTE_STYLE` | Cannot load `/static/css/*` because CSP sets `style-src 'unsafe-inline'` under `sandbox allow-popups` opaque origin; inline the exact `.cb-prose` tokens, Card B rules, `[lang]`/`[lang=""]` isolation, `:is(:lang(...))` profiles, and block exclusions inside `_REMOTE_STYLE`, and emit `<body class="cb-prose" lang="{lang}">` |
+| **Sandboxed Remote Iframe** | `src/claire/api/usercontent.py::remote_item_response` & `_REMOTE_STYLE` | Cannot load `/static/css/*` because CSP sets `style-src 'unsafe-inline'` under `sandbox allow-popups` opaque origin; `_load_prose_css()` reads `src/bible/static/css/prose.css` verbatim as the single source of truth inside `_REMOTE_STYLE`, and renders `<body class="cb-prose" lang="{lang}">` |
 
 ### 2.2 Canonical Ruleset (`src/bible/static/css/prose.css`)
 
@@ -77,12 +77,19 @@ Create `src/bible/static/css/prose.css` and load it immediately after base theme
   text-autospace: normal;
 }
 
+/* Container query scope only on block prose wrappers (never on <p class="cb-prose cb-prose-clamp">). */
+:is(.doc-content, .uh-post-body, .synd-th-body, .op-post-body, .ni-body, body).cb-prose {
+  container-type: inline-size;
+  container-name: cb-prose;
+}
+
 /* Baseline Widely Available language profiles (:is(:lang(...)) avoids Selectors L4 multi-arg :lang(a, b)). */
 .cb-prose:is(:lang(ko), :lang(ja)),
 .cb-prose :is(:lang(ko), :lang(ja)) {
   --cb-prose-indent: 1em;
   --cb-prose-cont-indent: 1em;
   --cb-prose-hyphens: none;
+  hanging-punctuation: allow-end;
 }
 
 .cb-prose:is(:lang(zh), :lang(zh-Hans), :lang(zh-Hant)),
@@ -90,6 +97,7 @@ Create `src/bible/static/css/prose.css` and load it immediately after base theme
   --cb-prose-indent: 2em;
   --cb-prose-cont-indent: 2em;
   --cb-prose-hyphens: none;
+  hanging-punctuation: allow-end;
 }
 
 .cb-prose:is(:lang(en), :lang(fr), :lang(de), :lang(es), :lang(pt), :lang(it), :lang(nl), :lang(ca), :lang(gl), :lang(da), :lang(sv), :lang(nb), :lang(nn), :lang(no), :lang(fi), :lang(is), :lang(ga), :lang(cy), :lang(eu), :lang(pl), :lang(ro), :lang(hu), :lang(cs), :lang(tr), :lang(id), :lang(vi)),
@@ -124,17 +132,24 @@ Create `src/bible/static/css/prose.css` and load it immediately after base theme
   text-indent: var(--cb-prose-cont-indent);
 }
 
-.cb-prose p:has(> img:only-child) + p,
-.cb-prose p:has(> a:only-child > img:only-child) + p {
+.cb-prose p:has(> :is(img, video, audio, picture, iframe, svg):only-child) + p,
+.cb-prose p:has(> a:only-child > :is(img, picture, svg):only-child) + p {
   text-indent: var(--cb-prose-indent);
 }
 
-:is(.cb-prose, .cb-prose > .sc-body-part, .cb-prose > article) > p:not(:has(> img:only-child)):not(:has(> a:only-child > img:only-child)):is(:lang(en), :lang(fr), :lang(de), :lang(es), :lang(pt), :lang(it), :lang(nl), :lang(ca), :lang(gl), :lang(da), :lang(sv), :lang(nb), :lang(nn), :lang(no), :lang(fi), :lang(is), :lang(ga), :lang(cy), :lang(eu), :lang(pl), :lang(ro), :lang(hu), :lang(cs), :lang(tr), :lang(id), :lang(vi)):has(+ p) {
+:is(.cb-prose, .cb-prose > .sc-body-part, .cb-prose > article) > p:not(:has(> :is(img, video, audio, picture, iframe, svg):only-child)):not(:has(> a:only-child > :is(img, picture, svg):only-child)):is(:lang(en), :lang(fr), :lang(de), :lang(es), :lang(pt), :lang(it), :lang(nl), :lang(ca), :lang(gl), :lang(da), :lang(sv), :lang(nb), :lang(nn), :lang(no), :lang(fi), :lang(is), :lang(ga), :lang(cy), :lang(eu), :lang(pl), :lang(ro), :lang(hu), :lang(cs), :lang(tr), :lang(id), :lang(vi)):has(+ p) {
   margin-block-end: 0;
 }
 
-:is(.cb-prose, .cb-prose > .sc-body-part, .cb-prose > article) > p:not(:has(> img:only-child)):not(:has(> a:only-child > img:only-child)) + p:not(:has(> img:only-child)):not(:has(> a:only-child > img:only-child)):is(:lang(en), :lang(fr), :lang(de), :lang(es), :lang(pt), :lang(it), :lang(nl), :lang(ca), :lang(gl), :lang(da), :lang(sv), :lang(nb), :lang(nn), :lang(no), :lang(fi), :lang(is), :lang(ga), :lang(cy), :lang(eu), :lang(pl), :lang(ro), :lang(hu), :lang(cs), :lang(tr), :lang(id), :lang(vi)) {
+:is(.cb-prose, .cb-prose > .sc-body-part, .cb-prose > article) > p:not(:has(> :is(img, video, audio, picture, iframe, svg):only-child)):not(:has(> a:only-child > :is(img, picture, svg):only-child)) + p:not(:has(> :is(img, video, audio, picture, iframe, svg):only-child)):not(:has(> a:only-child > :is(img, picture, svg):only-child)):is(:lang(en), :lang(fr), :lang(de), :lang(es), :lang(pt), :lang(it), :lang(nl), :lang(ca), :lang(gl), :lang(da), :lang(sv), :lang(nb), :lang(nn), :lang(no), :lang(fi), :lang(is), :lang(ga), :lang(cy), :lang(eu), :lang(pl), :lang(ro), :lang(hu), :lang(cs), :lang(tr), :lang(id), :lang(vi)) {
   margin-block-start: 0;
+}
+
+/* Narrow-column safety fallback: switch justified paragraphs to start alignment below 20em. */
+@container cb-prose (max-inline-size: 20em) {
+  .cb-prose p {
+    text-align: start;
+  }
 }
 
 /* Clamp / preview modifier: same Card B justification & line breaking, zero first-line indent. */
@@ -154,19 +169,36 @@ Create `src/bible/static/css/prose.css` and load it immediately after base theme
 .cb-prose :is(.listingblock, .literalblock, .mathblock, .stemblock, .quoteblock, .admonitionblock, .verseblock, .colist, .katex-display, .stt-trunc-banner),
 .cb-prose :is(.listingblock, .literalblock, .mathblock, .stemblock, .quoteblock, .admonitionblock, .verseblock, .colist, .stt-trunc-banner) p,
 .cb-prose :is(blockquote, li, td, th, figcaption, dd) p,
-.cb-prose p:has(> img:only-child),
-.cb-prose p:has(> a:only-child > img:only-child),
+.cb-prose p:has(> :is(img, video, audio, picture, iframe, svg):only-child),
+.cb-prose p:has(> a:only-child > :is(img, picture, svg):only-child),
 .cb-prose.stt-trunc-banner p {
   text-indent: 0;
   hyphens: none;
 }
 
-.cb-prose :is(h1, h2, h3, h4, h5, h6, .title, pre, code, kbd, samp, th, figcaption, summary, .stt-trunc-banner),
-.cb-prose :is(pre, code, kbd, samp, .listingblock, .literalblock, .mathblock, .stemblock, .katex-display) p {
+.cb-prose :is(h1, h2, h3, h4, h5, h6, .title, pre, code, kbd, samp, blockquote, .quoteblock, th, figcaption, summary, .stt-trunc-banner),
+.cb-prose :is(blockquote, .quoteblock, pre, code, kbd, samp, .listingblock, .literalblock, .mathblock, .stemblock, .katex-display) p,
+.cb-prose p:has(> :is(img, video, audio, picture, iframe, svg):only-child),
+.cb-prose p:has(> a:only-child > :is(img, picture, svg):only-child) {
   text-align: start;
 }
 
-.cb-prose :is(pre, code, kbd, samp, .listingblock pre, .literalblock pre) {
+.cb-prose :is(h1, h2, h3, h4, h5, h6, .title, th, caption, figcaption, summary, .stt-trunc-banner) {
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}
+
+.cb-prose :is(h1, h2, h3, h4, h5, h6, .title, caption, figcaption) {
+  text-wrap: balance;
+}
+
+.cb-prose :is(code, kbd, samp) {
+  line-break: auto;
+  overflow-wrap: anywhere;
+}
+
+.cb-prose :is(pre, .listingblock pre, .literalblock pre),
+.cb-prose pre :is(code, kbd, samp) {
   line-break: auto;
   overflow-wrap: normal;
 }
@@ -197,6 +229,14 @@ The HTML living standard resolves `:lang(X)` against the nearest ancestor elemen
    - A nested `<div lang="en">` matches `.cb-prose [lang]` first and then `.cb-prose :is(:lang(en), ...)` later in source order, winning cleanly with `--cb-prose-indent: 0; --cb-prose-hyphens: auto;`.
 4. **Structural exclusions inside `.cb-prose`**:
    - Note that `.cb-prose :is(blockquote, li, td, th, figcaption, dd) p` has specificity `(0, 2, 1)` (`> (0, 1, 1)` of `.cb-prose p`), guaranteeing `text-indent: 0; hyphens: none;` inside quotes, list items, table cells, captions, and definition descriptions across all languages.
+5. **W3C KLREQ + HWP refinements**:
+   - Headings and short structural labels (`h1`–`h6`, `.title`, `th`, `caption`, `figcaption`, `summary`, `.stt-trunc-banner`) restore `word-break: keep-all; overflow-wrap: break-word;` so Korean headings do not break mid-syllable. Headings and captions (`h1`–`h6`, `.title`, `caption`, `figcaption`) also apply `text-wrap: balance;`.
+   - Block prose wrappers (`:is(.doc-content, .uh-post-body, .synd-th-body, .op-post-body, .ni-body, body).cb-prose`) declare `container-type: inline-size; container-name: cb-prose;`. `@container cb-prose (max-inline-size: 20em)` switches `.cb-prose p` to `text-align: start;` when measure drops below 20em (proportional to container font size, protecting `A+` scaling and narrow panes without affecting `<p class="cb-prose cb-prose-clamp">`).
+   - Inline `code`, `kbd`, and `samp` use `line-break: auto; overflow-wrap: anywhere;` to avoid overflow and preceding-line justification rivers, while `pre`, `.listingblock pre`, `.literalblock pre`, and `pre :is(code, kbd, samp)` preserve `overflow-wrap: normal;`.
+   - Standalone media `<p>` exclusions cover `:is(img, video, audio, picture, iframe, svg):only-child` and `a:only-child > :is(img, picture, svg):only-child` (no nested `:has()`) with `text-indent: 0; hyphens: none; text-align: start;` and post-media first-paragraph indent restoration.
+   - `blockquote`, `.quoteblock`, `blockquote p`, and `.quoteblock p` use `text-align: start;` to prevent rivers inside narrower indented quote columns.
+   - CJK profiles (`ko`, `ja`, `zh`, `zh-Hans`, `zh-Hant`) add `hanging-punctuation: allow-end;` as progressive enhancement for trailing punctuation protrusion on supporting engines.
+   - `src/claire/api/usercontent.py::_REMOTE_STYLE` loads `src/bible/static/css/prose.css` verbatim via `_load_prose_css()` as its single source of truth. Unified note/document rules (`D1`/`D4`) and per-surface CJK vertical margins stay unchanged.
 
 ### 2.4 Downstream CSS Conflict Removal & `min-width: 0` Preservation
 

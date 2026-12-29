@@ -483,28 +483,24 @@ def mark_bare_url_links(raw_html: str) -> str:
     return out
 
 
+def _load_prose_css() -> str:
+    """Load the shared prose.css stylesheet as the single source of truth for sandboxed remote frames."""
+    try:
+        prose_path = get_web_ui_renderer().static_dir / "css" / "prose.css"
+        if prose_path.is_file():
+            return prose_path.read_text(encoding="utf-8").strip()
+    except Exception:  # noqa: BLE001
+        pass
+    fallback_path = Path(__file__).resolve().parents[2] / "bible" / "static" / "css" / "prose.css"
+    return fallback_path.read_text(encoding="utf-8").strip()
+
+
 # One fixed light surface: the frame has an opaque origin and cannot read the theme of the page around it.
-# Includes the exact .cb-prose Card B rules, [lang]/[lang=""] isolation, :is(:lang(...)) profiles, and structural exclusions synchronized with src/bible/static/css/prose.css.
+# Embeds src/bible/static/css/prose.css verbatim as the single source of truth for .cb-prose rules.
 _REMOTE_STYLE = (
-    "body{margin:0;padding:12px 14px;font:15px/1.65 system-ui,-apple-system,'Segoe UI',sans-serif;color:#1f2328;background:#fff}"
-    ".cb-prose,.cb-prose [lang]{--cb-prose-indent:0;--cb-prose-cont-indent:0;--cb-prose-hyphens:none;--cb-prose-justify:inter-word}"
-    ".cb-prose{word-break:normal;overflow-wrap:break-word;line-break:strict;text-autospace:normal}"
-    ".cb-prose:is(:lang(ko),:lang(ja)),.cb-prose :is(:lang(ko),:lang(ja)){--cb-prose-indent:1em;--cb-prose-cont-indent:1em;--cb-prose-hyphens:none}"
-    ".cb-prose:is(:lang(zh),:lang(zh-Hans),:lang(zh-Hant)),.cb-prose :is(:lang(zh),:lang(zh-Hans),:lang(zh-Hant)){--cb-prose-indent:2em;--cb-prose-cont-indent:2em;--cb-prose-hyphens:none}"
-    ".cb-prose:is(:lang(en),:lang(fr),:lang(de),:lang(es),:lang(pt),:lang(it),:lang(nl),:lang(ca),:lang(gl),:lang(da),:lang(sv),:lang(nb),:lang(nn),:lang(no),:lang(fi),:lang(is),:lang(ga),:lang(cy),:lang(eu),:lang(pl),:lang(ro),:lang(hu),:lang(cs),:lang(tr),:lang(id),:lang(vi)),.cb-prose :is(:lang(en),:lang(fr),:lang(de),:lang(es),:lang(pt),:lang(it),:lang(nl),:lang(ca),:lang(gl),:lang(da),:lang(sv),:lang(nb),:lang(nn),:lang(no),:lang(fi),:lang(is),:lang(ga),:lang(cy),:lang(eu),:lang(pl),:lang(ro),:lang(hu),:lang(cs),:lang(tr),:lang(id),:lang(vi)){--cb-prose-indent:0;--cb-prose-cont-indent:1.5em}"
-    ".cb-prose:is(:lang(en),:lang(fr),:lang(de),:lang(es),:lang(pt),:lang(it),:lang(nl),:lang(ca),:lang(gl),:lang(da),:lang(sv),:lang(nb),:lang(nn),:lang(no),:lang(fi),:lang(is),:lang(ga),:lang(cy),:lang(eu),:lang(pl),:lang(ro),:lang(hu),:lang(cs),:lang(tr)),.cb-prose :is(:lang(en),:lang(fr),:lang(de),:lang(es),:lang(pt),:lang(it),:lang(nl),:lang(ca),:lang(gl),:lang(da),:lang(sv),:lang(nb),:lang(nn),:lang(no),:lang(fi),:lang(is),:lang(ga),:lang(cy),:lang(eu),:lang(pl),:lang(ro),:lang(hu),:lang(cs),:lang(tr)){--cb-prose-hyphens:auto}"
-    '.cb-prose[lang=""]{--cb-prose-indent:0;--cb-prose-cont-indent:0;--cb-prose-hyphens:none;--cb-prose-justify:inter-word}'
-    ".cb-prose p{text-align:justify;text-align-last:start;text-justify:var(--cb-prose-justify);text-indent:var(--cb-prose-indent);hyphens:var(--cb-prose-hyphens)}"
-    ".cb-prose p+p{text-indent:var(--cb-prose-cont-indent)}"
-    ".cb-prose p:has(> img:only-child)+p,.cb-prose p:has(> a:only-child > img:only-child)+p{text-indent:var(--cb-prose-indent)}"
-    ":is(.cb-prose,.cb-prose>.sc-body-part,.cb-prose>article)>p:not(:has(> img:only-child)):not(:has(> a:only-child > img:only-child)):is(:lang(en),:lang(fr),:lang(de),:lang(es),:lang(pt),:lang(it),:lang(nl),:lang(ca),:lang(gl),:lang(da),:lang(sv),:lang(nb),:lang(nn),:lang(no),:lang(fi),:lang(is),:lang(ga),:lang(cy),:lang(eu),:lang(pl),:lang(ro),:lang(hu),:lang(cs),:lang(tr),:lang(id),:lang(vi)):has(+ p){margin-block-end:0}"
-    ":is(.cb-prose,.cb-prose>.sc-body-part,.cb-prose>article)>p:not(:has(> img:only-child)):not(:has(> a:only-child > img:only-child))+p:not(:has(> img:only-child)):not(:has(> a:only-child > img:only-child)):is(:lang(en),:lang(fr),:lang(de),:lang(es),:lang(pt),:lang(it),:lang(nl),:lang(ca),:lang(gl),:lang(da),:lang(sv),:lang(nb),:lang(nn),:lang(no),:lang(fi),:lang(is),:lang(ga),:lang(cy),:lang(eu),:lang(pl),:lang(ro),:lang(hu),:lang(cs),:lang(tr),:lang(id),:lang(vi)){margin-block-start:0}"
-    ".cb-prose.cb-prose-clamp,.cb-prose.cb-prose-clamp p{--cb-prose-indent:0;--cb-prose-cont-indent:0;text-align:justify;text-align-last:start;text-justify:var(--cb-prose-justify);text-indent:0;hyphens:var(--cb-prose-hyphens)}"
-    ".cb-prose :is(h1,h2,h3,h4,h5,h6,.title,pre,code,kbd,samp,blockquote,ul,ol,li,dt,dd,table,th,td,caption,figcaption,summary),.cb-prose :is(.listingblock,.literalblock,.mathblock,.stemblock,.quoteblock,.admonitionblock,.verseblock,.colist,.katex-display,.stt-trunc-banner),.cb-prose :is(.listingblock,.literalblock,.mathblock,.stemblock,.quoteblock,.admonitionblock,.verseblock,.colist,.stt-trunc-banner) p,.cb-prose :is(blockquote,li,td,th,figcaption,dd) p,.cb-prose p:has(> img:only-child),.cb-prose p:has(> a:only-child > img:only-child),.cb-prose.stt-trunc-banner p{text-indent:0;hyphens:none}"
-    ".cb-prose :is(h1,h2,h3,h4,h5,h6,.title,pre,code,kbd,samp,th,figcaption,summary,.stt-trunc-banner),.cb-prose :is(pre,code,kbd,samp,.listingblock,.literalblock,.mathblock,.stemblock,.katex-display) p{text-align:start}"
-    ".cb-prose :is(pre,code,kbd,samp,.listingblock pre,.literalblock pre){line-break:auto;overflow-wrap:normal}"
-    ".cb-prose a[href]{overflow-wrap:anywhere}"
-    ".cb-prose a.cb-prose-url{word-break:break-all;hyphens:none}"
+    "body{margin:0;padding:12px 14px;font:15px/1.65 system-ui,-apple-system,'Segoe UI',sans-serif;color:#1f2328;background:#fff}\n"
+    + _load_prose_css()
+    + "\n"
     "a{color:#0969da}blockquote{margin:8px 0;padding-left:12px;border-left:3px solid #d0d7de;color:#57606a}pre{overflow:auto;padding:8px;background:#f6f8fa;border-radius:6px}"
     "img,video{max-width:100%;height:auto;border-radius:6px}audio{width:100%}"
     ".cb-remote-attachments{margin:12px 0 0;padding:8px 0 0;border-top:1px solid #d0d7de;font-size:13px;list-style:none}.cb-remote-attachments li{margin:0 0 10px}.cb-remote-attachments small{color:#57606a}"
