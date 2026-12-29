@@ -28,7 +28,7 @@ SURFACE_HELPERS = {"_root": "root", "_system": "system", "_namespaced": "namespa
 COLLECTION_KEYS = {("GET", "/kb"), ("HEAD", "/kb"), ("GET", "/themes"), ("HEAD", "/themes")}
 
 ROOT = {"/"}
-ANY = {"/providers", "/providers/test", "/providers/check", "/limits",
+ANY = {"/providers", "/providers/models", "/providers/models/refresh", "/providers/test", "/providers/check", "/limits",
        "/api/me", "/api/me/password", "/api/me/username", "/api/me/email", "/api/invites", "/api/me/provider-keys", "/api/me/provider-keys/verify",
        "/api/me/identities", "/api/me/identities/oidc/{id}/start", "/api/me/identities/oidc/{id}",
        # 유저 단위 기능(텔레그램 봇·서포트 번들·데이터 번들·백업)
@@ -134,6 +134,9 @@ SYSTEM_KEYS = {*((m, "/api/admin/reputations") for m in ("GET", "HEAD")), ("PUT"
 ADMIN_KEYS = {
     *((m, "/api/admin/auto-contribution") for m in ("GET", "HEAD", "PUT")),
     *((m, p) for p in ("/providers", "/limits") for m in ("GET", "HEAD", "POST", "PATCH")),
+    ("GET", "/providers/models"),
+    ("HEAD", "/providers/models"),
+    ("POST", "/providers/models/refresh"),
     ("POST", "/providers/test"),
     ("POST", "/providers/check"),
     *SYSTEM_KEYS,
@@ -154,7 +157,7 @@ ADMIN_KEYS = {
     ("DELETE", "/api/admin/laboratory/runs/{run_id}"),
     ("POST", "/api/admin/laboratory/stt-hints"),
     *((m, "/api/admin/laboratory/decisions-shadow") for m in ("GET", "HEAD", "PUT")),
-    *((m, "/api/admin/server-tier") for m in ("GET", "HEAD", "PUT")),
+    *((m, "/api/admin/server-tier") for m in ("GET", "HEAD", "PUT", "PATCH")),
     *((m, "/api/admin/federation") for m in ("GET", "HEAD")),
     *((m, "/api/admin/federation/reading") for m in ("GET", "HEAD", "PUT")),
     *((m, "/api/admin/federation/servers") for m in ("GET", "HEAD", "POST")),

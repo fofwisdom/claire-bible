@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+import re
 from typing import Final
 
 STT_MODEL_LIVE: Final = "gemini-transcribe-live-1"
@@ -19,11 +21,42 @@ DEFAULT_STT_MODEL: Final = STT_MODEL_LIVE
 
 LIVE_STT_MODELS: Final[frozenset[str]] = frozenset({STT_MODEL_LIVE})
 INTERACTIONS_STT_MODELS: Final[frozenset[str]] = frozenset({STT_MODEL_FILE, STT_MODEL_35})
+_GEMINI_STT_MODEL_RE: Final = re.compile(r"^gemini-[a-z0-9][a-z0-9._-]{1,80}$")
 
 
-def effective_stt_model(value: object) -> str:
-    """The STT model of a stored value: an empty value is the default model. A value that is not in ``STT_MODELS`` raises ``ValueError`` (no other model is used in its place)."""
+def is_gemini_transcribe_model_id(model: str) -> bool:
+    """Return True when ``model`` is a well-formed Gemini transcribe model identifier."""
+    clean = str(model or "").strip().lower()
+    return bool(_GEMINI_STT_MODEL_RE.match(clean)) and "transcribe" in clean
+
+
+def is_live_stt_model(model: str) -> bool:
+    """Return True when ``model`` uses the Gemini Live WebSocket transcription protocol."""
+    clean = str(model or "").strip()
+    return clean in LIVE_STT_MODELS or "live" in clean.lower()
+
+
+def is_supported_stt_model(model: str, *, extra_allowed: Iterable[str] = ()) -> bool:
+    """Return True when ``model`` is in ``STT_MODELS`` or in dynamically discovered ``extra_allowed`` transcribe models."""
+    clean = str(model or "").strip()
+    if not clean:
+        return False
+    if clean in STT_MODELS:
+        return True
+    extra = {str(m).strip() for m in extra_allowed if str(m or "").strip()}
+    return clean in extra and is_gemini_transcribe_model_id(clean)
+
+
+def effective_stt_model(value: object, *, extra_allowed: Iterable[str] = ()) -> str:
+    """Return the validated STT model for a stored value (empty means default)."""
     model = str(value or "").strip() or DEFAULT_STT_MODEL
-    if model not in STT_MODELS:
-        raise ValueError(f"unsupported STT model '{model}'; supported: {', '.join(STT_MODELS)}")
+    if not is_supported_stt_model(model, extra_allowed=extra_allowed):
+        if is_gemini_transcribe_model_id(model):
+            return model
+        supported = list(STT_MODELS)
+        for item in extra_allowed:
+            clean = str(item or "").strip()
+            if clean and clean not in supported and is_gemini_transcribe_model_id(clean):
+                supported.append(clean)
+        raise ValueError(f"unsupported STT model '{model}'; supported: {', '.join(supported)}")
     return model

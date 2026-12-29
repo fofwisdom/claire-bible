@@ -26,7 +26,7 @@ from typing import Any
 
 from ...accounts.provider_policy import ProviderPolicyError
 from .base import TranscriptProvider, TranscriptResult, TranscriptSegment
-from ...core.stt_models import LIVE_STT_MODELS, STT_MODEL_35, effective_stt_model
+from ...core.stt_models import STT_MODEL_35, effective_stt_model, is_live_stt_model
 
 logger = logging.getLogger(__name__)
 
@@ -732,7 +732,7 @@ class GeminiTranscriptProvider(TranscriptProvider):
         effective_chunk_duration = self.chunk_duration
         if self.model == STT_MODEL_35:
             effective_chunk_duration = min(self.chunk_duration, 240.0)
-        elif self.model in LIVE_STT_MODELS:
+        elif is_live_stt_model(self.model):
             effective_chunk_duration = min(self.chunk_duration, LIVE_SESSION_MAX_SEC)
 
         # 청킹 분할
@@ -747,7 +747,7 @@ class GeminiTranscriptProvider(TranscriptProvider):
 
             all_segments: list[TranscriptSegment] = []
             last_request_start = 0.0
-            if self.model in LIVE_STT_MODELS:
+            if is_live_stt_model(self.model):
                 all_segments.extend(self._transcribe_live(client, chunks, codes, ff_bin))
                 chunks = []
 

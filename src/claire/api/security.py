@@ -590,6 +590,9 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("HEAD", "/providers"): _any("admin", "none"),
     ("POST", "/providers"): _any("admin", "none"),
     ("PATCH", "/providers"): _any("admin", "none"),
+    ("GET", "/providers/models"): _any("admin", "none"),
+    ("HEAD", "/providers/models"): _any("admin", "none"),
+    ("POST", "/providers/models/refresh"): _any("admin", "none"),
     ("POST", "/providers/test"): _any("admin", "none"),
     ("POST", "/providers/check"): _any("admin", "none"),
     ("GET", "/limits"): _any("admin", "none"),
@@ -1099,6 +1102,7 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("GET", "/api/admin/server-tier"): _system("admin", "none"),
     ("HEAD", "/api/admin/server-tier"): _system("admin", "none"),
     ("PUT", "/api/admin/server-tier"): _system("admin", "none"),
+    ("PATCH", "/api/admin/server-tier"): _system("admin", "none"),
     # P5 L5-b IdP, 계정 연결, 초대 가입, 관리자 IdP (§12, §13.3)
     ("GET", "/auth/oidc/{id}/start"): _system("public", "none"),
     ("HEAD", "/auth/oidc/{id}/start"): _system("public", "none"),

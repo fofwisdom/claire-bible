@@ -7,19 +7,31 @@ WebUI에서 관리하는 영구 파일(data/providers.json)로 전환하고,
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import copy
+from dataclasses import dataclass
+import hashlib
 import json
 import logging
 import os
 import re
 import tempfile
+import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 from ..accounts.provider_policy import FEATURE_SLOTS, enumerate_gemini_model_variants, split_gemini_model_and_effort
 from ..store.vectors import DEFAULT_EMBED_EOS_DATES
 from .config import EMBED_MODEL, EMBED_SPACE_ID, ROOT
+from .secret_scrub import scrub_text
+from .stt_models import (
+    DEFAULT_STT_MODEL,
+    STT_MODELS,
+    effective_stt_model,
+    is_gemini_transcribe_model_id,
+    is_supported_stt_model,
+)
 
 log = logging.getLogger("claire.provider")
 
@@ -40,7 +52,47 @@ DEFAULT_GEMINI_BASE_MODELS: tuple[str, ...] = (
 
 DEFAULT_GEMINI_MODELS: tuple[str, ...] = tuple(enumerate_gemini_model_variants(DEFAULT_GEMINI_BASE_MODELS))
 
-_GEMINI_DISCOVERED_MODELS: list[str] = []
+PROVIDER_MODELS_CACHE_FILENAME = "provider_models_cache.json"
+GEMINI_MODELS_CACHE_TTL = 3600.0
+GEMINI_MODELS_NEGATIVE_TTL = 60.0
+GEMINI_MODELS_CACHE_MAX_ENTRIES = 32
+GEMINI_MODELS_FETCH_TIMEOUT_MS = 10_000
+
+_GEMINI_EXCLUDED_MODEL_SUBSTRINGS: Final[tuple[str, ...]] = (
+    "embedding",
+    "imagen",
+    "veo",
+    "aqa",
+    "tts",
+    "audio",
+    "transcribe",
+    "live",
+    "robotics",
+    "computer-use",
+    "customtools",
+    "learnlm",
+    "gemma",
+    "deep-research",
+    "lyria",
+    "image-",
+    "-image",
+    "nano-banana",
+)
+_GEMINI_MODEL_ID_RE: Final = re.compile(r"^gemini-[a-z0-9][a-z0-9._-]{1,80}$")
+_GEMINI_VERSION_RE: Final = re.compile(r"^gemini-(\d+)(?:\.(\d+))?(?=$|-)")
+_GEMINI_UNSTABLE_RE: Final = re.compile(r"(?:-preview\b|-exp\b|-\d{2}-\d{2}(?:$|-)|-\d{4}(?:$|-)|-\d{3}$)")
+
+
+@dataclass(frozen=True, slots=True)
+class _ModelCacheEntry:
+    cached_at: float
+    base_models: tuple[str, ...]
+    stt_models: tuple[str, ...]
+
+
+_MODELS_CACHE_LOCK = threading.Lock()
+_GEMINI_MODELS_POSITIVE_CACHE: OrderedDict[str, _ModelCacheEntry] = OrderedDict()
+_GEMINI_MODELS_NEGATIVE_CACHE: OrderedDict[str, tuple[float, str]] = OrderedDict()
 
 
 def is_running_in_container() -> bool:
@@ -48,25 +100,101 @@ def is_running_in_container() -> bool:
     return Path("/.dockerenv").is_file() or os.environ.get("CLAIRE_APP_ROOT") == "/app"
 
 
+def is_valid_gemini_generation_model_id(model_id: str) -> bool:
+    """Return True when ``model_id`` is a well-formed Gemini text-generation identifier."""
+    clean = str(model_id or "").strip()
+    if not clean:
+        return False
+    base_model, _ = split_gemini_model_and_effort(clean)
+    low = base_model.lower()
+    if not _GEMINI_MODEL_ID_RE.match(low):
+        return False
+    return not any(skip in low for skip in _GEMINI_EXCLUDED_MODEL_SUBSTRINGS)
+
+
+def _sort_gemini_base_models(models: list[str]) -> list[str]:
+    """Sort Gemini base models newest version first, stable before preview/exp/dated snapshots."""
+    unique: list[str] = []
+    seen: set[str] = set()
+    for m in models:
+        clean = str(m or "").strip()
+        if clean and clean not in seen:
+            seen.add(clean)
+            unique.append(clean)
+
+    def _sort_key(mid: str) -> tuple[int, int, int, str]:
+        low = mid.lower()
+        match = _GEMINI_VERSION_RE.match(low)
+        major = int(match.group(1)) if match else 0
+        minor = int(match.group(2)) if (match and match.group(2) is not None) else 0
+        unstable = 1 if _GEMINI_UNSTABLE_RE.search(low) else 0
+        return (-major, -minor, unstable, low)
+
+    return sorted(unique, key=_sort_key)
+
+
+def _order_stt_models(discovered: list[str]) -> list[str]:
+    """Order discovered STT models: default first, curated order for known models, then new transcribe models."""
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for item in discovered:
+        mid = str(item or "").strip()
+        if mid and mid not in seen and is_gemini_transcribe_model_id(mid):
+            seen.add(mid)
+            cleaned.append(mid)
+    if not cleaned:
+        return list(STT_MODELS)
+    ordered: list[str] = []
+    if DEFAULT_STT_MODEL in seen:
+        ordered.append(DEFAULT_STT_MODEL)
+    for curated in STT_MODELS:
+        if curated in seen and curated not in ordered:
+            ordered.append(curated)
+    extras = sorted(mid for mid in cleaned if mid not in ordered)
+    ordered.extend(extras)
+    return ordered
+
+
 def list_gemini_base_models() -> list[str]:
-    """Return supported Google AI Studio base model names."""
-    seen: list[str] = list(DEFAULT_GEMINI_BASE_MODELS)
-    for m in _GEMINI_DISCOVERED_MODELS:
-        base_m, _ = split_gemini_model_and_effort(m)
-        if base_m and base_m not in seen:
-            seen.append(base_m)
-    return seen
+    """Return curated Google AI Studio base model names."""
+    return list(DEFAULT_GEMINI_BASE_MODELS)
 
 
 def list_gemini_models() -> list[str]:
-    """Return supported Google AI Studio generation models enumerated with embedded effort levels."""
+    """Return curated Google AI Studio generation models enumerated with embedded effort levels."""
     return enumerate_gemini_model_variants(list_gemini_base_models())
 
 
-def _allowed_gemini_models(disc: dict[str, Any] | None = None) -> set[str]:
+def _allowed_gemini_models(disc: dict[str, Any] | None = None, *, extra: set[str] | None = None) -> set[str]:
     """Return allowed enumerated and legacy bare Google AI Studio generation model names."""
     info = disc or {}
-    return {m["id"] for m in info.get("models", ())} | {str(m) for m in info.get("base_models", ())} | set(list_gemini_models()) | set(list_gemini_base_models())
+    allowed = (
+        {m["id"] for m in info.get("models", ()) if isinstance(m, dict) and m.get("id")}
+        | {str(m) for m in info.get("base_models", ()) if str(m).strip()}
+        | set(list_gemini_models())
+        | set(list_gemini_base_models())
+    )
+    if extra:
+        allowed |= {str(m).strip() for m in extra if str(m or "").strip()}
+    return allowed
+
+
+def _model_discovery_meta(disc: dict[str, Any]) -> dict[str, Any]:
+    """Return the compact cache/discovery metadata object for API responses."""
+    return {
+        "source": disc.get("source", "default"),
+        "cached_at": disc.get("cached_at"),
+        "ttl_seconds": int(disc.get("ttl_seconds", GEMINI_MODELS_CACHE_TTL)),
+        "stale": bool(disc.get("stale", False)),
+        "error": disc.get("error"),
+    }
+
+
+def _reset_models_cache_for_tests() -> None:
+    """Clear in-memory model discovery positive and negative caches."""
+    with _MODELS_CACHE_LOCK:
+        _GEMINI_MODELS_POSITIVE_CACHE.clear()
+        _GEMINI_MODELS_NEGATIVE_CACHE.clear()
 
 
 def _validate_provider_model(
@@ -177,68 +305,324 @@ MIGRATED_ENV_VARS: set[str] = {
 
 SUPPORTED_ACTIVE_PROVIDERS = ("mock", "gemini")
 
-_GEMINI_MODELS_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
-_GEMINI_CACHE_TTL = 300.0
+def _key_fingerprint(api_key: str) -> str:
+    """Return a non-reversible SHA-256 prefix fingerprint for caching without storing raw keys."""
+    return hashlib.sha256(api_key.encode("utf-8")).hexdigest()[:32]
 
 
-def discover_gemini_models(api_key: str = "", *, force_refresh: bool = False) -> dict[str, Any]:
-    """Query Google AI Studio (models.list) for supported generation and embedding models."""
-    clean_key = str(api_key or "").strip()
-    default_base = list_gemini_base_models()
-    default_variants = enumerate_gemini_model_variants(default_base)
-    if not clean_key or "••" in clean_key:
-        return {
-            "models": [{"id": m} for m in default_variants],
-            "base_models": list(default_base),
-            "source": "default",
-            "error": None,
+def _resolve_cache_path(cache_dir: str | Path | None) -> Path | None:
+    if cache_dir is None:
+        return None
+    base = Path(cache_dir)
+    if not base.is_absolute():
+        base = (ROOT / base).resolve()
+    return base / PROVIDER_MODELS_CACHE_FILENAME
+
+
+def _load_disk_cache(cache_path: Path | None) -> dict[str, _ModelCacheEntry]:
+    if cache_path is None or not cache_path.is_file():
+        return {}
+    try:
+        raw = json.loads(cache_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        log.debug("Ignoring unreadable model cache %s: %s", cache_path, exc)
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, _ModelCacheEntry] = {}
+    for fp, item in raw.items():
+        if not isinstance(fp, str) or not fp or not isinstance(item, dict):
+            continue
+        cached_at = item.get("cached_at")
+        base_models = item.get("base_models")
+        stt_models = item.get("stt_models")
+        if (
+            isinstance(cached_at, bool)
+            or not isinstance(cached_at, (int, float))
+            or not isinstance(base_models, list)
+        ):
+            continue
+        clean_base = tuple(str(m).strip() for m in base_models if isinstance(m, str) and str(m).strip())
+        if not clean_base:
+            continue
+        clean_stt = (
+            tuple(str(m).strip() for m in stt_models if isinstance(m, str) and str(m).strip())
+            if isinstance(stt_models, list)
+            else ()
+        )
+        out[fp] = _ModelCacheEntry(
+            cached_at=float(cached_at),
+            base_models=clean_base,
+            stt_models=clean_stt or tuple(STT_MODELS),
+        )
+    return out
+
+
+def _save_disk_cache_entry(cache_path: Path | None, fp: str, entry: _ModelCacheEntry) -> None:
+    if cache_path is None:
+        return
+    try:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        existing = _load_disk_cache(cache_path)
+        existing[fp] = entry
+        if len(existing) > GEMINI_MODELS_CACHE_MAX_ENTRIES:
+            trimmed = sorted(existing.items(), key=lambda kv: kv[1].cached_at, reverse=True)[:GEMINI_MODELS_CACHE_MAX_ENTRIES]
+            existing = dict(trimmed)
+        payload = {
+            k: {
+                "cached_at": v.cached_at,
+                "base_models": list(v.base_models),
+                "stt_models": list(v.stt_models),
+            }
+            for k, v in existing.items()
         }
+        raw_json = json.dumps(payload, ensure_ascii=False, indent=2)
+        with tempfile.NamedTemporaryFile("w", dir=cache_path.parent, delete=False, encoding="utf-8") as tf:
+            tf.write(raw_json)
+            tmp_name = tf.name
+        os.replace(tmp_name, cache_path)
+    except Exception as exc:
+        log.debug("Failed to persist model cache %s: %s", cache_path, exc)
 
-    cache_key = clean_key[:12] + ":" + str(len(clean_key))
-    now = time.time()
-    if not force_refresh and cache_key in _GEMINI_MODELS_CACHE:
-        ts, cached = _GEMINI_MODELS_CACHE[cache_key]
-        if now - ts < _GEMINI_CACHE_TTL:
-            return copy.deepcopy(cached)
+
+def _format_discovery(
+    base_models: list[str] | tuple[str, ...],
+    stt_models: list[str] | tuple[str, ...],
+    *,
+    source: str,
+    cached_at: float | None,
+    stale: bool,
+    error: str | None,
+) -> dict[str, Any]:
+    base_list = list(base_models)
+    stt_list = list(stt_models) if stt_models else list(STT_MODELS)
+    return {
+        "models": [{"id": v} for v in enumerate_gemini_model_variants(base_list)],
+        "base_models": base_list,
+        "stt_models": stt_list,
+        "source": source,
+        "cached_at": cached_at,
+        "ttl_seconds": int(GEMINI_MODELS_CACHE_TTL),
+        "stale": bool(stale),
+        "error": error,
+    }
+
+
+def _store_positive_cache(fp: str, entry: _ModelCacheEntry) -> None:
+    with _MODELS_CACHE_LOCK:
+        _GEMINI_MODELS_NEGATIVE_CACHE.pop(fp, None)
+        _GEMINI_MODELS_POSITIVE_CACHE[fp] = entry
+        _GEMINI_MODELS_POSITIVE_CACHE.move_to_end(fp)
+        while len(_GEMINI_MODELS_POSITIVE_CACHE) > GEMINI_MODELS_CACHE_MAX_ENTRIES:
+            _GEMINI_MODELS_POSITIVE_CACHE.popitem(last=False)
+
+
+def _store_negative_cache(fp: str, failed_at: float, error: str) -> None:
+    with _MODELS_CACHE_LOCK:
+        _GEMINI_MODELS_NEGATIVE_CACHE[fp] = (failed_at, error)
+        _GEMINI_MODELS_NEGATIVE_CACHE.move_to_end(fp)
+        while len(_GEMINI_MODELS_NEGATIVE_CACHE) > GEMINI_MODELS_CACHE_MAX_ENTRIES:
+            _GEMINI_MODELS_NEGATIVE_CACHE.popitem(last=False)
+
+
+def _build_genai_client(api_key: str, *, timeout_ms: int = GEMINI_MODELS_FETCH_TIMEOUT_MS) -> Any:
+    """Create a google-genai client with an explicit HTTP timeout when supported."""
+    from google import genai
 
     try:
-        from google import genai
+        from google.genai import types
 
-        client = genai.Client(api_key=clean_key)
+        http_opts = types.HttpOptions(timeout=timeout_ms)
+        return genai.Client(api_key=api_key, http_options=http_opts)
+    except (ImportError, AttributeError, TypeError):
+        try:
+            return genai.Client(api_key=api_key, http_options={"timeout": timeout_ms})
+        except TypeError:
+            return genai.Client(api_key=api_key)
+
+
+def get_cached_gemini_models(api_key: str = "", *, cache_dir: str | Path | None = None) -> dict[str, Any]:
+    """Return cached Gemini generation and STT models without making network requests or exposing keys."""
+    clean_key = str(api_key or "").strip()
+    cache_path = _resolve_cache_path(cache_dir)
+    now = time.time()
+    entry: _ModelCacheEntry | None = None
+
+    if clean_key and "••" not in clean_key:
+        fp = _key_fingerprint(clean_key)
+        with _MODELS_CACHE_LOCK:
+            mem = _GEMINI_MODELS_POSITIVE_CACHE.get(fp)
+            if mem is not None:
+                _GEMINI_MODELS_POSITIVE_CACHE.move_to_end(fp)
+                entry = mem
+        disk = _load_disk_cache(cache_path).get(fp)
+        if disk is not None and (entry is None or disk.cached_at > entry.cached_at):
+            entry = disk
+            _store_positive_cache(fp, disk)
+    else:
+        candidates: list[_ModelCacheEntry] = []
+        with _MODELS_CACHE_LOCK:
+            candidates.extend(_GEMINI_MODELS_POSITIVE_CACHE.values())
+        candidates.extend(_load_disk_cache(cache_path).values())
+        if candidates:
+            entry = max(candidates, key=lambda e: e.cached_at)
+
+    if entry is None:
+        return _format_discovery(
+            DEFAULT_GEMINI_BASE_MODELS,
+            STT_MODELS,
+            source="default",
+            cached_at=None,
+            stale=False,
+            error=None,
+        )
+
+    is_stale = (now - entry.cached_at) >= GEMINI_MODELS_CACHE_TTL
+    return _format_discovery(
+        entry.base_models,
+        entry.stt_models,
+        source="stale_cache" if is_stale else "cache",
+        cached_at=entry.cached_at,
+        stale=is_stale,
+        error=None,
+    )
+
+
+def discover_gemini_models(
+    api_key: str = "",
+    *,
+    force_refresh: bool = False,
+    cache_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """Query Google AI Studio (models.list) for supported generation and STT models with caching."""
+    clean_key = str(api_key or "").strip()
+    default_base = list(DEFAULT_GEMINI_BASE_MODELS)
+    default_stt = list(STT_MODELS)
+    if not clean_key or "••" in clean_key:
+        return _format_discovery(
+            default_base,
+            default_stt,
+            source="default",
+            cached_at=None,
+            stale=False,
+            error=None,
+        )
+
+    fp = _key_fingerprint(clean_key)
+    cache_path = _resolve_cache_path(cache_dir)
+    now = time.time()
+
+    with _MODELS_CACHE_LOCK:
+        cached_entry = _GEMINI_MODELS_POSITIVE_CACHE.get(fp)
+        if cached_entry is not None:
+            _GEMINI_MODELS_POSITIVE_CACHE.move_to_end(fp)
+        neg_entry = _GEMINI_MODELS_NEGATIVE_CACHE.get(fp)
+        if neg_entry is not None:
+            _GEMINI_MODELS_NEGATIVE_CACHE.move_to_end(fp)
+
+    if cache_path is not None:
+        disk_entry = _load_disk_cache(cache_path).get(fp)
+        if disk_entry is not None and (cached_entry is None or disk_entry.cached_at > cached_entry.cached_at):
+            cached_entry = disk_entry
+            _store_positive_cache(fp, disk_entry)
+
+    if not force_refresh:
+        if cached_entry is not None and (now - cached_entry.cached_at) < GEMINI_MODELS_CACHE_TTL:
+            return _format_discovery(
+                cached_entry.base_models,
+                cached_entry.stt_models,
+                source="cache",
+                cached_at=cached_entry.cached_at,
+                stale=False,
+                error=None,
+            )
+        if neg_entry is not None and (now - neg_entry[0]) < GEMINI_MODELS_NEGATIVE_TTL:
+            if cached_entry is not None:
+                return _format_discovery(
+                    cached_entry.base_models,
+                    cached_entry.stt_models,
+                    source="stale_cache",
+                    cached_at=cached_entry.cached_at,
+                    stale=True,
+                    error=neg_entry[1],
+                )
+            return _format_discovery(
+                default_base,
+                default_stt,
+                source="default",
+                cached_at=None,
+                stale=False,
+                error=neg_entry[1],
+            )
+
+    try:
+        client = _build_genai_client(clean_key)
         gen_base_ids: list[str] = []
+        stt_found: list[str] = []
         for item in client.models.list():
             raw_name = str(getattr(item, "name", "") or "").strip()
             mid = raw_name.removeprefix("models/").strip()
             if not mid:
                 continue
-            actions = [str(a) for a in (getattr(item, "supported_actions", None) or getattr(item, "supported_generation_methods", None) or [])]
             low = mid.lower()
-            if "embedContent" in actions or "embedding" in low:
+            if low.startswith("gemini-") and "transcribe" in low:
+                if mid not in stt_found:
+                    stt_found.append(mid)
                 continue
-            if "generateContent" in actions and mid.startswith("gemini-"):
-                if not any(skip in low for skip in ("embedding", "imagen", "veo", "aqa", "tts", "audio")) and mid not in gen_base_ids:
-                    gen_base_ids.append(mid)
+            if not low.startswith("gemini-"):
+                continue
+            if any(skip in low for skip in _GEMINI_EXCLUDED_MODEL_SUBSTRINGS):
+                continue
+            actions = [
+                str(a)
+                for a in (
+                    getattr(item, "supported_actions", None)
+                    or getattr(item, "supported_generation_methods", None)
+                    or []
+                )
+            ]
+            if actions and "generateContent" not in actions:
+                continue
+            if mid not in gen_base_ids:
+                gen_base_ids.append(mid)
 
-        for m in default_base:
-            if m not in gen_base_ids:
-                gen_base_ids.append(m)
-
-        gen_variants = enumerate_gemini_model_variants(gen_base_ids)
-        res = {
-            "models": [{"id": m} for m in gen_variants],
-            "base_models": list(gen_base_ids),
-            "source": "api",
-            "error": None,
-        }
-        _GEMINI_MODELS_CACHE[cache_key] = (now, res)
-        return copy.deepcopy(res)
+        final_base = _sort_gemini_base_models(gen_base_ids) if gen_base_ids else default_base
+        final_stt = _order_stt_models(stt_found)
+        entry = _ModelCacheEntry(
+            cached_at=now,
+            base_models=tuple(final_base),
+            stt_models=tuple(final_stt),
+        )
+        _store_positive_cache(fp, entry)
+        _save_disk_cache_entry(cache_path, fp, entry)
+        return _format_discovery(
+            final_base,
+            final_stt,
+            source="api",
+            cached_at=now,
+            stale=False,
+            error=None,
+        )
     except Exception as exc:
-        return {
-            "models": [{"id": m} for m in default_variants],
-            "base_models": list(default_base),
-            "source": "default",
-            "error": f"{type(exc).__name__}: {exc}",
-        }
+        err_msg = scrub_text(f"{type(exc).__name__}: {exc}", extra=(clean_key,))
+        _store_negative_cache(fp, now, err_msg)
+        if cached_entry is not None:
+            return _format_discovery(
+                cached_entry.base_models,
+                cached_entry.stt_models,
+                source="stale_cache",
+                cached_at=cached_entry.cached_at,
+                stale=True,
+                error=err_msg,
+            )
+        return _format_discovery(
+            default_base,
+            default_stt,
+            source="default",
+            cached_at=None,
+            stale=False,
+            error=err_msg,
+        )
 
 
 def comment_out_env_file(file_path: Path, keys_to_comment: set[str]) -> int:
@@ -408,25 +792,27 @@ class ProviderManager:
         providers = out["providers"]
 
         # Google AI Studio (Gemini)
+        gem_disc: dict[str, Any] | None = None
         if "gemini" in providers:
             g = providers["gemini"]
             key = str(g.get("api_key") or "")
             g["has_api_key"] = bool(key.strip())
             g["api_key"] = "••••••••" if g["has_api_key"] else ""
-            gem_disc = discover_gemini_models(key)
+            gem_disc = discover_gemini_models(key, cache_dir=self.data_dir)
             g["available_models"] = gem_disc["models"]
+            g["available_base_models"] = gem_disc["base_models"]
             g["models_source"] = gem_disc["source"]
+            g["model_discovery"] = _model_discovery_meta(gem_disc)
             if gem_disc.get("error"):
                 g["models_error"] = gem_disc["error"]
 
-        # STT: the models that the server administrator can select; the first is the default model.
+        # STT: dynamically discovered transcribe models (or curated STT_MODELS fallback); the first is the default model.
         if "stt" in providers:
-            from .stt_models import STT_MODELS, effective_stt_model
-
             stt = providers["stt"]
-            stt["available_models"] = list(STT_MODELS)
+            stt_models = list(gem_disc["stt_models"]) if gem_disc is not None else list(STT_MODELS)
+            stt["available_models"] = stt_models
             try:
-                stt["model"] = effective_stt_model(stt.get("model"))
+                stt["model"] = effective_stt_model(stt.get("model"), extra_allowed=stt_models)
             except ValueError:
                 stt["model"] = str(stt.get("model") or "").strip()
 
@@ -573,6 +959,31 @@ class ProviderManager:
             merged["active_provider"] = act
 
         incoming_providers = payload.get("providers", {})
+        incoming_routing = payload.get("feature_routing")
+        needs_gem_model = isinstance(incoming_providers, dict) and isinstance(incoming_providers.get("gemini"), dict) and "model" in incoming_providers["gemini"]
+        needs_stt_model = isinstance(incoming_providers, dict) and isinstance(incoming_providers.get("stt"), dict) and "model" in incoming_providers["stt"]
+        needs_routing_model = isinstance(incoming_routing, dict) and any(
+            slot != "embed" and isinstance(raw_slot, dict) and str(raw_slot.get("model") or "").strip()
+            for slot, raw_slot in incoming_routing.items()
+        )
+        cached_disc: dict[str, Any] | None = None
+
+        def _get_disc(api_key_override: str | None = None) -> dict[str, Any]:
+            nonlocal cached_disc
+            gem_key_for_check = str(
+                api_key_override
+                if api_key_override is not None
+                else curr_providers.get("gemini", {}).get("api_key") or ""
+            ).strip()
+            if "••" in gem_key_for_check:
+                gem_key_for_check = str(curr_providers.get("gemini", {}).get("api_key") or "").strip()
+            if api_key_override is not None or cached_disc is None:
+                disc = discover_gemini_models(gem_key_for_check, cache_dir=self.data_dir)
+                if api_key_override is None:
+                    cached_disc = disc
+                return disc
+            return cached_disc
+
         if isinstance(incoming_providers, dict):
             for name, inc_data in incoming_providers.items():
                 if not isinstance(inc_data, dict) or name not in DEFAULT_PROVIDERS_CONFIG["providers"]:
@@ -588,23 +999,55 @@ class ProviderManager:
 
                 if validate_models:
                     if name == "gemini":
-                        gem_key_for_check = str(inc_data.get("api_key") or target.get("api_key") or "").strip()
-                        if "••" in gem_key_for_check:
-                            gem_key_for_check = str(target.get("api_key") or "").strip()
-                        gem_disc_check = discover_gemini_models(gem_key_for_check)
-                        if "model" in inc_data:
-                            allowed_gem = _allowed_gemini_models(gem_disc_check)
-                            _validate_provider_model("gemini", "모델", str(inc_data["model"]).strip(), allowed_gem)
+                        if "model" in inc_data and needs_gem_model:
+                            gem_key_override = None
+                            if "api_key" in inc_data:
+                                raw_k = str(inc_data.get("api_key") or "").strip()
+                                if raw_k and "••" not in raw_k:
+                                    gem_key_override = raw_k
+                            gem_disc_check = _get_disc(gem_key_override)
+                            req_model = str(inc_data["model"]).strip()
+                            curr_model = str(target.get("model") or "").strip()
+                            allowed_gem = _allowed_gemini_models(
+                                gem_disc_check,
+                                extra={curr_model} if curr_model else None,
+                            )
+                            if req_model not in allowed_gem and not (
+                                gem_disc_check.get("source") == "default"
+                                and is_valid_gemini_generation_model_id(req_model)
+                            ):
+                                _validate_provider_model("gemini", "모델", req_model, allowed_gem)
                         if "embed_task_type" in inc_data:
                             _validate_provider_model("gemini", "임베딩 task_type", str(inc_data["embed_task_type"]).strip(), set(ALLOWED_EMBED_TASK_TYPES))
-                    if name == "stt" and "model" in inc_data:
-                        from .stt_models import STT_MODELS
-
-                        _validate_provider_model("stt", "모델", str(inc_data["model"]).strip(), set(STT_MODELS))
+                    if name == "stt" and "model" in inc_data and needs_stt_model:
+                        req_stt = str(inc_data["model"]).strip()
+                        curr_stt = str(target.get("model") or "").strip()
+                        stt_disc = _get_disc()
+                        allowed_stt = list(stt_disc.get("stt_models") or STT_MODELS)
+                        if curr_stt and curr_stt not in allowed_stt:
+                            allowed_stt.append(curr_stt)
+                        if not req_stt:
+                            pass
+                        elif is_supported_stt_model(req_stt, extra_allowed=allowed_stt) or req_stt == curr_stt:
+                            pass
+                        elif stt_disc.get("source") == "default" and is_gemini_transcribe_model_id(req_stt):
+                            pass
+                        else:
+                            _validate_provider_model("stt", "모델", req_stt, set(allowed_stt))
 
                 for k, v in inc_data.items():
                     # "embed_model" is ignored: the embedding model is fixed (EMD1).
-                    if k in ("api_key", "has_api_key", "clear_api_key", "available_models", "models_source", "models_error", "embed_model"):
+                    if k in (
+                        "api_key",
+                        "has_api_key",
+                        "clear_api_key",
+                        "available_models",
+                        "available_base_models",
+                        "models_source",
+                        "models_error",
+                        "model_discovery",
+                        "embed_model",
+                    ):
                         continue
                     if name == "jev" and k in RETIRED_JEV_KEYS:
                         continue
@@ -630,12 +1073,20 @@ class ProviderManager:
                     raise ValueError(f"feature_routing['{slot}'] 프로바이더 '{prov}'는 지원되지 않습니다.")
                 model = str(raw_slot.get("model") if "model" in raw_slot else curr_routing[slot].get("model", "")).strip()
                 effort = str(raw_slot.get("effort") if "effort" in raw_slot else curr_routing[slot].get("effort", "")).strip().lower()
-                if validate_models and model:
+                if validate_models and model and needs_routing_model:
                     eff_prov = merged.get("active_provider", "mock") if prov == "inherit" else prov
                     if eff_prov == "gemini":
-                        gem_key_slot = str(curr_providers.get("gemini", {}).get("api_key") or "").strip()
-                        gem_disc_slot = discover_gemini_models(gem_key_slot)
-                        _validate_provider_model("gemini", f"{slot} 모델", model, _allowed_gemini_models(gem_disc_slot))
+                        gem_disc_slot = _get_disc()
+                        curr_slot_model = str(curr_routing[slot].get("model") or "").strip()
+                        allowed_slot = _allowed_gemini_models(
+                            gem_disc_slot,
+                            extra={curr_slot_model} if curr_slot_model else None,
+                        )
+                        if model not in allowed_slot and not (
+                            gem_disc_slot.get("source") == "default"
+                            and is_valid_gemini_generation_model_id(model)
+                        ):
+                            _validate_provider_model("gemini", f"{slot} 모델", model, allowed_slot)
                         _, slot_gem_effort = split_gemini_model_and_effort(model)
                         if slot_gem_effort:
                             effort = slot_gem_effort
@@ -655,7 +1106,7 @@ class ProviderManager:
         gem_key = str(gemini.get("api_key") or "").strip()
         gem_has_key = bool(gem_key)
         gem_model = str(gemini.get("model") or "").strip()
-        gem_disc = discover_gemini_models(gem_key, force_refresh=live)
+        gem_disc = discover_gemini_models(gem_key, force_refresh=live, cache_dir=self.data_dir)
         gem_model_ids = _allowed_gemini_models(gem_disc)
 
         # Google AI Studio (Gemini) capability evaluation
@@ -663,7 +1114,9 @@ class ProviderManager:
         gem_live_ok: bool | None = None
         if not gem_has_key:
             gem_lock = "Google AI Studio API Key가 설정되지 않아 활성화할 수 없습니다."
-        elif gem_model not in gem_model_ids:
+        elif gem_model not in gem_model_ids and not (
+            gem_disc.get("source") == "default" and is_valid_gemini_generation_model_id(gem_model)
+        ):
             gem_lock = f"선택한 Google AI Studio 모델('{gem_model}')이 지원 목록에 없습니다."
         elif live:
             ok, _tok, err = _probe_gemini_model(gem_key, gem_model)
@@ -679,7 +1132,10 @@ class ProviderManager:
                 "features": {"extract": True, "research": True, "embedding": True, "stt_vlm": True},
                 "models_source": gem_disc["source"],
                 "models_error": gem_disc.get("error"),
+                "model_discovery": _model_discovery_meta(gem_disc),
                 "available_models": gem_disc["models"],
+                "available_base_models": gem_disc["base_models"],
+                "stt_models": gem_disc["stt_models"],
             },
             "mock": {
                 "selectable": True,
@@ -884,6 +1340,26 @@ class ProviderManager:
 
         return True
 
+    def get_models_catalog(self, *, force_refresh: bool = False) -> dict[str, Any]:
+        """Return discovered Gemini generation models, STT models, and fixed embedding model."""
+        cfg = self.get_config()
+        gem_key = str(cfg.get("providers", {}).get("gemini", {}).get("api_key") or "").strip()
+        disc = discover_gemini_models(gem_key, force_refresh=force_refresh, cache_dir=self.data_dir)
+        return {
+            "ok": True,
+            "gemini": {
+                "models": disc["models"],
+                "base_models": disc["base_models"],
+                "source": disc["source"],
+                "cached_at": disc["cached_at"],
+                "ttl_seconds": disc["ttl_seconds"],
+                "stale": disc["stale"],
+                "error": disc["error"],
+            },
+            "stt": {"models": disc["stt_models"]},
+            "embed_model": EMBED_MODEL,
+        }
+
     def test_connection(
         self, provider_name: str, config: dict[str, Any] | None = None
     ) -> dict[str, Any]:
@@ -912,19 +1388,23 @@ class ProviderManager:
                     "error": "Google AI Studio API 키가 입력되지 않았습니다.",
                 }
             model_name = override.get("model") or gem_cfg.get("model") or "gemini-3.8-flash-medium"
-            disc = discover_gemini_models(api_key, force_refresh=True)
+            disc = discover_gemini_models(api_key, force_refresh=True, cache_dir=self.data_dir)
             ok, total_tokens, err = _probe_gemini_model(api_key, model_name)
+            details = {
+                "total_tokens": total_tokens,
+                "models": disc["models"],
+                "base_models": disc["base_models"],
+                "stt_models": disc["stt_models"],
+                "models_source": disc["source"],
+                "models_error": disc.get("error"),
+                "model_discovery": _model_discovery_meta(disc),
+            }
             if ok:
                 return {
                     "ok": True,
                     "provider": "gemini",
                     "message": f"Google AI Studio API 확인 성공 (모델: {model_name}, 조회 모델 {len(disc['models'])}개)",
-                    "details": {
-                        "total_tokens": total_tokens,
-                        "models": disc["models"],
-                        "models_source": disc["source"],
-                        "models_error": disc.get("error"),
-                    },
+                    "details": details,
                 }
             return {
                 "ok": False,
@@ -932,7 +1412,11 @@ class ProviderManager:
                 "error": f"Google AI Studio API 연결 실패: {err}",
                 "details": {
                     "models": disc["models"],
+                    "base_models": disc["base_models"],
+                    "stt_models": disc["stt_models"],
                     "models_source": disc["source"],
+                    "models_error": disc.get("error"),
+                    "model_discovery": _model_discovery_meta(disc),
                 },
             }
 

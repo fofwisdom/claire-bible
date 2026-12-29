@@ -609,6 +609,9 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
             for path in ("/providers", "/limits")
             for method in ("GET", "HEAD", "POST", "PATCH")
         ),
+        ("GET", "/providers/models"),
+        ("HEAD", "/providers/models"),
+        ("POST", "/providers/models/refresh"),
         ("POST", "/providers/test"),
         ("POST", "/providers/check"),
         *((method, "/api/admin/kb/{number}/moderators/{account}") for method in ("PUT", "DELETE")),
@@ -666,7 +669,7 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         ("GET", "/api/admin/usernames/retired"),
         ("HEAD", "/api/admin/usernames/retired"),
         ("POST", "/api/admin/usernames/release"),
-        *((method, "/api/admin/server-tier") for method in ("GET", "HEAD", "PUT")),
+        *((method, "/api/admin/server-tier") for method in ("GET", "HEAD", "PUT", "PATCH")),
         ("PUT", "/api/admin/idp"),
         ("PUT", "/api/admin/idp/{id}/secret"),
         ("DELETE", "/api/admin/idp/{id}/secret"),

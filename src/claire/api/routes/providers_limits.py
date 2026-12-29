@@ -42,15 +42,23 @@ def build_providers_limits_routes(
                 conn = dbm.connect_existing(db_path, readonly=True)
                 try:
                     raw = server_tier.read_stored_server_tier(conn)
+                    valid = False
+                    if raw is not None:
+                        try:
+                            server_tier.parse_server_tier(raw)
+                            valid = True
+                        except ValueError:
+                            valid = False
                     return {
                         "configured": raw is not None,
+                        "valid": valid,
                         "tier": server_tier.load_server_tier(conn).to_dict(),
                     }
                 finally:
                     conn.close()
         except Exception as exc:
             log.debug("providers server_tier read skipped: %s", exc)
-        return {"configured": False, "tier": policy.ServerTier().to_dict()}
+        return {"configured": False, "valid": False, "tier": policy.ServerTier().to_dict()}
 
     def _add_provider_view(curr_settings: Settings, cfg: dict[str, Any], pm: Any) -> None:
         current = with_server_languages(curr_settings.model_copy(update=pm.get_settings_dict()))
@@ -60,6 +68,7 @@ def build_providers_limits_routes(
         tier_payload = _load_server_tier_payload(curr_settings)
         cfg["server_tier"] = tier_payload["tier"]
         cfg["server_tier_configured"] = tier_payload["configured"]
+        cfg["server_tier_valid"] = tier_payload["valid"]
 
     async def providers_get_route(request: Request) -> JSONResponse:
         scope = request_auth_scope(request)
@@ -110,6 +119,22 @@ def build_providers_limits_routes(
             raise HTTPException(status_code=403, detail="서버 관리자 브라우저 세션이 필요합니다.")
         if not same_origin(request):
             raise HTTPException(status_code=403, detail="same-origin 요청만 허용됩니다.")
+
+    async def providers_models_get_route(request: Request) -> JSONResponse:
+        scope = request_auth_scope(request)
+        if scope != "owner":
+            raise HTTPException(status_code=403, detail="지식 관리자(owner) 권한이 필요합니다.")
+        from ...core.provider_manager import get_provider_manager
+
+        pm = get_provider_manager(get_settings_fn().data_dir)
+        return JSONResponse(pm.get_models_catalog(force_refresh=False), headers={"Cache-Control": "no-store"})
+
+    async def providers_models_refresh_route(request: Request) -> JSONResponse:
+        _require_admin_browser_session(request)
+        from ...core.provider_manager import get_provider_manager
+
+        pm = get_provider_manager(get_settings_fn().data_dir)
+        return JSONResponse(pm.get_models_catalog(force_refresh=True), headers={"Cache-Control": "no-store"})
 
     async def providers_test_route(request: Request) -> JSONResponse:
         _require_admin_browser_session(request)
@@ -178,6 +203,8 @@ def build_providers_limits_routes(
     return [
         Route("/providers", providers_get_route, methods=["GET", "HEAD"]),
         Route("/providers", providers_update_route, methods=["PATCH", "POST"]),
+        Route("/providers/models", providers_models_get_route, methods=["GET", "HEAD"]),
+        Route("/providers/models/refresh", providers_models_refresh_route, methods=["POST"]),
         Route("/providers/test", providers_test_route, methods=["POST"]),
         Route("/providers/check", providers_check_route, methods=["POST"]),
         Route("/limits", limits_get_route, methods=["GET", "HEAD"]),

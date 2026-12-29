@@ -132,17 +132,86 @@ def _admin_defaults(ctx: AccountsContext) -> dict[str, dict[str, str]]:
     return defaults
 
 
-def _validate_byok_prefs(payload: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] | None]:
+def _byok_model_catalog(
+    ctx: AccountsContext,
+    *,
+    user_api_key: str = "",
+    current_prefs: dict[str, Any] | None = None,
+    prefer_live: bool = False,
+) -> tuple[list[str], set[str], dict[str, Any]]:
+    """Return allowed BYOK model variants, lookup set, and discovery metadata without leaking server keys."""
+    from ...core.provider_manager import (
+        discover_gemini_models,
+        get_cached_gemini_models,
+        list_gemini_base_models,
+        list_gemini_models,
+    )
+
+    data_dir = ctx.data_dir or ctx.db_file.parent
+    if prefer_live and user_api_key and "••" not in user_api_key:
+        disc = discover_gemini_models(user_api_key, cache_dir=data_dir)
+    else:
+        disc = get_cached_gemini_models(user_api_key, cache_dir=data_dir)
+
+    variants = [str(m["id"]) for m in disc.get("models", ()) if isinstance(m, dict) and m.get("id")]
+    if not variants:
+        variants = list_gemini_models()
+    base_models = [str(m) for m in disc.get("base_models", ()) if str(m).strip()]
+    allowed_gen = set(variants) | set(base_models) | set(list_gemini_models()) | set(list_gemini_base_models())
+
+    if isinstance(current_prefs, dict):
+        cur_m = str(current_prefs.get("model") or "").strip()
+        if cur_m:
+            allowed_gen.add(cur_m)
+            if cur_m not in variants:
+                variants.append(cur_m)
+        fm = current_prefs.get("feature_models")
+        if isinstance(fm, dict):
+            for entry in fm.values():
+                if isinstance(entry, dict):
+                    em = str(entry.get("model") or "").strip()
+                    if em:
+                        allowed_gen.add(em)
+                        if em not in variants:
+                            variants.append(em)
+    meta = {
+        "source": disc.get("source", "default"),
+        "cached_at": disc.get("cached_at"),
+        "ttl_seconds": int(disc.get("ttl_seconds", 3600)),
+        "stale": bool(disc.get("stale", False)),
+        "error": disc.get("error"),
+    }
+    return variants, allowed_gen, meta
+
+
+def _is_byok_model_allowed(
+    model: str,
+    allowed_gen: set[str],
+    source: str,
+) -> bool:
+    from ...core.provider_manager import is_valid_gemini_generation_model_id
+
+    if model in allowed_gen:
+        return True
+    return source == "default" and is_valid_gemini_generation_model_id(model)
+
+
+def _validate_byok_prefs(
+    payload: dict[str, Any],
+    *,
+    allowed_gen: set[str] | None = None,
+    source: str = "default",
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Validate the optional model preferences of a key: a known model and a known effort. There is no administrator baseline (owner decision 2026-11-19)."""
     from ...core.provider_manager import list_gemini_base_models, list_gemini_models
 
-    allowed_gen = set(list_gemini_models()) | set(list_gemini_base_models())
+    effective_allowed = allowed_gen if allowed_gen is not None else (set(list_gemini_models()) | set(list_gemini_base_models()))
     prefs: dict[str, Any] = {}
 
     if "model" in payload or "effort" in payload:
         req_model = str(payload.get("model") or "").strip()
         req_effort = str(payload.get("effort") or "").strip().lower()
-        if req_model and req_model not in allowed_gen:
+        if req_model and not _is_byok_model_allowed(req_model, effective_allowed, source):
             return {}, {"code": "unsupported_model", "slot": "extract_graph", "model": req_model}
         if req_effort and req_effort not in EFFORT_ORDER:
             return {}, {"code": "unsupported_effort", "slot": "extract_graph", "effort": req_effort}
@@ -170,7 +239,7 @@ def _validate_byok_prefs(payload: dict[str, Any]) -> tuple[dict[str, Any], dict[
                 return {}, {"code": "invalid_request", "fields": [f"feature_models.{slot}"]}
             m = str(cfg.get("model") or "").strip()
             e = str(cfg.get("effort") or "").strip().lower()
-            if m and m not in allowed_gen:
+            if m and not _is_byok_model_allowed(m, effective_allowed, source):
                 return {}, {"code": "unsupported_model", "slot": slot, "model": m}
             if e and e not in EFFORT_ORDER:
                 return {}, {"code": "unsupported_effort", "slot": slot, "effort": e}
@@ -388,15 +457,20 @@ def routes(ctx: AccountsContext) -> list[Route]:
         items = await asyncio.to_thread(list_meta, ctx, principal.account_id)
         payload: dict[str, Any] = {"keys": items}
         if str(request.query_params.get("include_policy") or "").lower() in ("1", "true", "yes"):
-            from ...core.provider_manager import list_gemini_models
-
             defaults = await asyncio.to_thread(_admin_defaults, ctx)
             prefs = await asyncio.to_thread(get_member_prefs, ctx, principal.account_id)
+            variants, _allowed_set, disc_meta = await asyncio.to_thread(
+                _byok_model_catalog,
+                ctx,
+                current_prefs=prefs,
+                prefer_live=False,
+            )
             payload["model_policy"] = {
                 "admin_defaults": defaults,
-                "allowed_models": list_gemini_models(),
+                "allowed_models": variants,
                 "effort_order": list(EFFORT_ORDER),
                 "model_prefs": prefs,
+                "model_discovery": disc_meta,
             }
         return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
@@ -420,14 +494,21 @@ def routes(ctx: AccountsContext) -> list[Route]:
         provider = body["provider"]
         if not isinstance(provider, str) or provider not in MEMBER_KEY_PROVIDERS:
             return json_error(400, "unsupported_provider", providers=list(MEMBER_KEY_PROVIDERS))
-        prefs, pref_err = _validate_byok_prefs(body)
-        if pref_err is not None:
-            err_code = str(pref_err.pop("code", "invalid_request"))
-            return json_error(400, err_code, **pref_err)
         api_key = _clean_api_key(raw_key)
         del raw_key
         if api_key is None:
             return json_error(400, "invalid_api_key")
+        has_model_selection = bool(str(body.get("model") or "").strip()) or bool(body.get("feature_models"))
+        _variants, allowed_gen, disc_meta = await asyncio.to_thread(
+            _byok_model_catalog,
+            ctx,
+            user_api_key=api_key,
+            prefer_live=has_model_selection,
+        )
+        prefs, pref_err = _validate_byok_prefs(body, allowed_gen=allowed_gen, source=str(disc_meta["source"]))
+        if pref_err is not None:
+            err_code = str(pref_err.pop("code", "invalid_request"))
+            return json_error(400, err_code, **pref_err)
         try:
             ok, message = await asyncio.to_thread(provider_keys.verify_key, provider, api_key)
         except provider_keys.ProviderKeyVerifyUnavailable as exc:
@@ -454,7 +535,14 @@ def routes(ctx: AccountsContext) -> list[Route]:
         provider = body["provider"]
         if not isinstance(provider, str) or provider not in MEMBER_KEY_PROVIDERS:
             return json_error(400, "unsupported_provider", providers=list(MEMBER_KEY_PROVIDERS))
-        prefs, pref_err = _validate_byok_prefs(body)
+        current_prefs = await asyncio.to_thread(get_member_prefs, ctx, principal.account_id, provider)
+        _variants, allowed_gen, disc_meta = await asyncio.to_thread(
+            _byok_model_catalog,
+            ctx,
+            current_prefs=current_prefs,
+            prefer_live=False,
+        )
+        prefs, pref_err = _validate_byok_prefs(body, allowed_gen=allowed_gen, source=str(disc_meta["source"]))
         if pref_err is not None:
             err_code = str(pref_err.pop("code", "invalid_request"))
             return json_error(400, err_code, **pref_err)
