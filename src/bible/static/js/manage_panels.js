@@ -302,15 +302,125 @@
     return src.map(item => (typeof item === 'string' ? item : String((item && item.id) || ''))).filter(Boolean);
   }
 
-  // A select of models. ``emptyLabel`` adds the first option "" (follow the default). A current value that is not in the list stays as an option, so a save does not change it silently.
-  function modelSelectHtml(id, ids, current, emptyLabel) {
+  function getGeminiDiscoveryMeta(cfg) {
+    const gem = ((cfg && cfg.providers) || {}).gemini || {};
+    const disc = gem.model_discovery && typeof gem.model_discovery === 'object' ? gem.model_discovery : null;
+    return {
+      source: String((disc && disc.source) || gem.models_source || 'default'),
+      cached_at: disc && typeof disc.cached_at === 'number' ? disc.cached_at : null,
+      ttl_seconds: disc && typeof disc.ttl_seconds === 'number' ? disc.ttl_seconds : null,
+      stale: Boolean(disc && disc.stale),
+      error: (disc && disc.error) || gem.models_error || null
+    };
+  }
+
+  function renderModelsMetaHtml(cfg) {
+    const meta = getGeminiDiscoveryMeta(cfg);
+    const sourceKey = `console.js.panels.providers.model.source.${meta.source}`;
+    const sourceLabel = trFallback(sourceKey, meta.source);
+    const parts = [esc(trKey('console.js.panels.providers.model.meta_source', { source: sourceLabel }))];
+    if (meta.cached_at && Number.isFinite(meta.cached_at) && meta.cached_at > 0) {
+      const stamp = window.ClaireTime && typeof window.ClaireTime.clock === 'function'
+        ? window.ClaireTime.clock(meta.cached_at)
+        : new Date(meta.cached_at * 1000).toLocaleTimeString();
+      parts.push(esc(trKey('console.js.panels.providers.model.meta_updated', { time: stamp })));
+    }
+    if (meta.stale) {
+      parts.push(esc(trKey('console.js.panels.providers.model.meta_stale')));
+    }
+    let html = parts.join(' · ');
+    if (meta.error) {
+      html += ` <span data-prov-models-error>(${esc(meta.error)})</span>`;
+    }
+    return html;
+  }
+
+  function populateSelectOptions(selectEl, ids, current, emptyLabel) {
+    if (!selectEl) return;
     const cur = String(current || '');
-    let html = `<select id="${esc(id)}" name="${esc(id)}" class="pref-select">`;
+    const list = ids.slice();
+    if (cur && list.indexOf(cur) === -1) list.unshift(cur);
+    selectEl.innerHTML = '';
+    if (emptyLabel != null) {
+      const emptyOpt = document.createElement('option');
+      emptyOpt.value = '';
+      emptyOpt.textContent = emptyLabel;
+      if (cur === '') emptyOpt.selected = true;
+      selectEl.appendChild(emptyOpt);
+    }
+    for (const m of list) {
+      const opt = document.createElement('option');
+      opt.value = m;
+      opt.textContent = m;
+      if (m === cur) opt.selected = true;
+      selectEl.appendChild(opt);
+    }
+  }
+
+  // A select of models. ``emptyLabel`` adds the first option "" (follow the default). A current value that is not in the list stays as an option, so a save does not change it silently.
+  function modelSelectHtml(id, ids, current, emptyLabel, nameAttr) {
+    const cur = String(current || '');
+    const name = nameAttr || id;
+    let html = `<select id="${esc(id)}" name="${esc(name)}" class="pref-select">`;
     if (emptyLabel != null) html += `<option value=""${cur === '' ? ' selected' : ''}>${esc(emptyLabel)}</option>`;
     const list = ids.slice();
     if (cur && list.indexOf(cur) === -1) list.unshift(cur);
     for (const m of list) html += `<option value="${esc(m)}"${m === cur ? ' selected' : ''}>${esc(m)}</option>`;
     return html + '</select>';
+  }
+
+  const TIER_EFFORT_ORDER = ['none', 'minimal', 'low', 'medium', 'high'];
+
+  function syncTierModelControls(form) {
+    if (!form) return;
+    const provSel = form.querySelector('#prov-tier-provider');
+    const modelSel = form.querySelector('#prov-tier-model');
+    const effortSel = form.querySelector('#prov-tier-max-effort');
+    const disabled = provSel ? provSel.value === 'none' : false;
+    if (modelSel) modelSel.disabled = disabled;
+    if (effortSel) effortSel.disabled = disabled;
+  }
+
+  function syncProviderModelSelects() {
+    const cfg = _provState.config;
+    const target = _provState.container;
+    if (!cfg || !target) return;
+    const gem = ((cfg.providers || {}).gemini) || {};
+    const stt = ((cfg.providers || {}).stt) || {};
+    const routing = cfg.feature_routing || {};
+    const tier = cfg.server_tier || {};
+    const gemIds = modelIds(gem.available_models);
+
+    const mainSel = target.querySelector('#prov-gemini-model');
+    if (mainSel) populateSelectOptions(mainSel, gemIds, mainSel.value || gem.model || '', null);
+
+    const followLabel = trKey('console.js.panels.providers.model.follow_default');
+    for (const slot of PROVIDER_SLOTS) {
+      const slotSel = target.querySelector(`#prov-route-${slot}-model`);
+      if (slotSel) {
+        const cur = slotSel.value !== '' ? slotSel.value : ((routing[slot] || {}).model || '');
+        populateSelectOptions(slotSel, gemIds, cur, followLabel);
+      }
+    }
+
+    const tierModelSel = target.querySelector('#prov-tier-model');
+    if (tierModelSel) {
+      const curTier = tierModelSel.value !== '' ? tierModelSel.value : (tier.model || '');
+      populateSelectOptions(tierModelSel, gemIds, curTier, trKey('console.js.panels.providers.tier.model_default'));
+    }
+
+    const sttModels = Array.isArray(stt.available_models) ? stt.available_models.map(String) : [];
+    const sttSel = target.querySelector('#prov-stt-model');
+    if (sttSel && sttModels.length) {
+      populateSelectOptions(sttSel, sttModels, sttSel.value || stt.model || sttModels[0] || '', null);
+    }
+    const sttNotes = target.querySelector('#prov-stt-model-notes');
+    if (sttNotes && sttModels.length) {
+      sttNotes.innerHTML = renderSttModelNotesHtml(sttModels);
+    }
+
+    const metaEl = target.querySelector('[data-prov-models-meta]');
+    if (metaEl) metaEl.innerHTML = renderModelsMetaHtml(cfg);
   }
 
   const PROVIDER_SLOTS = ['extract_graph', 'summarize', 'render_detail', 'entity_judge', 'relation_judge', 'classify', 'research'];
@@ -370,7 +480,7 @@
       ['stt', trKey('console.js.panels.providers.view.feature.stt'), `Google AI Studio ${code(stt.model)}<div class="hint">${esc(trKey('console.js.panels.providers.eff.stt_sub', { language: sttLanguageText(stt.order) }))}</div>`, statePill(sttState)],
       ['vlm', trKey('console.js.panels.providers.view.feature.vlm'), `${code(vlm.model)}<div class="hint">${esc(trKey('console.js.panels.providers.eff.vlm_sub'))}</div>`, statePill(vlmState)],
       ['jev', trKey('console.js.panels.providers.eff.jev'), esc(trKey('console.js.panels.providers.eff.jev_sub')), statePill(eff.jev_enabled ? 'on' : 'off')],
-      ['members', trKey('console.js.panels.providers.eff.members'), esc(tierText), `<a href="/admin/server#server-tier">${esc(trKey('console.js.panels.providers.eff.members_edit'))}</a>`]
+      ['members', trKey('console.js.panels.providers.eff.members'), esc(tierText), `<a href="#prov-tier-model-form" data-prov-open-tier>${esc(trKey('console.js.panels.providers.eff.members_edit'))}</a>`]
     ];
     const body = rows.map(r => `<tr data-prov-effective="${esc(r[0])}"><td>${esc(r[1])}</td><td>${r[2]}</td><td>${r[3]}</td></tr>`).join('');
     let h = uiTable({ headers: [trKey('console.js.panels.providers.view.col.feature'), trKey('console.js.panels.providers.view.col.ai'), trKey('console.js.panels.col_status')], bodyHtml: body });
@@ -428,8 +538,55 @@
     return uiCard({
       tag: 'form', id: 'prov-model-form', icon: 'bolt', title: trKey('console.js.panels.providers.model.title'), split: false, attrs: { 'data-prov-form': 'model' },
       bodyHtml: uiField({ id: 'prov-gemini-model', label: trKey('console.js.panels.providers.model.main'), controlHtml: modelSelectHtml('prov-gemini-model', ids, gem.model || '', null), hint: trKey('console.js.panels.providers.model.main_hint') })
+        + `<p class="hint" data-prov-models-meta>${renderModelsMetaHtml(cfg)}</p>`
         + routingHtml
-        + actionsWithStatus(submitBtn(trKey('console.js.panels.providers.model.save'), 'save', 'accent'))
+        + actionsWithStatus(
+          submitBtn(trKey('console.js.panels.providers.model.save'), 'save', 'accent')
+          + uiBtn(trKey('console.js.panels.providers.model.refresh'), { id: 'prov-refresh-models-btn', type: 'button', attrs: { 'data-prov-refresh-models': '' } })
+        )
+    });
+  }
+
+  function renderTierModelFormHtml(cfg) {
+    const gem = ((cfg.providers || {}).gemini) || {};
+    const ids = modelIds(gem.available_models);
+    const tier = cfg.server_tier || { provider: 'none', model: '', max_effort: 'low' };
+    const configured = Boolean(cfg.server_tier_configured);
+    const valid = cfg.server_tier_valid !== false;
+    const badge = !configured
+      ? uiPill(trKey('console.js.panels.providers.tier.state.unset'), 'danger', '', { 'data-prov-tier-state': 'unset' })
+      : (!valid
+        ? uiPill(trKey('console.js.panels.providers.tier.state.invalid'), 'danger', '', { 'data-prov-tier-state': 'invalid' })
+        : uiPill(trKey('console.js.panels.providers.tier.state.set'), 'ok', '', { 'data-prov-tier-state': 'set' }));
+    const provVal = String(tier.provider || 'none').toLowerCase();
+    const isNone = provVal === 'none';
+    const provSelect = `<select id="prov-tier-provider" name="provider" class="pref-select">`
+      + `<option value="none"${provVal === 'none' ? ' selected' : ''}>${esc(trKey('console.js.panels.providers.tier.provider_none'))}</option>`
+      + `<option value="gemini"${provVal === 'gemini' ? ' selected' : ''}>Google AI Studio (gemini)</option>`
+      + `</select>`;
+    const modelSelHtml = modelSelectHtml('prov-tier-model', ids, tier.model || '', trKey('console.js.panels.providers.tier.model_default'), 'model')
+      .replace('<select ', `<select${isNone ? ' disabled' : ''} `);
+    const effortVal = String(tier.max_effort || 'low').toLowerCase();
+    const effortSelHtml = `<select id="prov-tier-max-effort" name="max_effort" class="pref-select"${isNone ? ' disabled' : ''}>`
+      + TIER_EFFORT_ORDER.map(e => `<option value="${esc(e)}"${e === effortVal ? ' selected' : ''}>${esc(e)}</option>`).join('')
+      + `</select>`;
+    const reauthHtml = `<div class="tier-form" data-prov-tier-reauth hidden>`
+      + uiField({ id: 'prov-tier-reauth-password', label: trKey('console.js.panels.providers.tier.reauth'), controlHtml: `<input id="prov-tier-reauth-password" name="reauth_password" type="password" class="pref-input" autocomplete="current-password"/>`, attrs: { 'data-reauth-password': '' } })
+      + uiActions(
+        uiBtn(trKey('console.js.panels.providers.tier.reauth_submit'), { type: 'button', variant: 'accent', attrs: { 'data-prov-tier-reauth-submit': '', 'data-reauth-password': '' } })
+        + `<span class="result" role="status" aria-live="polite" data-prov-tier-reauth-result></span>`
+      )
+      + `<div class="console-actions" data-reauth-idps hidden></div>`
+      + `</div>`;
+    return uiCard({
+      tag: 'form', id: 'prov-tier-model-form', icon: 'users', title: trKey('console.js.panels.providers.tier.title'), badgeHtml: badge,
+      hintHtml: `${esc(trKey('console.js.panels.providers.tier.hint'))} <a href="/admin/server#server-tier">${esc(trKey('console.js.panels.providers.tier.quotas_link'))}</a>`,
+      split: false, attrs: { 'data-prov-tier-form': '1' },
+      bodyHtml: uiField({ id: 'prov-tier-provider', label: trKey('console.js.panels.providers.tier.provider_field'), controlHtml: provSelect, hint: trKey('console.js.panels.providers.tier.provider_hint') })
+        + uiField({ id: 'prov-tier-model', label: trKey('console.js.panels.providers.tier.model_field'), controlHtml: modelSelHtml, hint: trKey('console.js.panels.providers.tier.model_hint') })
+        + uiField({ id: 'prov-tier-max-effort', label: trKey('console.js.panels.providers.tier.max_effort_field'), controlHtml: effortSelHtml })
+        + actionsWithStatus(submitBtn(trKey('console.js.panels.providers.tier.save'), 'save', 'accent'))
+        + reauthHtml
     });
   }
 
@@ -459,11 +616,15 @@
     'gemini-3.5-transcribe': 'console.js.panels.providers.stt.model_note_35',
   };
 
+  function renderSttModelNotesHtml(models) {
+    return models.filter(m => STT_MODEL_NOTES[m]).map(m => `<li data-stt-model-note="${esc(m)}"><code class="pref-mono">${esc(m)}</code> — ${esc(trKey(STT_MODEL_NOTES[m]))}</li>`).join('');
+  }
+
   // The STT models that the server gives (the first is the default model), each with its description.
   function renderSttModelHtml(stt) {
     const models = Array.isArray(stt.available_models) ? stt.available_models.map(String) : [];
     const current = String(stt.model || models[0] || '');
-    const notes = models.filter(m => STT_MODEL_NOTES[m]).map(m => `<li data-stt-model-note="${esc(m)}"><code class="pref-mono">${esc(m)}</code> — ${esc(trKey(STT_MODEL_NOTES[m]))}</li>`).join('');
+    const notes = renderSttModelNotesHtml(models);
     return uiField({ id: 'prov-stt-model', label: trKey('console.js.panels.providers.stt.model'), controlHtml: modelSelectHtml('prov-stt-model', models, current, null), hint: trKey('console.js.panels.providers.stt.model_hint') })
       + `<ul class="hint" id="prov-stt-model-notes">${notes}</ul>`;
   }
@@ -530,7 +691,7 @@
     if (embedCard) embedCard.remove();
     const html = {
       status: renderEffectiveCardHtml(cfg),
-      model: renderKeyFormHtml(cfg) + renderModelFormHtml(cfg),
+      model: renderKeyFormHtml(cfg) + renderModelFormHtml(cfg) + renderTierModelFormHtml(cfg),
       stt: renderSttFormHtml(cfg),
       advanced: renderAdvancedFormHtml(cfg)
     };
@@ -545,11 +706,65 @@
     if (embedCard && modelPanel) modelPanel.appendChild(embedCard);
     if (target.dataset.provBound !== '1') {
       target.dataset.provBound = '1';
-      target.addEventListener('submit', onProviderFormSubmit);
+      target.addEventListener('submit', ev => {
+        if (ev.target && ev.target.closest && ev.target.closest('form[data-prov-tier-form]')) {
+          onProviderTierFormSubmit(ev);
+          return;
+        }
+        onProviderFormSubmit(ev);
+      });
+      target.addEventListener('click', ev => {
+        const refreshBtn = ev.target && ev.target.closest ? ev.target.closest('[data-prov-refresh-models]') : null;
+        if (refreshBtn) {
+          ev.preventDefault();
+          refreshProviderModels(refreshBtn, refreshBtn.closest('form[data-prov-form="model"]'));
+          return;
+        }
+        const reauthBtn = ev.target && ev.target.closest ? ev.target.closest('[data-prov-tier-reauth-submit]') : null;
+        if (reauthBtn) {
+          ev.preventDefault();
+          submitTierReauth(reauthBtn.closest('form[data-prov-tier-form]'));
+          return;
+        }
+        const openTierLink = ev.target && ev.target.closest ? ev.target.closest('[data-prov-open-tier]') : null;
+        if (openTierLink) {
+          ev.preventDefault();
+          const tierTab = target.querySelector('#prov-tabs [role="tab"][data-tab="model"]');
+          if (tierTab && tierTab.getAttribute('aria-selected') !== 'true') tierTab.click();
+          const tierFormEl = document.getElementById('prov-tier-model-form');
+          if (tierFormEl && typeof tierFormEl.scrollIntoView === 'function') tierFormEl.scrollIntoView({ block: 'start' });
+        }
+      });
+      target.addEventListener('change', ev => {
+        const el = ev.target;
+        if (!el) return;
+        if (el.id === 'prov-tier-provider') {
+          syncTierModelControls(el.closest('form[data-prov-tier-form]'));
+          return;
+        }
+        if (el.id === 'prov-tier-model') {
+          const parsed = splitGeminiModelEffort(el.value);
+          const form = el.closest('form[data-prov-tier-form]');
+          const effortSel = form ? form.querySelector('#prov-tier-max-effort') : null;
+          if (parsed.effort && effortSel && TIER_EFFORT_ORDER.indexOf(parsed.effort) >= 0) {
+            effortSel.value = parsed.effort;
+          }
+        }
+      });
+      target.addEventListener('keydown', ev => {
+        if (ev.key === 'Enter' && ev.target && ev.target.id === 'prov-tier-reauth-password') {
+          ev.preventDefault();
+          submitTierReauth(ev.target.closest('form[data-prov-tier-form]'));
+        }
+      });
       target.addEventListener('claire:tabchange', ev => { _provState.activeTab = ev.detail.tab; });
     }
     window.ClaireUi.enhance(target);
     enhanceConsoleDom();
+    const tierFormEl = target.querySelector('#prov-tier-model-form');
+    if (tierFormEl && window.ClaireConsoleUI && typeof window.ClaireConsoleUI.mountReauth === 'function') {
+      window.ClaireConsoleUI.mountReauth(tierFormEl);
+    }
     openProviderTabOfHash(target);
   }
 
@@ -611,6 +826,170 @@
     return trKey('console.js.panels.save_failed') + ' ' + (code || ('HTTP ' + status));
   }
 
+  async function refreshProviderModels(triggerBtn, form) {
+    if (triggerBtn) triggerBtn.disabled = true;
+    setFormStatus(form, 'busy', trKey('console.js.panels.providers.model.refreshing'));
+    try {
+      const r = await fetch(resolveRootUrl(_provState.opts, 'providers/models/refresh'), {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+        body: '{}'
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || !d.ok) {
+        setFormStatus(form, 'error', providerErrorText(r.status, d));
+        return;
+      }
+      if (!_provState.config.providers) _provState.config.providers = {};
+      if (!_provState.config.providers.gemini) _provState.config.providers.gemini = {};
+      if (!_provState.config.providers.stt) _provState.config.providers.stt = {};
+      const gemInfo = d.gemini || {};
+      if (Array.isArray(gemInfo.models)) _provState.config.providers.gemini.available_models = gemInfo.models;
+      if (Array.isArray(gemInfo.base_models)) _provState.config.providers.gemini.available_base_models = gemInfo.base_models;
+      _provState.config.providers.gemini.model_discovery = {
+        source: gemInfo.source || 'default',
+        cached_at: typeof gemInfo.cached_at === 'number' ? gemInfo.cached_at : null,
+        ttl_seconds: typeof gemInfo.ttl_seconds === 'number' ? gemInfo.ttl_seconds : null,
+        stale: Boolean(gemInfo.stale),
+        error: gemInfo.error || null
+      };
+      if (d.stt && Array.isArray(d.stt.models)) _provState.config.providers.stt.available_models = d.stt.models;
+      syncProviderModelSelects();
+      const count = Array.isArray(gemInfo.models) ? gemInfo.models.length : 0;
+      if (gemInfo.error || gemInfo.stale) {
+        setFormStatus(form, 'error', trKey('console.js.panels.providers.model.refresh_warn', { count, error: gemInfo.error || trKey('console.js.panels.providers.model.meta_stale') }));
+      } else {
+        setFormStatus(form, 'ok', trKey('console.js.panels.providers.model.refreshed', { count, time: nowStamp() }));
+      }
+    } catch (e) {
+      setFormStatus(form, 'error', trKey('console.js.panels.error_occurred') + ' ' + (e.message || e));
+    } finally {
+      if (triggerBtn) triggerBtn.disabled = false;
+    }
+  }
+
+  function updateTierBadge(form, configured, valid) {
+    const pill = form ? form.querySelector('[data-prov-tier-state]') : null;
+    if (!pill) return;
+    const state = !configured ? 'unset' : (valid ? 'set' : 'invalid');
+    pill.setAttribute('data-prov-tier-state', state);
+    pill.setAttribute('data-tone', state === 'set' ? 'ok' : 'danger');
+    pill.textContent = trKey(`console.js.panels.providers.tier.state.${state}`);
+  }
+
+  function tierErrorText(status, body) {
+    if (body && body.error === 'invalid_server_tier' && body.detail) {
+      return trKey('console.js.panels.providers.tier.invalid', { detail: body.detail });
+    }
+    if (body && body.error === 'reauth_required') {
+      return trKey('console.js.panels.providers.tier.error.reauth_required');
+    }
+    if (body && body.error === 'step_up_requires_session') {
+      return trKey('console.js.panels.providers.tier.error.step_up_requires_session');
+    }
+    if (body && body.error === 'invalid_password') {
+      return trKey('console.js.common.error.invalid_password');
+    }
+    if (body && body.error === 'too_many_attempts') {
+      return trKey('console.js.common.error.too_many_attempts');
+    }
+    return trKey('console.js.panels.save_failed') + ' ' + ((body && (body.detail || body.error)) || ('HTTP ' + status));
+  }
+
+  async function submitProviderTier(form) {
+    const provSel = form.querySelector('#prov-tier-provider');
+    const modelSel = form.querySelector('#prov-tier-model');
+    const effortSel = form.querySelector('#prov-tier-max-effort');
+    const reauthBox = form.querySelector('[data-prov-tier-reauth]');
+    const provider = provSel ? provSel.value : 'none';
+    const payload = {
+      provider,
+      model: provider === 'none' ? '' : (modelSel ? modelSel.value.trim() : ''),
+      max_effort: effortSel ? effortSel.value : 'low'
+    };
+    const submitBtns = Array.from(form.querySelectorAll('button[type=submit]'));
+    submitBtns.forEach(b => { b.disabled = true; });
+    setFormStatus(form, 'busy', trKey('console.js.common.saving'));
+    try {
+      const r = await fetch('/api/admin/server-tier', {
+        method: 'PATCH',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const body = await r.json().catch(() => ({}));
+      if (r.ok && body && body.ok) {
+        _provState.config.server_tier = body.tier || _provState.config.server_tier;
+        _provState.config.server_tier_configured = Boolean(body.configured);
+        _provState.config.server_tier_valid = body.valid !== false;
+        if (reauthBox) reauthBox.hidden = true;
+        updateTierBadge(form, _provState.config.server_tier_configured, _provState.config.server_tier_valid);
+        refreshProviderStatus();
+        setFormStatus(form, 'ok', trKey('console.js.panels.providers.saved_at', { time: nowStamp() }));
+        return;
+      }
+      if (r.status === 401 && body && body.error === 'reauth_required' && reauthBox) {
+        reauthBox.hidden = false;
+        const pwInput = reauthBox.querySelector('#prov-tier-reauth-password');
+        if (pwInput && !pwInput.disabled) pwInput.focus();
+      }
+      setFormStatus(form, 'error', tierErrorText(r.status, body));
+    } catch (e) {
+      setFormStatus(form, 'error', trKey('console.js.panels.error_occurred') + ' ' + (e.message || e));
+    } finally {
+      submitBtns.forEach(b => { b.disabled = false; });
+    }
+  }
+
+  async function submitTierReauth(form) {
+    if (!form) return;
+    const reauthBox = form.querySelector('[data-prov-tier-reauth]');
+    const pwInput = reauthBox ? reauthBox.querySelector('#prov-tier-reauth-password') : null;
+    const out = reauthBox ? reauthBox.querySelector('[data-prov-tier-reauth-result]') : null;
+    const password = pwInput ? pwInput.value : '';
+    const showReauth = (state, text) => {
+      if (!out) return;
+      out.textContent = text;
+      out.setAttribute('data-state', state);
+    };
+    if (!password) {
+      showReauth('error', trKey('console.js.panels.providers.tier.error.reauth_required'));
+      if (pwInput) pwInput.focus();
+      return;
+    }
+    const btn = reauthBox ? reauthBox.querySelector('[data-prov-tier-reauth-submit]') : null;
+    if (btn) btn.disabled = true;
+    try {
+      const r = await fetch('/api/auth/reauth', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+        body: JSON.stringify({ password })
+      });
+      if (pwInput) pwInput.value = '';
+      const body = await r.json().catch(() => ({}));
+      if (r.ok) {
+        showReauth('ok', trKey('console.js.panels.providers.tier.reauth_done'));
+        await submitProviderTier(form);
+        return;
+      }
+      showReauth('error', tierErrorText(r.status, body));
+    } catch (e) {
+      if (pwInput) pwInput.value = '';
+      showReauth('error', trKey('console.js.panels.error_occurred') + ' ' + (e.message || e));
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function onProviderTierFormSubmit(event) {
+    const form = event.target && event.target.closest ? event.target.closest('form[data-prov-tier-form]') : null;
+    if (!form) return;
+    event.preventDefault();
+    await submitProviderTier(form);
+  }
+
   async function checkProviderKey(form) {
     const payload = { provider: 'gemini', config: {} };
     const key = (form.querySelector('#prov-gemini-key') || {}).value || '';
@@ -618,8 +997,19 @@
     const r = await fetch(resolveRootUrl(_provState.opts, 'providers/test'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
     const d = await r.json().catch(() => ({}));
     if (r.ok && d.ok) {
-      if (d.details && Array.isArray(d.details.models) && d.details.models.length && _provState.config.providers && _provState.config.providers.gemini) {
-        _provState.config.providers.gemini.available_models = d.details.models;
+      if (d.details && _provState.config.providers) {
+        if (!_provState.config.providers.gemini) _provState.config.providers.gemini = {};
+        if (Array.isArray(d.details.models) && d.details.models.length) {
+          _provState.config.providers.gemini.available_models = d.details.models;
+        }
+        if (d.details.model_discovery && typeof d.details.model_discovery === 'object') {
+          _provState.config.providers.gemini.model_discovery = d.details.model_discovery;
+        }
+        if (Array.isArray(d.details.stt_models) && d.details.stt_models.length) {
+          if (!_provState.config.providers.stt) _provState.config.providers.stt = {};
+          _provState.config.providers.stt.available_models = d.details.stt_models;
+        }
+        syncProviderModelSelects();
       }
       setFormStatus(form, 'ok', `${d.message || trKey('console.js.panels.providers.key.check_ok')} · ${nowStamp()}`);
     } else {
@@ -664,6 +1054,7 @@
       if (keyEl) keyEl.value = '';
       setFormStatus(form, 'ok', trKey(action === 'delete' ? 'console.js.panels.providers.key.deleted' : 'console.js.panels.providers.saved_at', { time: nowStamp() }));
       refreshProviderStatus();
+      if (kind === 'key') syncProviderModelSelects();
       if (_provState.opts && typeof _provState.opts.onSave === 'function') _provState.opts.onSave(body);
     } catch (e) {
       setFormStatus(form, 'error', trKey('console.js.panels.error_occurred') + ' ' + (e.message || e));

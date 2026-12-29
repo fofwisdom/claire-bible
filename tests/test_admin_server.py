@@ -92,9 +92,14 @@ def test_admin_server_renders_inside_console_shell(settings: Settings) -> None:
         assert "Readiness checks for network mode (G1–G9)" in body
         assert "Sunset clock of legacy hosts" not in body
         assert 'id="server-tier"' in body
+        assert 'data-server-tier-model-summary' in body
+        assert 'href="/admin/providers#prov-tier-model-form"' in body
         assert 'id="server-invites-policy"' in body
         assert 'id="admin-member-invites-toggle"' in body
         assert "data-server-tier-form" in body
+        assert 'name="provider"' not in body
+        assert 'name="model"' not in body
+        assert 'name="max_effort"' not in body
         assert '<script src="/static/js/server_mode.js" defer></script>' in body
         assert '<script src="/static/js/server_tier.js" defer></script>' in body
         assert '<script src="/static/js/console_admin.js" defer></script>' in body

@@ -40,7 +40,7 @@ test('admin providers: what applies now, the STT model selection, the fixed embe
   const sttRow = effective.locator('[data-prov-effective="stt"]');
   await expect(sttRow).toContainText('Google AI Studio');
   await expect(sttRow).not.toContainText('고정');
-  await expect(effective.locator('[data-prov-effective="members"] a[href="/admin/server#server-tier"]')).toBeVisible();
+  await expect(effective.locator('[data-prov-effective="members"] a[href="#prov-tier-model-form"]')).toBeVisible();
   // The embedding model is fixed (owner decision EMD1): the status card shows it with the mark "fixed", and no form has a control for it.
   await expect(effective.locator('[data-prov-effective="embed"]')).toContainText('gemini-embedding-001');
   await expect(effective.locator('[data-prov-effective="embed"]')).toContainText('고정');
@@ -83,8 +83,17 @@ test('admin providers: what applies now, the STT model selection, the fixed embe
   await sttSave.click();
   await expectStatusNextToButton(sttForm, sttSave, '저장했습니다');
 
-  // Models: a model for one feature (advanced) shows in the status card. Then restore it.
+  // Models: refresh button + cache metadata + consolidated member server-tier model card.
   await openTab('model');
+  await expect(page.locator('#prov-refresh-models-btn')).toBeVisible();
+  await expect(page.locator('[data-prov-models-meta]')).toBeVisible();
+  const tierForm = page.locator('#prov-tier-model-form');
+  await expect(tierForm).toBeVisible();
+  await expect(tierForm.locator('a[href="/admin/server#server-tier"]')).toBeVisible();
+  await expect(tierForm.locator('#prov-tier-provider')).toBeVisible();
+  await expect(tierForm.locator('#prov-tier-model')).toBeVisible();
+  await expect(tierForm.locator('#prov-tier-max-effort')).toBeVisible();
+
   const modelForm = page.locator('#prov-model-form');
   await modelForm.locator('#prov-routing summary').click();
   const summarize = page.locator('#prov-route-summarize-model');

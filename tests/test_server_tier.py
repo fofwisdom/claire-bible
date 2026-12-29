@@ -689,9 +689,12 @@ def test_admin_server_page_has_server_tier_section(client, app_settings):
     page = _req(client, "GET", "/admin/server", session=token)
     assert page.status_code == 200
     assert 'id="server-tier"' in page.text and "data-server-tier-form" in page.text
+    assert "data-server-tier-model-summary" in page.text
+    assert 'href="/admin/providers#prov-tier-model-form"' in page.text
     assert '<script src="/static/js/server_tier.js" defer></script>' in page.text
-    for name in ("provider", "model", "monthly_tokens", "daily_ingests", "max_effort", "storage_mb",
-                 "max_documents", "byok_max_concurrency"):
+    for moved in ("provider", "model", "max_effort"):
+        assert f'name="{moved}"' not in page.text
+    for name in ("monthly_tokens", "daily_ingests", "storage_mb", "max_documents", "byok_max_concurrency"):
         assert f'name="{name}"' in page.text
     # The theme limit is retired (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Section 10.1).
     assert 'name="max_themes"' not in page.text
@@ -700,3 +703,48 @@ def test_admin_server_page_has_server_tier_section(client, app_settings):
     assert "Not set" in page.text
     js = _req(client, "GET", "/static/js/server_tier.js")
     assert js.status_code == 200 and "/api/admin/server-tier" in js.text
+    assert 'send("PATCH", "/api/admin/server-tier"' in js.text
+
+
+def test_server_tier_patch_merges_partial_fields_and_preserves_other_settings(client, app_settings):
+    _activate_admin(app_settings)
+    token = _session(app_settings)
+
+    # First set provider, model, and max_effort via PATCH (as /admin/providers does).
+    r1 = _req(client, "PATCH", TIER_PATH, session=token, json={"provider": "gemini", "model": "gemini-3.8-flash-high", "max_effort": "high"})
+    assert r1.status_code == 200, r1.text
+    b1 = r1.json()
+    assert b1["ok"] is True and b1["configured"] is True and b1["valid"] is True
+    assert b1["tier"]["provider"] == "gemini"
+    assert b1["tier"]["model"] == "gemini-3.8-flash-high"
+    assert b1["tier"]["max_effort"] == "high"
+
+    # Next update quotas and features via PATCH (as /admin/server does) — provider/model/max_effort must remain intact.
+    r2 = _req(
+        client,
+        "PATCH",
+        TIER_PATH,
+        session=token,
+        json={"features": ["stt", "expand"], "monthly_tokens": 50000, "daily_ingests": 30, "byok_caps": {"max_concurrency": 3}},
+    )
+    assert r2.status_code == 200, r2.text
+    t2 = r2.json()["tier"]
+    assert t2["provider"] == "gemini"
+    assert t2["model"] == "gemini-3.8-flash-high"
+    assert t2["max_effort"] == "high"
+    assert t2["features"] == ["expand", "stt"]
+    assert t2["monthly_tokens"] == 50000
+    assert t2["daily_ingests"] == 30
+    assert t2["byok_caps"] == {"max_concurrency": 3}
+
+    # Switching provider to none clears model while preserving quotas and features.
+    r3 = _req(client, "PATCH", TIER_PATH, session=token, json={"provider": "none"})
+    assert r3.status_code == 200, r3.text
+    t3 = r3.json()["tier"]
+    assert t3["provider"] == "none" and t3["model"] == ""
+    assert t3["features"] == ["expand", "stt"] and t3["monthly_tokens"] == 50000
+
+    # Validation errors return 422 without changing stored tier or adding an audit row.
+    bad = _req(client, "PATCH", TIER_PATH, session=token, json={"provider": "codex"})
+    assert bad.status_code == 422 and bad.json()["error"] == "invalid_server_tier"
+    assert len(_audit_rows(app_settings)) == 3

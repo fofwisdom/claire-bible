@@ -458,12 +458,12 @@ test.describe.serial('Invite code issuance, management, and signup (R1-R5)', () 
       await expect(page.locator('#settings-password [data-settings-result]')).toHaveAttribute('data-state', 'ok');
 
       await page.goto('/admin/server', { waitUntil: 'domcontentloaded' });
-      const tierResPromise = page.waitForResponse((r) => r.url().endsWith('/api/admin/server-tier') && r.request().method() === 'PUT');
+      const tierResPromise = page.waitForResponse((r) => r.url().endsWith('/api/admin/server-tier') && r.request().method() === 'PATCH');
       await page.locator('#server-tier form[data-server-tier-form] button[type="submit"]').click();
       let tierRes = await tierResPromise;
       if (tierRes.status() === 401) {
         expect(await reauthIfNeeded(page, ADMIN_PASSWORD)).toBe(true);
-        const retryTier = page.waitForResponse((r) => r.url().endsWith('/api/admin/server-tier') && r.request().method() === 'PUT');
+        const retryTier = page.waitForResponse((r) => r.url().endsWith('/api/admin/server-tier') && r.request().method() === 'PATCH');
         await page.locator('#server-tier form[data-server-tier-form] button[type="submit"]').click();
         tierRes = await retryTier;
       }

@@ -25,9 +25,8 @@ from ...accounts import languages as languages_mod
 from ...accounts import readiness
 from ...accounts import server_tier
 from ...accounts import ui_style_prefs
-from ...accounts.provider_policy import EFFORT_ORDER, TIER_FEATURES, TIER_PROVIDERS, ServerTier
+from ...accounts.provider_policy import TIER_FEATURES, ServerTier
 from ...core.ports import get_web_ui_renderer
-from ...core.provider_manager import DEFAULT_GEMINI_MODELS
 from ...i18n import t
 from ...ops import log_retention
 from ...store import accounts as accounts_store
@@ -132,19 +131,24 @@ def _render_server_tier_section(state: dict[str, Any]) -> str:
     else:
         status = console_pill(t("console.admin.tier.state.set"), tone="ok")
     provider_labels = {"none": t("console.admin.tier.provider_none"), "gemini": "Google AI Studio (gemini)"}
-    provider_options = "".join(
-        f'<option value="{escape(p)}"{" selected" if p == tier.provider else ""}>{escape(provider_labels.get(p, p))}</option>'
-        for p in TIER_PROVIDERS
+    model_summary_text = (
+        f'<code class="pref-mono">{escape(tier.model)}</code>'
+        if tier.provider != "none" and tier.model
+        else (escape(t("console.admin.tier.model_default")) if tier.provider != "none" else "-")
     )
-    model_choices = list(DEFAULT_GEMINI_MODELS)
-    if tier.model and tier.model not in model_choices:
-        model_choices.append(tier.model)
-    model_options = f'<option value=""{" selected" if not tier.model else ""}>{escape(t("console.admin.tier.model_default"))}</option>' + "".join(
-        f'<option value="{escape(m)}"{" selected" if m == tier.model else ""}>{escape(m)}</option>' for m in model_choices
-    )
-    effort_options = "".join(
-        f'<option value="{escape(e)}"{" selected" if e == tier.max_effort else ""}>{escape(e)}</option>'
-        for e in EFFORT_ORDER
+    effort_summary_text = f'<code class="pref-mono">{escape(tier.max_effort)}</code>' if tier.provider != "none" else "-"
+    model_summary = (
+        '<div data-server-tier-model-summary>'
+        + console_kv(
+            [
+                {"label": t("console.admin.tier.provider_field"), "value": provider_labels.get(tier.provider, tier.provider)},
+                {"label": t("console.tier.model"), "value_html": model_summary_text},
+                {"label": t("console.admin.tier.max_effort"), "value_html": effort_summary_text},
+            ]
+        )
+        + f'<p class="hint">{escape(t("console.admin.tier.model_managed_hint"))} '
+        + f'<a href="/admin/providers#prov-tier-model-form" data-server-tier-model-link>{escape(t("console.admin.tier.model_managed_link"))}</a></p>'
+        + "</div>"
     )
     feature_boxes = "".join(
         f'<label class="check"><input type="checkbox" name="features" value="{escape(f)}"'
@@ -159,16 +163,10 @@ def _render_server_tier_section(state: dict[str, Any]) -> str:
             hint_html=escape(hint) if hint else "",
         )
 
-    # The whole server tier is edited here (one place, with the step-up and the admin audit of PUT /api/admin/server-tier). /admin/providers shows it read-only.
-    tier_fields = (
-        console_field(t("console.admin.tier.provider_field"), f'<select name="provider" class="pref-select">{provider_options}</select>', hint_html=escape(t("console.admin.tier.provider_field_hint")))
-        + console_field(t("console.tier.model"), f'<select name="model" class="pref-select">{model_options}</select>')
-        + console_field(t("console.admin.tier.max_effort"), f'<select name="max_effort" class="pref-select">{effort_options}</select>')
-        + f'<fieldset class="console-field"><legend>{escape(t("console.tier.features"))}</legend>{feature_boxes}</fieldset>'
-    )
+    # Provider, model, and max_effort are configured on /admin/providers#prov-tier-model-form; quotas and features remain here and save via PATCH /api/admin/server-tier.
     tier_form = (
         '<form class="tier-form" data-server-tier-form>'
-        + tier_fields
+        + f'<fieldset class="console-field"><legend>{escape(t("console.tier.features"))}</legend>{feature_boxes}</fieldset>'
         + num("monthly_tokens", t("console.admin.tier.monthly_tokens"), tier.monthly_tokens, 0, t("console.admin.tier.monthly_tokens_hint"))
         + num("daily_ingests", t("console.admin.tier.daily_ingests"), tier.daily_ingests, 0)
         + num("storage_mb", t("console.admin.accounts.userdb.quota_storage"), tier.storage_mb, 0)
@@ -189,6 +187,7 @@ def _render_server_tier_section(state: dict[str, Any]) -> str:
     body = (
         f'<p class="hint">{escape(t("console.common.status"))}: {status}</p>'
         + f'<p class="hint">{escape(t("console.admin.tier.hint"))}</p>'
+        + model_summary
         + tier_form
         + reauth_form
     )
@@ -987,6 +986,62 @@ def routes(ctx: AccountsContext) -> list[Route]:
         data = await asyncio.to_thread(_save)
         return JSONResponse(data, headers={"Cache-Control": "no-store"})
 
+    async def admin_server_tier_patch(request: Request) -> Response:
+        principal = request_principal(request)
+        if not is_admin(principal):
+            return not_found()
+        if not same_origin(request):
+            return json_error(403, "forbidden")
+        denied = require_recent_auth(principal)
+        if denied is not None:
+            return denied
+
+        body = await read_json_body(request)
+        payload = body.get("tier") if set(body) == {"tier"} else body
+        if not isinstance(payload, dict):
+            return json_error(422, "invalid_server_tier", detail="server tier must be an object")
+
+        def _save_patch() -> tuple[int, dict[str, Any]]:
+            conn = open_db(ctx)
+            try:
+                raw = server_tier.read_stored_server_tier(conn)
+                if raw is not None:
+                    try:
+                        base = server_tier.parse_server_tier(raw).to_dict()
+                    except ValueError:
+                        base = ServerTier().to_dict()
+                else:
+                    base = ServerTier().to_dict()
+                merged = dict(base)
+                for key, value in payload.items():
+                    if key == "byok_caps" and isinstance(value, dict) and isinstance(base.get("byok_caps"), dict):
+                        merged["byok_caps"] = {**base["byok_caps"], **value}
+                    else:
+                        merged[key] = value
+                if str(merged.get("provider", "none")).strip().lower() == "none":
+                    merged["model"] = ""
+                try:
+                    tier = ServerTier.from_dict(merged)
+                except ValueError as exc:
+                    return 422, {"error": "invalid_server_tier", "detail": str(exc)}
+                auth_conn = open_auth_db(ctx)
+                try:
+                    server_tier.save_server_tier(conn, tier, updated_by=principal.account_id)
+                    auth_db.record_admin_audit(
+                        auth_conn,
+                        actor_account_id=principal.account_id,
+                        action="server_tier.update",
+                        detail={"tier": tier.to_dict()},
+                    )
+                finally:
+                    auth_conn.close()
+                return 200, {"ok": True, **_server_tier_state(conn)}
+            finally:
+                conn.close()
+
+        status_code, data = await asyncio.to_thread(_save_patch)
+        return JSONResponse(data, status_code=status_code, headers={"Cache-Control": "no-store"})
+
     async def admin_server_invites_api(request: Request) -> Response:
         principal = request_principal(request)
         if not is_admin(principal):
@@ -1230,6 +1285,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         Route(ADMIN_SERVER_CRAWLING_PATH, admin_server_crawling_put, methods=["PUT"]),
         Route(ADMIN_SERVER_TIER_PATH, admin_server_tier_get, methods=["GET"]),
         Route(ADMIN_SERVER_TIER_PATH, admin_server_tier_put, methods=["PUT"]),
+        Route(ADMIN_SERVER_TIER_PATH, admin_server_tier_patch, methods=["PATCH"]),
         Route(ADMIN_SERVER_PATH, admin_server_page, methods=["GET"]),
         Route(ADMIN_SERVER_API_PATH, admin_server_api, methods=["GET"]),
         Route(ADMIN_SERVER_MODE_PATH, admin_server_mode_api, methods=["POST"]),

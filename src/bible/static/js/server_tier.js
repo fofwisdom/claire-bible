@@ -50,9 +50,6 @@
 
   function collect(form) {
     var tier = {
-      provider: form.elements.namedItem("provider").value,
-      model: form.elements.namedItem("model").value.trim(),
-      max_effort: form.elements.namedItem("max_effort").value,
       features: [],
       byok_caps: { max_concurrency: intValue(form, "byok_max_concurrency") }
     };
@@ -71,7 +68,7 @@
 
     form.addEventListener("submit", function (event) {
       event.preventDefault();
-      send("PUT", "/api/admin/server-tier", collect(form)).then(function (r) {
+      send("PATCH", "/api/admin/server-tier", collect(form)).then(function (r) {
         if (r.ok) {
           show(out, tr("console.js.admin.tier.saved"), false);
           if (reauth) reauth.hidden = true;
