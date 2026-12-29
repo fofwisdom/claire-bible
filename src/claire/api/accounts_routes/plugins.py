@@ -13,24 +13,36 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import tomllib
 from html import escape
+from pathlib import Path
 from typing import Any
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
+from ...core.config import ROOT
 from ...i18n import get_locale, t
 from ...plugin_host import STATES
 from ...plugin_host.service import SWITCHABLE_ON, PluginServiceError, delete_record, list_plugins, set_auto_enable_new, switch_plugin
 from ..principal import request_principal
 from ..security import read_json_body
 from .admin import is_admin
-from .common import AccountsContext, json_error, not_found, same_origin
-from .console_ui import console_actions, console_card, console_notice, console_result, console_toggle_row
+from .common import AccountsContext, json_error, not_found, open_db, same_origin
+from .console_syndication_panels import _antigravity_guide_url, _chatgpt_guide_url, _claude_guide_url, _resolve_agent_marketplace_repo
+from .console_ui import console_actions, console_card, console_kv, console_notice, console_pill, console_result, console_tabs, console_toggle_row
+from .server import server_ui_style_card, server_ui_style_state
 
 ADMIN_PLUGINS_API_PATH = "/api/admin/plugins"
 ADMIN_PLUGIN_API_PATH = "/api/admin/plugins/{id}"
+PLUGIN_TYPE_TABS = ("ingest_adapter", "agent_client", "ui_style")
+_AGENT_CLIENT_SETUP_URL = "/account/mcp#pref-mcp-client-bundles"
+_FALLBACK_AGENT_CLIENTS: tuple[dict[str, Any], ...] = (
+    {"id": "claire-antigravity", "target": "antigravity", "name": "Claire Bible", "scopes": ("readonly", "write")},
+    {"id": "claire-claude", "target": "claude", "name": "Claire Bible", "scopes": ("readonly", "write")},
+    {"id": "claire-codex", "target": "codex", "name": "Claire Bible", "scopes": ("readonly", "write")},
+)
 
 _NO_STORE = {"Cache-Control": "no-store"}
 _PUT_KEYS = {"enabled", "digest", "replace"}
@@ -154,9 +166,217 @@ def _row_html(item: dict[str, Any], reports: dict[str, Any]) -> str:
     )
 
 
+def _agent_guide_url(repo: str, target: str) -> str:
+    if target == "antigravity":
+        return _antigravity_guide_url(repo)
+    if target == "claude":
+        return _claude_guide_url(repo)
+    if target == "codex":
+        return _chatgpt_guide_url(repo)
+    return f"https://github.com/{repo}"
+
+
+def _agent_target_label(target: str) -> str:
+    if target in ("antigravity", "claude", "codex"):
+        return t(f"console.admin.plugins.agent.target.{target}")
+    return target
+
+
+def _agent_desc_fallback(target: str) -> str:
+    if target in ("antigravity", "claude", "codex"):
+        return t(f"console.admin.plugins.agent.desc.{target}")
+    return ""
+
+
+def _read_toml_file(path: Path) -> dict[str, Any] | None:
+    try:
+        with path.open("rb") as fh:
+            data = tomllib.load(fh)
+        return data if isinstance(data, dict) else None
+    except (OSError, tomllib.TOMLDecodeError):
+        return None
+
+
+def _agent_client_plugins_catalog(ctx: AccountsContext) -> dict[str, Any]:
+    """Build the catalog of ``agent_client`` plugins from ``agent_clients/`` or a built-in fallback when absent (for example in Docker containers)."""
+    repo = _resolve_agent_marketplace_repo(ctx, _settings(ctx))
+    base_dir = Path(ROOT) / "agent_clients"
+    marketplace = _read_toml_file(base_dir / "marketplace.toml")
+    version = str((marketplace or {}).get("version") or "").strip()
+
+    items: list[dict[str, Any]] = []
+    clients_dir = base_dir / "clients"
+    if clients_dir.is_dir():
+        for client_dir in sorted(clients_dir.iterdir()):
+            manifest = _read_toml_file(client_dir / "client.toml")
+            if manifest is None:
+                continue
+            target = str(manifest.get("target") or client_dir.name).strip()
+            plugin_id = str(manifest.get("id") or f"claire-{target}").strip()
+            name = str(manifest.get("display_name") or manifest.get("name") or plugin_id).strip()
+            item_version = str(manifest.get("version") or version).strip()
+            raw_scopes = manifest.get("required_scopes")
+            scopes = [str(s) for s in raw_scopes] if isinstance(raw_scopes, list) else ["readonly", "write"]
+            description = str(manifest.get("description") or "").strip() or _agent_desc_fallback(target)
+            items.append(
+                {
+                    "id": plugin_id,
+                    "target": target,
+                    "name": name,
+                    "version": item_version,
+                    "scopes": scopes,
+                    "description": description,
+                    "guide_url": _agent_guide_url(repo, target),
+                    "setup_url": _AGENT_CLIENT_SETUP_URL,
+                }
+            )
+    if not items:
+        for entry in _FALLBACK_AGENT_CLIENTS:
+            target = str(entry["target"])
+            items.append(
+                {
+                    "id": str(entry["id"]),
+                    "target": target,
+                    "name": str(entry["name"]),
+                    "version": version,
+                    "scopes": list(entry["scopes"]),
+                    "description": _agent_desc_fallback(target),
+                    "guide_url": _agent_guide_url(repo, target),
+                    "setup_url": _AGENT_CLIENT_SETUP_URL,
+                }
+            )
+    return {
+        "repo": repo,
+        "version": version,
+        "repo_url": f"https://github.com/{repo}",
+        "releases_url": f"https://github.com/{repo}/releases",
+        "items": items,
+    }
+
+
+def _ui_style_plugins_state(ctx: AccountsContext) -> dict[str, Any]:
+    conn = open_db(ctx)
+    try:
+        return server_ui_style_state(conn)
+    finally:
+        conn.close()
+
+
+def _agent_clients_tab_html(catalog: dict[str, Any]) -> str:
+    kv_rows: list[tuple[str, str] | dict[str, Any]] = [
+        {"label": t("console.admin.plugins.agent.marketplace_repo"), "value_html": f'<code class="pref-mono">{escape(catalog["repo"])}</code>'},
+    ]
+    if catalog.get("version"):
+        kv_rows.append({"label": t("console.admin.plugins.agent.marketplace_version"), "value_html": f'<code class="pref-mono">v{escape(catalog["version"])}</code>'})
+    marketplace_card = console_card(
+        escape(t("console.admin.plugins.agent.marketplace_title")),
+        console_kv(kv_rows)
+        + console_actions(
+            f'<a class="pref-btn pref-btn-accent" href="{escape(_AGENT_CLIENT_SETUP_URL)}">{escape(t("console.admin.plugins.agent.open_mcp_setup"))}</a>'
+            f'<a class="pref-btn" href="{escape(catalog["repo_url"])}" target="_blank" rel="noopener noreferrer">{escape(t("console.admin.plugins.agent.open_repo"))}</a>'
+            f'<a class="pref-btn" href="{escape(catalog["releases_url"])}" target="_blank" rel="noopener noreferrer">{escape(t("console.admin.plugins.agent.open_releases"))}</a>'
+        ),
+        id="admin-plugins-agent-marketplace",
+        icon="bolt",
+        hint_html=escape(t("console.admin.plugins.agent.marketplace_desc")),
+        aria_label=t("console.admin.plugins.agent.marketplace_title"),
+    )
+    rows_html = []
+    for item in catalog["items"]:
+        scopes_html = _list_html(list(item.get("scopes") or []))
+        version_text = f"v{item['version']}" if item.get("version") else "-"
+        desc = str(item.get("description") or "").strip()
+        desc_html = f'<div class="hint">{escape(desc)}</div>' if desc else ""
+        rows_html.append(
+            f'<tr data-agent-client-id="{escape(item["id"])}">'
+            f'<td data-label="{escape(t("console.admin.plugins.agent.col_plugin"))}"><strong>{escape(item["name"])}</strong><br/><code class="pref-mono">{escape(item["id"])}</code>{desc_html}</td>'
+            f'<td data-label="{escape(t("console.admin.plugins.agent.col_target"))}">{escape(_agent_target_label(item["target"]))}</td>'
+            f'<td data-label="{escape(t("console.admin.plugins.agent.col_version"))}"><code class="pref-mono">{escape(version_text)}</code></td>'
+            f'<td data-label="{escape(t("console.admin.plugins.agent.col_scopes"))}">{scopes_html}</td>'
+            f'<td data-label="{escape(t("console.admin.plugins.agent.col_actions"))}">'
+            f'<div class="console-actions">'
+            f'<a class="pref-btn" href="{escape(item["guide_url"])}" target="_blank" rel="noopener noreferrer">{escape(t("console.admin.plugins.agent.guide"))}</a>'
+            f'<a class="pref-btn pref-btn-accent" href="{escape(item["setup_url"])}">{escape(t("console.admin.plugins.agent.setup"))}</a>'
+            f"</div></td>"
+            "</tr>"
+        )
+    table_html = (
+        '<div class="pref-table-wrap">'
+        '<table class="pref-table claire-table" id="admin-plugins-agent-table">'
+        f'<thead><tr><th scope="col">{escape(t("console.admin.plugins.agent.col_plugin"))}</th>'
+        f'<th scope="col">{escape(t("console.admin.plugins.agent.col_target"))}</th>'
+        f'<th scope="col">{escape(t("console.admin.plugins.agent.col_version"))}</th>'
+        f'<th scope="col">{escape(t("console.admin.plugins.agent.col_scopes"))}</th>'
+        f'<th scope="col">{escape(t("console.admin.plugins.agent.col_actions"))}</th></tr></thead>'
+        f'<tbody>{"".join(rows_html)}</tbody>'
+        "</table></div>"
+    )
+    list_card = console_card(
+        escape(t("console.admin.plugins.agent.table_title")),
+        table_html,
+        id="admin-plugins-agent-card",
+        icon="puzzle",
+        aria_label=t("console.admin.plugins.agent.table_title"),
+    )
+    return marketplace_card + list_card
+
+
+def _ui_styles_tab_html(ui_state: dict[str, Any]) -> str:
+    active_id = str(ui_state["ui_style"])
+    active_label = t("console.admin.plugins.ui_styles.state_active")
+    installed_label = t("console.admin.plugins.ui_styles.state_installed")
+    rows_html = []
+    for item in ui_state["styles"]:
+        style_id = str(item["id"])
+        is_active = style_id == active_id
+        pill = console_pill(
+            active_label if is_active else installed_label,
+            tone="ok" if is_active else "neutral",
+            attrs={"data-ui-style-row-state": True},
+        )
+        rows_html.append(
+            f'<tr data-ui-style-row="{escape(style_id)}">'
+            f'<td data-label="{escape(t("console.admin.plugins.ui_styles.col_style"))}"><strong>{escape(item.get("name") or style_id)}</strong><br/><code class="pref-mono">{escape(style_id)}</code></td>'
+            f'<td data-label="{escape(t("console.admin.plugins.ui_styles.col_version"))}"><code class="pref-mono">{escape(item.get("version") or "-")}</code></td>'
+            f'<td data-label="{escape(t("console.admin.plugins.ui_styles.col_author"))}">{escape(item.get("author") or "-")}</td>'
+            f'<td data-label="{escape(t("console.admin.plugins.ui_styles.col_description"))}">{escape(item.get("description") or "-")}</td>'
+            f'<td data-label="{escape(t("console.admin.plugins.ui_styles.col_state"))}">{pill}</td>'
+            "</tr>"
+        )
+    table_html = (
+        '<div class="pref-table-wrap">'
+        '<table class="pref-table claire-table" id="admin-plugins-ui-styles-table"'
+        f' data-ui-style-table data-label-active="{escape(active_label)}" data-label-installed="{escape(installed_label)}">'
+        f'<thead><tr><th scope="col">{escape(t("console.admin.plugins.ui_styles.col_style"))}</th>'
+        f'<th scope="col">{escape(t("console.admin.plugins.ui_styles.col_version"))}</th>'
+        f'<th scope="col">{escape(t("console.admin.plugins.ui_styles.col_author"))}</th>'
+        f'<th scope="col">{escape(t("console.admin.plugins.ui_styles.col_description"))}</th>'
+        f'<th scope="col">{escape(t("console.admin.plugins.ui_styles.col_state"))}</th></tr></thead>'
+        f'<tbody>{"".join(rows_html)}</tbody>'
+        "</table></div>"
+    )
+    list_card = console_card(
+        escape(t("console.admin.plugins.ui_styles.table_title")),
+        table_html,
+        id="admin-plugins-ui-styles-card",
+        icon="sun",
+        hint_html=escape(t("console.admin.plugins.ui_styles.hint", path="src/bible/static/css/styles/")),
+        actions_html=(
+            f'<div class="console-actions">'
+            f'<a class="pref-btn" href="/admin/server#server-ui-style">{escape(t("console.admin.plugins.ui_styles.open_server"))}</a>'
+            f'<a class="pref-btn" href="/account/profile#settings-ui-style">{escape(t("console.admin.plugins.ui_styles.open_profile"))}</a>'
+            f"</div>"
+        ),
+        aria_label=t("console.admin.plugins.ui_styles.table_title"),
+    )
+    return server_ui_style_card(ui_state) + list_card
+
+
 def admin_plugins_body(ctx: AccountsContext) -> tuple[str, dict[str, Any]]:
-    """The body of ``/admin/plugins``: folders, warnings, the table, and one dialog (§10.1)."""
+    """The body of ``/admin/plugins``: plugin-type tabs (``ingest_adapter``, ``agent_client``, ``ui_style``) and the confirmation dialog."""
     data = list_plugins(_settings(ctx), locale=get_locale())
+    agent_catalog = _agent_client_plugins_catalog(ctx)
+    ui_state = _ui_style_plugins_state(ctx)
     reports = data.get("process_reports") or {}
     notices: list[str] = []
     if not data.get("initialized"):
@@ -229,6 +449,15 @@ def admin_plugins_body(ctx: AccountsContext) -> tuple[str, dict[str, Any]]:
         aria_label=t("console.admin.plugins.label"),
         attrs=msg_attrs,
     )
+    tabs_html = console_tabs(
+        [
+            {"id": "ingest_adapter", "label": t("console.admin.plugins.tab.ingest_adapter"), "icon": "puzzle", "html": folders_card + policy_card + plugins_card},
+            {"id": "agent_client", "label": t("console.admin.plugins.tab.agent_client"), "icon": "bolt", "html": _agent_clients_tab_html(agent_catalog)},
+            {"id": "ui_style", "label": t("console.admin.plugins.tab.ui_style"), "icon": "sun", "html": _ui_styles_tab_html(ui_state)},
+        ],
+        id="admin-plugins-tabs",
+        aria_label=t("console.admin.plugins.tabs_label"),
+    )
     dialog_actions = console_actions(
         f'<button type="submit" value="cancel" class="pref-btn" autofocus>{escape(t("console.admin.plugins.dialog.cancel"))}</button>'
         '<button type="submit" value="confirm" class="pref-btn pref-btn-accent" id="admin-plugin-dialog-confirm"></button>',
@@ -242,7 +471,7 @@ def admin_plugins_body(ctx: AccountsContext) -> tuple[str, dict[str, Any]]:
         f"{dialog_actions}"
         "</form></dialog>"
     )
-    return folders_card + policy_card + plugins_card + dialog_html, {"title_template": t("console.admin.plugins.dialog.title", name="{name}")}
+    return tabs_html + dialog_html, {"title_template": t("console.admin.plugins.dialog.title", name="{name}")}
 
 
 def _validate_settings_put(body: Any) -> bool:
@@ -274,7 +503,20 @@ def routes(ctx: AccountsContext) -> list[Route]:
         if not is_admin(request_principal(request)):
             return not_found()
         data = await asyncio.to_thread(list_plugins, _settings(ctx), locale=get_locale())
-        return JSONResponse(data, headers=_NO_STORE)
+        agent_clients = await asyncio.to_thread(_agent_client_plugins_catalog, ctx)
+        ui_state = await asyncio.to_thread(_ui_style_plugins_state, ctx)
+        payload = {
+            **data,
+            "plugin_types": list(PLUGIN_TYPE_TABS),
+            "agent_clients": agent_clients,
+            "ui_styles": {
+                "server_default": ui_state["ui_style"],
+                "follow": ui_state["follow"],
+                "own": ui_state["own"],
+                "items": ui_state["styles"],
+            },
+        }
+        return JSONResponse(payload, headers=_NO_STORE)
 
     async def plugins_settings_put(request: Request) -> Response:
         principal = request_principal(request)

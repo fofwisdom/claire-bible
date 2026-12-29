@@ -227,15 +227,16 @@ def test_first_start_enables_project_plugins_and_loads_them(env):
     lock_project(env.project)
     make_plugin(env.folder, "example.gamma", hosts=["gamma.test"])
     snap = rt.runtime().current()
+    assert snap.auto_enable_new is True
     states = {s.id: s.state for s in snap.statuses}
-    assert states == {"claire.alpha": "enabled", "example.gamma": "new"}
-    assert [(e.plugin_id, e.name) for e in snap.entries] == [("claire.alpha", "alpha")]
+    assert states == {"claire.alpha": "enabled", "example.gamma": "enabled"}
+    assert [(e.plugin_id, e.name) for e in snap.entries] == [("claire.alpha", "alpha"), ("example.gamma", "gamma")]
 
     from claire.ingest.registry import registry
 
     assert registry.classify("https://alpha.test/item/1") == "alpha"
     assert registry.classify("https://alpha.test/other") == "web"  # can_handle refuses by path
-    assert registry.classify("https://gamma.test/item/1") == "web"  # new: not loaded
+    assert registry.classify("https://gamma.test/item/1") == "gamma"  # auto-enabled on first deploy
 
 
 def test_no_project_plugins_does_not_start_the_store(env):
@@ -276,13 +277,9 @@ def test_switch_with_overlap_needs_exact_replace(env):
 
 
 def test_changed_plugin_of_plugin_folder_stops_until_new_approval(env):
-    from claire.plugin_host.service import switch_plugin
-
     make_plugin(env.project, "claire.alpha")
     lock_project(env.project)
     folder = make_plugin(env.folder, "example.gamma", hosts=["gamma.test"])
-    status = rt.runtime().current().status("example.gamma")
-    switch_plugin("example.gamma", enabled=True, digest=status.digest, actor=1, via="test")
     assert rt.runtime().current().status("example.gamma").state == "enabled"
     (folder / "extra.txt").write_text("new file")
     rt.runtime().invalidate()
@@ -329,14 +326,17 @@ def test_cli_new_lock_check_and_run(env, monkeypatch, capsys):
     import shutil
 
     from claire.cli import main
+    from claire.plugin_host.service import set_auto_enable_new, start_store
 
     shutil.copytree(Path(__file__).resolve().parents[1] / "plugins" / "ingest_adapter" / "_template", env.project / "ingest_adapter" / "_template")
     monkeypatch.setattr("claire.plugin_host.service.running_core_commit", lambda: COMMIT)
     assert main(["plugin", "new", "claire.sample", "--type", "ingest_adapter"]) == 0
-    assert main(["plugin", "new", "example.mine", "--type", "ingest_adapter"]) == 0
-    assert (env.folder / "ingest_adapter" / "example.mine" / "tests" / "test_example_mine.py").is_file()
     monkeypatch.setattr("claire.plugin_host.lock.head_lock", lambda folder: None)
     assert main(["plugin", "lock"]) == 0
+    start_store()
+    set_auto_enable_new(False, actor=1, via="test")
+    assert main(["plugin", "new", "example.mine", "--type", "ingest_adapter"]) == 0
+    assert (env.folder / "ingest_adapter" / "example.mine" / "tests" / "test_example_mine.py").is_file()
     capsys.readouterr()
     assert main(["plugin", "list", "--json"]) == 0
     out = json.loads(capsys.readouterr().out)
@@ -364,10 +364,22 @@ def test_auto_enable_new_plugins_respects_state_and_overlap(env, monkeypatch, ca
 
     make_plugin(env.project, "claire.alpha", hosts=["alpha.test"])
     lock_project(env.project)
+
+    # First deployment turns auto_enable_new on by default.
+    snap = rt.runtime().current()
+    assert snap.auto_enable_new is True
+    assert snap.status("claire.alpha").state == "enabled"
+
+    # Turn auto_enable_new off to verify new non-overlapping plugins stay NEW until approved.
+    off_result = set_auto_enable_new(False, actor=1, via="test")
+    assert off_result.auto_enable_new is False
+    assert off_result.enabled_plugins == ()
+
     make_plugin(env.folder, "example.solo", name="solo", hosts=["solo.test"])
     make_plugin(env.folder, "example.overlap", name="overlap", hosts=["alpha.test"])
     make_plugin(env.folder, "example.off", name="off", hosts=["off.test"])
     make_plugin(env.folder, "example.changed", name="changed", hosts=["changed.test"])
+    rt.runtime().invalidate()
 
     snap = rt.runtime().current()
     assert snap.auto_enable_new is False
@@ -418,3 +430,21 @@ def test_auto_enable_new_plugins_respects_state_and_overlap(env, monkeypatch, ca
     assert main(["plugin", "auto-enable", "on", "--json"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["data"]["auto_enable_new"] is True
+
+
+def test_legacy_record_without_auto_enable_new_defaults_false(env):
+    from claire.store import db as dbm
+
+    legacy_payload = json.dumps({"initialized_at": 1763500000.0, "records": {}})
+    conn = dbm.connect(env.db)
+    try:
+        conn.execute(
+            "INSERT INTO server_settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, NULL) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (store.SETTING_KEY, legacy_payload, 1763500000.0),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    records = store.read_records_file(env.db)
+    assert records is not None and records.auto_enable_new is False

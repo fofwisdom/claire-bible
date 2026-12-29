@@ -593,6 +593,10 @@ def _server_ui_style_card(state: dict[str, Any]) -> str:
     )
 
 
+server_ui_style_state = _server_ui_style_state
+server_ui_style_card = _server_ui_style_card
+
+
 def _server_log_retention_state(conn: Any, settings: Any) -> dict[str, Any]:
     """The stored retention of the log files (``None`` when absent or not valid) and whether this process has a log directory."""
     try:

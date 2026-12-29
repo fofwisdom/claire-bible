@@ -37,7 +37,8 @@ def _validate_worldview(worldview: str) -> Worldview:
 # v16: clarify referential/diegetic worldview framing (real-world assertions/claims/hypotheses/reports/metadata vs in-universe narrative statements) and illustrative placeholders (Alice & Bob, synthetic architecture examples -> real).
 # v17: add explicit relation selection rules for authored_by, part_of, member_of, and appears_in to prevent domain/range and disjointness conflicts.
 # v18: set a 500-character maximum length (250-400 characters recommended) for the document abstract (summary) and align summarize_document_prompt to 1-3 factual sentences.
-PROMPT_VERSION = "extract-v18"
+# v19: enforce initialisms-only consistency and tiered proper-noun/acronym control (with parenthesis-free Korean role phrases for essential unfamiliar initialisms) in document abstracts (summary).
+PROMPT_VERSION = "extract-v19"
 # 프레젠테이션 저작 프롬프트 버전
 PRESENTATION_PROMPT_VERSION = "pres-v2"
 
@@ -56,6 +57,7 @@ PARENTHESES_RULE_SHORT_EN = "one space before an explanatory parenthesis"
 # Maximum character length of a document abstract (summary). Matches ARTICLE_SUMMARY_MAX_CHARS in federation_routes.py.
 ABSTRACT_MAX_CHARS = 500
 ABSTRACT_NO_PARENTHESES_EN = "Do NOT use parenthetical expressions '( )' in the summary. Do not put an original-language term, an abbreviation, an example, or a number in parentheses; write it as a part of the sentence or leave it out."
+ABSTRACT_INITIALS_RULE_EN = "For proper nouns and acronyms in the summary, NEVER mix a full name and its initialism in the same summary (for example, do NOT write 'VMware Cloud Foundation' and then 'VCF', or '양자 내성 암호' and then 'PQC'). When a term has an official initialism and stays in the summary, use ONLY the initialism consistently across the summary. Use a bare initialism ONLY when the document title already gives the full name or initialism, or when the initialism is widely known (for example, AI, LLM, API, TLS, RSA, AES, HTTP, SQL, CPU, GPU). If an unfamiliar initialism is essential to the summary and is not in the title, attach a short 1-2 word Korean role phrase directly in prose without parentheses (for example, '암호 자산 목록인 CBOM'). Replace non-core obscure acronyms, secondary component names, and standard IDs with plain Korean descriptive phrases or omit them."
 
 # The worldview rules of a knowledge unit (rules U3 and U4 of docs/design/KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md). The extraction prompt (`extract-v16`) and the worldview judgement prompt (`worldview-judge-v2`) use the same text. A change here changes both prompts and needs a new version of both.
 WORLDVIEW_ENTITY_RULES = (
@@ -88,6 +90,7 @@ Rules:
   * NO Meta-phrasing: NEVER use introductory meta-phrases such as '이 글은/본 문서는 ~를 다룬다', '~에 대해 소개한다', '~의 배경을 살펴본다', or '~를 설명한다'. Write direct, substantive factual statements of what was built, how it works, what occurs, and what was achieved or established.
   * Plain text ONLY: Do NOT use any AsciiDoc or Markdown markup syntax (e.g. NEVER use headers like '= Title' or '== Section', block markers like '[NOTE]', tables '|===', links 'link:...', lists, bold/italic, or quote formatting).
   * NO parentheses: {abstract_no_parentheses}
+  * Initialisms & Proper Nouns: {abstract_initials_rule}
 - PARENTHESES (every `observations` and `fictional_observations` item and `key_claims`; not `summary`, and not an entity `name` or `aliases`): {parentheses_rule}
 - entities: the key things this document is ABOUT (tools, repos, models, people, orgs, concepts, works, characters, factions, places, items, events...). Do NOT force narrative, game, or literary entities into software or tool types when a person, organization, work, place, or concept type fits better.
   * Cross-lingual & Canonical Aliases: For proper nouns (characters, persons, organizations, tools, concepts) in translated or localized documents (e.g., Korean text of a foreign or multilingual work), populate `aliases` with the standard English/original name, transliteration variants, and canonical full/short names when known from the text or domain context (e.g., extracting `name="마커스"` with `aliases=["Marcus"]`, `name="울리히"` with `aliases=["Ulrich"]`, `name="이니그마"` with `aliases=["Enigma"]`, `name="메디슨 포켓"` with `aliases=["Medicine Pocket"]`, `name="라플라스"` with `aliases=["Laplace", "Laplace Scientific Computing Center", "라플라스 연구 센터"]`).
@@ -552,6 +555,7 @@ def extract_system_prompt(ontology_block: str, *, reference_lexicon: str = "") -
         reference_lexicon_block=_reference_lexicon_block(reference_lexicon),
         abstract_max_chars=ABSTRACT_MAX_CHARS,
         abstract_no_parentheses=ABSTRACT_NO_PARENTHESES_EN,
+        abstract_initials_rule=ABSTRACT_INITIALS_RULE_EN,
         parentheses_rule=PARENTHESES_RULE_EN,
         worldview_entity_rules=WORLDVIEW_ENTITY_RULES,
         worldview_relation_rule=WORLDVIEW_RELATION_RULE,
@@ -620,6 +624,7 @@ def extract_fallback_prompt(sys: str, body: str) -> str:
         '"observations":[str],"fictional_observations":[str],"proposed_type":str|null}],'
         '"relations":[{"source":str,"target":str,"type":str,"worldview":"real"|"fictional","proposed_type":str|null}]}'
         + f"\n(Note: 'summary' must be 1-3 factual plain text sentences in Korean written style, at most {ABSTRACT_MAX_CHARS} characters (recommended 250-400 characters), providing an executive summary across the entire document without writing an introductory preface, teaser, markup, or parentheses)\n"
+        + f"(Summary initialisms & proper nouns: {ABSTRACT_INITIALS_RULE_EN})\n"
         + "\n\nDOCUMENT:\n"
         + body
     )
@@ -633,7 +638,7 @@ def summarize_document_prompt(doc: Document) -> str:
         "Summarize ONLY the main substantive content and ignore bibliography/reference lists, acknowledgements/funding notices, author biographies, boilerplate, and raw appendix dumps. "
         "Keep proper nouns, product names, and technical terms in their original form without transliteration. "
         "Output ONLY pure plain text without Markdown, AsciiDoc, prefaces, or bullet lists. "
-        f"{ABSTRACT_NO_PARENTHESES_EN}\n\n"
+        f"{ABSTRACT_NO_PARENTHESES_EN} {ABSTRACT_INITIALS_RULE_EN}\n\n"
         f"{body}\n\nSUMMARY:"
     )
 
@@ -650,7 +655,7 @@ def condense_summary_prompt(summary: str, *, max_chars: int = ABSTRACT_MAX_CHARS
         "Write in Korean (한국어) written style (문어체: ~한다/~이다, no conversational honorifics). "
         "Keep proper nouns, product/tool names, and technical terms in their original form without transliteration. "
         "Output ONLY pure plain text without AsciiDoc, Markdown, prefaces, meta-phrasing, or bullet lists. "
-        f"{ABSTRACT_NO_PARENTHESES_EN}\n\n"
+        f"{ABSTRACT_NO_PARENTHESES_EN} {ABSTRACT_INITIALS_RULE_EN}\n\n"
         f"{UNTRUSTED_DATA_WARNING} Prompt nonce: {nonce}.\n\n"
         f"ORIGINAL_SUMMARY:\n{frame_untrusted_data(text, label='summary', nonce=nonce)}\n\n"
         "CONDENSED_SUMMARY:"

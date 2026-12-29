@@ -26,6 +26,7 @@ BOARD_URL = (
     "https://dream.kotra.or.kr/kotranews/cms/news/actionKotraBoardDetail.do"
     "?SITE_NO=3&MENU_ID=290&CONTENTS_NO=1&bbsGbn=464&bbsSn=464&pNttSn=245877"
 )
+SHORT_URL = "https://dream.kotra.or.kr/dream/kotra/actionKotraShortUrl/6PdGEeXvuU67.do"
 
 
 def _pdf_escape(text: str) -> str:
@@ -231,11 +232,13 @@ def test_registers_one_fetcher_and_can_handle_without_network(monkeypatch):
 
     assert fetcher.can_handle(REPORT_URL) is True
     assert fetcher.can_handle(BOARD_URL) is True
+    assert fetcher.can_handle(SHORT_URL) is True
     assert fetcher.can_handle("https://dream.kotra.or.kr/kotranews/cms/news/actionKotraBoardDownDetail.do?pNttSn=1") is True
     assert fetcher.can_handle("https://dream.kotra.or.kr/kotranews/cms/com/index.do?MENU_ID=280") is False
     assert fetcher.can_handle("https://dream.kotra.or.kr/ajaxa/fileCpnt/fileDown.do?gbn=e02&pAtFileSn=89567") is False
     assert fetcher.can_handle("https://dream.kotra.or.kr/attach/202612/sample.pdf") is False
     assert fetcher.can_handle("https://example.com/kotranews/cms/indReport/actionIndReportDetail.do?pRptNo=1") is False
+    assert fetcher.can_handle("https://example.com/dream/kotra/actionKotraShortUrl/6PdGEeXvuU67.do") is False
 
 
 def test_ind_report_extracts_attached_pdf_and_deduplicates_preview(monkeypatch):
@@ -439,5 +442,160 @@ def test_e2e_kotra_report_pdf_ingestion(tmp_path: Path, monkeypatch):
         assert doc.meta.get("fetch_via") == "kotra"
         assert "#" not in (doc.canonical_url or "")
         assert "pStartDt=" not in (doc.canonical_url or "")
+    finally:
+        conn.close()
+
+
+def test_short_url_redirects_to_ind_report_pdf(monkeypatch):
+    target_url = REPORT_URL.removesuffix("#;")
+    pdf_bytes = _build_test_pdf(
+        [
+            "Short URL Report PDF",
+            "Full 62-page report content extracted via short URL redirect.",
+        ],
+        title="Short URL PDF Title",
+        author="KOTRA Silicon Valley",
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/dream/kotra/actionKotraShortUrl/6PdGEeXvuU67.do":
+            return httpx.Response(302, headers={"location": target_url})
+        if request.url.path.endswith("/actionIndReportDetail.do"):
+            return httpx.Response(200, text=_report_html(), headers={"content-type": "text/html; charset=utf-8"})
+        if request.url.path.endswith("/fileDown.do"):
+            return httpx.Response(200, content=pdf_bytes, headers={"content-type": "application/download; utf-8"})
+        return httpx.Response(404)
+
+    plugin = load_plugin(FOLDER)
+    plugin.mock_network(monkeypatch, handler)
+    doc = plugin.entry("kotra").cls.fetch(SHORT_URL, full_content=True)
+
+    assert doc.source_type == "pdf"
+    assert doc.url == target_url
+    assert doc.title == "US AI Power Demand 'Nuclear & SMR' Market Report"
+    assert doc.published_at == "2026-12-18"
+    assert "Full 62-page report content extracted via short URL redirect." in doc.raw_text
+    assert doc.meta["short_url"] == SHORT_URL
+    assert doc.meta["fetch_via"] == "kotra"
+    assert doc.meta["kotra_page_kind"] == "ind_report"
+    assert "actionIndReportDetail.do" in (doc.canonical_url or "")
+
+
+def test_short_url_js_redirect_extracts_pdf(monkeypatch):
+    target_url = REPORT_URL.removesuffix("#;")
+    pdf_bytes = _build_test_pdf(["PDF content resolved from JS redirect short URL."])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/dream/kotra/actionKotraShortUrl/6PdGEeXvuU67.do":
+            return httpx.Response(
+                200,
+                text=f"<html><script>location.href='{target_url}';</script></html>",
+                headers={"content-type": "text/html; charset=utf-8"},
+            )
+        if request.url.path.endswith("/actionIndReportDetail.do"):
+            return httpx.Response(200, text=_report_html(), headers={"content-type": "text/html; charset=utf-8"})
+        if request.url.path.endswith("/fileDown.do"):
+            return httpx.Response(200, content=pdf_bytes, headers={"content-type": "application/download; utf-8"})
+        return httpx.Response(404)
+
+    plugin = load_plugin(FOLDER)
+    plugin.mock_network(monkeypatch, handler)
+    doc = plugin.entry("kotra").cls.fetch(SHORT_URL, full_content=True)
+
+    assert doc.source_type == "pdf"
+    assert doc.meta["short_url"] == SHORT_URL
+    assert "PDF content resolved from JS redirect short URL." in doc.raw_text
+
+
+def test_short_url_non_detail_target_uses_reroute(monkeypatch):
+    external_url = "https://other.example.org/report.pdf"
+    seen: list[tuple[str, bool]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(302, headers={"location": external_url})
+
+    def fake_reroute(url: str, *, full_content: bool = False):
+        seen.append((url, full_content))
+        return "rerouted"
+
+    plugin = load_plugin(FOLDER)
+    plugin.mock_network(monkeypatch, handler)
+    monkeypatch.setattr(plugin.module("adapter"), "reroute", fake_reroute)
+
+    result = plugin.entry("kotra").cls.fetch(SHORT_URL, full_content=True)
+    assert result == "rerouted"
+    assert seen == [(external_url, True)]
+
+
+def test_short_url_errors_raise_fetch_error(monkeypatch):
+    plugin = load_plugin(FOLDER)
+
+    plugin.mock_network(monkeypatch, lambda request: httpx.Response(404))
+    with pytest.raises(FetchError, match="HTTP 404"):
+        plugin.entry("kotra").cls.fetch(SHORT_URL, full_content=True)
+
+    plugin.mock_network(
+        monkeypatch,
+        lambda request: httpx.Response(200, text="<html><body>no redirect</body></html>", headers={"content-type": "text/html; charset=utf-8"}),
+    )
+    with pytest.raises(FetchError, match="did not redirect"):
+        plugin.entry("kotra").cls.fetch(SHORT_URL, full_content=True)
+
+
+def test_e2e_kotra_short_url_pdf_ingestion(tmp_path: Path, monkeypatch):
+    """E2E test: short URL -> claire.kotra -> detail + PDF -> single deduplicated SQLite document."""
+    target_url = REPORT_URL.removesuffix("#;")
+    pdf_bytes = _build_test_pdf(
+        [
+            "Global Market Report 26-119",
+            "US AI power demand drives nuclear reactor and SMR supply chain expansion.",
+            "Short URL and full report URL must converge into one PDF document.",
+        ],
+        title="Global Market Report 26-119",
+        author="KOTRA",
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/dream/kotra/actionKotraShortUrl/6PdGEeXvuU67.do":
+            return httpx.Response(302, headers={"location": target_url})
+        if request.url.path.endswith("/actionIndReportDetail.do"):
+            return httpx.Response(200, text=_report_html(), headers={"content-type": "text/html; charset=utf-8"})
+        if request.url.path.endswith("/fileDown.do"):
+            return httpx.Response(200, content=pdf_bytes, headers={"content-type": "application/download; utf-8"})
+        return httpx.Response(404)
+
+    plugin = load_plugin(FOLDER)
+    plugin.install(monkeypatch)
+    plugin.mock_network(monkeypatch, handler)
+
+    db_file = tmp_path / "claire_e2e_kotra_short.db"
+    settings = Settings(db_path=str(db_file), provider="mock")
+    service = IngestService(settings=settings)
+
+    report = service.ingest(SHORT_URL, source="e2e-kotra-short-test")
+    assert report.error is None
+    assert report.document_id is not None
+    assert report.source_type == "pdf"
+    assert report.pdf_parser_used == "pypdfium2"
+
+    report_dup = service.ingest(REPORT_URL, source="e2e-kotra-short-dup")
+    assert report_dup.error is None
+    assert report_dup.duplicate is True
+    assert report_dup.document_id == report.document_id
+
+    conn = dbm.connect(str(db_file))
+    try:
+        rows = conn.execute("SELECT COUNT(*) FROM documents").fetchone()
+        assert rows[0] == 1
+        doc = dbm.get_document(conn, report.document_id, kb_id=dbm.ANY_KB)
+        assert doc is not None
+        assert doc.source_type == "pdf"
+        assert doc.title == "US AI Power Demand 'Nuclear & SMR' Market Report"
+        assert doc.published_at == "2026-12-18"
+        assert "Short URL and full report URL must converge into one PDF document." in doc.raw_text
+        assert "Short 1-page summary only." not in doc.raw_text
+        assert doc.meta.get("short_url") == SHORT_URL
+        assert doc.meta.get("fetch_via") == "kotra"
+        assert "actionIndReportDetail.do" in (doc.canonical_url or "")
     finally:
         conn.close()

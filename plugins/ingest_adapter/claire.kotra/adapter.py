@@ -17,9 +17,11 @@ from lxml import html as lh
 from lxml.html import builder as E
 
 from claire.plugin_sdk import (
+    BROWSER_USER_AGENT,
     BaseFetcher,
     Document,
     FetchError,
+    HTTPError,
     PluginContext,
     Settings,
     canonicalize_url,
@@ -28,6 +30,7 @@ from claire.plugin_sdk import (
     extract_html,
     extract_pdf_bytes,
     fetch_settings,
+    reroute,
     slice_document_text,
     slice_pdf_text,
     url_host,
@@ -40,6 +43,16 @@ _BOARD_SUFFIXES = (
     "/actionkotraboarddetail.do",
     "/actionkotraboarddowndetail.do",
 )
+_SHORT_URL_RE = re.compile(r"/actionkotrashorturl/[^/]+$", re.IGNORECASE)
+_META_REFRESH_RE = re.compile(
+    r'<meta[^>]+http-equiv=["\']?refresh["\']?[^>]+content=["\'][^"\']*url=([^"\'>\s;]+)',
+    re.IGNORECASE,
+)
+_JS_LOC_RE = re.compile(
+    r"(?:window\.)?location(?:\.href\s*=|\.replace\s*\()\s*['\"]([^'\"]+)['\"]",
+    re.IGNORECASE,
+)
+_MAX_SHORT_REDIRECTS = 5
 _MAX_PDF_ATTACHMENTS = 5
 _BOARD_BODY_MIN_CHARS = 300
 _GENERIC_TITLE_PREFIX = "전체 - KOTRA"
@@ -66,7 +79,7 @@ def register(ctx: PluginContext) -> None:
 
 
 def _kotra_page_kind(url: str) -> str | None:
-    """Return ``ind_report``, ``board``, or ``None`` for ``url`` without network access."""
+    """Return ``ind_report``, ``board``, ``short_url``, or ``None`` for ``url`` without network access."""
     try:
         parts = urlsplit(url.strip())
     except ValueError:
@@ -76,11 +89,72 @@ def _kotra_page_kind(url: str) -> str | None:
     if url_host(url) != HOSTS[0]:
         return None
     path = parts.path.lower()
+    if _SHORT_URL_RE.search(path):
+        return "short_url"
     if path.endswith(_IND_REPORT_SUFFIX):
         return "ind_report"
     if path.endswith(_BOARD_SUFFIXES):
         return "board"
     return None
+
+
+def _extract_html_redirect(body: str) -> str | None:
+    """Extract a redirect destination from meta refresh or simple JavaScript redirects."""
+    if not body:
+        return None
+    for pattern in (_META_REFRESH_RE, _JS_LOC_RE):
+        match = pattern.search(body)
+        if match:
+            candidate = html.unescape(match.group(1)).strip()
+            if candidate:
+                return candidate
+    return None
+
+
+def _resolve_short_url(url: str) -> str:
+    """Follow HTTP/HTML redirects on a KOTRA short URL without leaving ``dream.kotra.or.kr``."""
+    assert _ctx is not None, "register(ctx) of claire.kotra was not called"
+    current = url
+    with _ctx.http_client(
+        follow_redirects=False,
+        timeout=30.0,
+        headers={"User-Agent": BROWSER_USER_AGENT},
+    ) as client:
+        for _ in range(_MAX_SHORT_REDIRECTS):
+            try:
+                resp = client.get(current)
+            except HTTPError as exc:
+                raise FetchError(f"KOTRA short URL request failed: {exc}") from exc
+
+            if resp.status_code in (301, 302, 303, 307, 308):
+                location = (resp.headers.get("location") or "").strip()
+                if not location:
+                    raise FetchError(f"KOTRA short URL redirect missing Location header: {url}")
+                target = urljoin(str(resp.url), location)
+                if target == current:
+                    raise FetchError(f"KOTRA short URL redirect loop: {url}")
+                if _kotra_page_kind(target) == "short_url":
+                    current = target
+                    continue
+                return target
+
+            if resp.status_code >= 400:
+                raise FetchError(f"KOTRA short URL request failed (HTTP {resp.status_code}): {url}")
+
+            if resp.status_code == 200:
+                hint = _extract_html_redirect(resp.text or "")
+                if hint:
+                    target = urljoin(str(resp.url), hint)
+                    if target == current:
+                        raise FetchError(f"KOTRA short URL redirect loop: {url}")
+                    if _kotra_page_kind(target) == "short_url":
+                        current = target
+                        continue
+                    return target
+
+            raise FetchError(f"KOTRA short URL did not redirect to a target URL: {url}")
+
+    raise FetchError(f"KOTRA short URL exceeded maximum redirects ({_MAX_SHORT_REDIRECTS}): {url}")
 
 
 def _clean_text(value: str | None) -> str:
@@ -352,6 +426,14 @@ def fetch_kotra(
         raise FetchError(f"not a supported KOTRA detail URL: {url}")
 
     settings = fetch_settings(settings)
+    if page_kind == "short_url":
+        target_url = _resolve_short_url(url)
+        if _kotra_page_kind(target_url) in ("ind_report", "board"):
+            doc = fetch_kotra(target_url, full_content=full_content, settings=settings)
+            doc.meta["short_url"] = url
+            return doc
+        return reroute(target_url, full_content=full_content)
+
     max_pdf_bytes = int(getattr(settings, "presentation_pdf_max_bytes", 64 * 1024 * 1024))
 
     resp = _ctx.safe_get(url, timeout=30.0)

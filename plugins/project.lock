@@ -18,8 +18,8 @@ digest = "sha256:4f75c72de964f1bd3675d40d34d553ae275b2a9b654b827a7b01abc9f8ed670
 
 [[plugin]]
 id = "claire.kotra"
-revision = 1
-digest = "sha256:e9ed9981de3edfacb664bd6b0d55a263cabacae09c864d4296cd72d2d61b3066"
+revision = 2
+digest = "sha256:40247440ba2566f61544b39a095f2761263d73834cf6908025b21c7b7beacca5"
 
 [[plugin]]
 id = "claire.law_go_kr"

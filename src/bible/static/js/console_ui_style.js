@@ -52,6 +52,18 @@
     pill.setAttribute("data-tone", tone);
   }
 
+  function syncStyleTables(activeId) {
+    document.querySelectorAll("[data-ui-style-table]").forEach(function (table) {
+      var activeLabel = table.getAttribute("data-label-active") || "";
+      var installedLabel = table.getAttribute("data-label-installed") || "";
+      table.querySelectorAll("tr[data-ui-style-row]").forEach(function (row) {
+        var isActive = row.getAttribute("data-ui-style-row") === activeId;
+        var rowPill = row.querySelector("[data-ui-style-row-state]");
+        updatePill(rowPill, isActive ? activeLabel : installedLabel, isActive ? "ok" : "neutral");
+      });
+    });
+  }
+
   function applyUiStyle(effectiveId, href) {
     var link = document.getElementById(LINK_ID);
     if (href) {
@@ -139,6 +151,7 @@
           var serverMeta = optionMeta(select, savedId);
           var serverHref = Object.prototype.hasOwnProperty.call(r.data, "href") ? r.data.href : serverMeta.href;
           applyUiStyle(savedId, serverHref);
+          syncStyleTables(savedId);
           updatePill(pill, tr("console.js.ui_style.state_active", { style: serverMeta.name }), "ok");
           showResult(card, "ok", tr("console.js.ui_style.saved_server", { style: serverMeta.name }));
           return;

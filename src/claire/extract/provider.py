@@ -42,7 +42,7 @@ from .document_merge_engine import (
     normalize_for_quote_match,
     sanitize_title,
 )
-from .prompts import ABSTRACT_MAX_CHARS, WORLDVIEW_JUDGE_PROMPT_VERSION, Worldview
+from .prompts import ABSTRACT_INITIALS_RULE_EN, ABSTRACT_MAX_CHARS, WORLDVIEW_JUDGE_PROMPT_VERSION, Worldview
 from .rendition_templates import rendition_template
 
 
@@ -103,7 +103,7 @@ class ExtractionContent(BaseModel):
 
     summary: str = Field(
         default="",
-        description=f"1-3 factual sentences in Korean written style (문어체: ~한다/~이다), at most {ABSTRACT_MAX_CHARS} characters (recommended 250-400 characters), providing an executive summary of the entire document (core problem, specific technical solution/mechanism, and outcomes/conclusions) in pure plain text (평문, no AsciiDoc or Markdown markup). Do NOT write an introductory preface, foreword, or background-only outline. Do NOT use parenthetical expressions.",
+        description=f"1-3 factual sentences in Korean written style (문어체: ~한다/~이다), at most {ABSTRACT_MAX_CHARS} characters (recommended 250-400 characters), providing an executive summary of the entire document (core problem, specific technical solution/mechanism, and outcomes/conclusions) in pure plain text (평문, no AsciiDoc or Markdown markup). Do NOT write an introductory preface, foreword, or background-only outline. Do NOT use parenthetical expressions. {ABSTRACT_INITIALS_RULE_EN}",
     )
     key_claims: list[str] = Field(default_factory=list)
     entities: list[ExtractedEntity] = Field(default_factory=list)

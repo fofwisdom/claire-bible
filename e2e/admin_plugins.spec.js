@@ -38,7 +38,7 @@ function writePlugin(id, name, title, host = HOST) {
     '',
     '',
     'def register(ctx):',
-    `    ctx.fetcher(Fetcher, name="${id.replace('.', '_')}", priority=100, hosts=("${HOST}",))`,
+    `    ctx.fetcher(Fetcher, name="${id.replace('.', '_')}", priority=100, hosts=("${host}",))`,
     '',
   ].join('\n');
   fs.writeFileSync(path.join(folder, 'plugin.toml'), manifest, { mode: 0o644 });
@@ -77,9 +77,35 @@ test('/admin/plugins: the server administrator installs, switches on and off, an
   const errors = watchErrors(page);
   await authenticateOwner(page, 'adminplug1');
 
-  // A new plugin of the plugin folder is "new" and does not load.
-  writePlugin('example.e2e_alpha', 'E2E Alpha', 'E2E alpha document');
+  // On first deployment auto_enable_new starts enabled; verify the plugin-type tabs and uncheck auto-enable to test manual control.
   await page.goto('/admin/plugins', { waitUntil: 'domcontentloaded' });
+  await expect(page.locator('#admin-plugins-auto-enable')).toBeChecked();
+  await expect(row(page, 'claire.youtube')).toHaveAttribute('data-plugin-state', 'enabled');
+  await expectNoRawKeys(page);
+
+  // Switch across plugin-type tabs: agent_client -> ui_style -> ingest_adapter.
+  await page.locator('#admin-plugins-tabs button[data-tab="agent_client"]').click();
+  await expect(page.locator('#admin-plugins-agent-table')).toBeVisible();
+  await expect(page.locator('tr[data-agent-client-id="claire-antigravity"]')).toBeVisible();
+  await page.locator('#admin-plugins-tabs button[data-tab="ui_style"]').click();
+  await expect(page.locator('#server-ui-style')).toBeVisible();
+  await expect(page.locator('#admin-plugins-ui-styles-table')).toBeVisible();
+  const originalStyle = await page.locator('#server-ui-style-select').inputValue();
+  const nextStyle = originalStyle === 'clean-slate' ? 'warm-paper' : 'clean-slate';
+  await page.locator('#server-ui-style-select').selectOption(nextStyle);
+  await page.locator('#server-ui-style [data-ui-style-save]').click();
+  await expect(page.locator(`tr[data-ui-style-row="${nextStyle}"] [data-ui-style-row-state]`)).toHaveAttribute('data-tone', 'ok');
+  await page.locator('#server-ui-style-select').selectOption(originalStyle);
+  await page.locator('#server-ui-style [data-ui-style-save]').click();
+  await expect(page.locator(`tr[data-ui-style-row="${originalStyle}"] [data-ui-style-row-state]`)).toHaveAttribute('data-tone', 'ok');
+  await page.locator('#admin-plugins-tabs button[data-tab="ingest_adapter"]').click();
+  await expect(page.locator('#admin-plugins-table')).toBeVisible();
+
+  // Disable auto-enable before dropping a new plugin so it starts in "new" state and does not load.
+  await page.locator('#admin-plugins-auto-enable').click();
+  await expect(page.locator('#admin-plugins-auto-enable')).not.toBeChecked();
+  writePlugin('example.e2e_alpha', 'E2E Alpha', 'E2E alpha document');
+  await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(row(page, 'example.e2e_alpha')).toHaveAttribute('data-plugin-state', 'new');
   await expect(row(page, 'claire.youtube')).toHaveAttribute('data-plugin-state', 'enabled');
   await expectNoRawKeys(page);
@@ -127,9 +153,6 @@ test('/admin/plugins: the server administrator installs, switches on and off, an
   expect(fourth.status).toBe(200);
   expect(fourth.body.title).toBe('E2E auto document');
   expect(fourth.body.source_type).toBe('example.e2e_auto');
-  // Turn auto-enable back off cleanly.
-  await page.locator('#admin-plugins-auto-enable').click();
-  await expect(page.locator('#admin-plugins-auto-enable')).not.toBeChecked();
 
   expect(errors.filter((e) => !/Failed to load resource/.test(e))).toEqual([]);
   fs.rmSync(PLUGIN_FOLDER, { recursive: true, force: true });

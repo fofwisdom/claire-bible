@@ -116,7 +116,7 @@ def _write(conn: sqlite3.Connection, records: PluginRecords, *, updated_by: int 
 def initialize(conn: sqlite3.Connection, project_plugins: list[tuple[str, int, str]], *, now: float | None = None) -> int | None:
     """First start of the plugin store (O7, §11 item 1).
 
-    When the row is absent, write it with an ``enabled`` record for each project plugin ``(id, revision, digest)`` and return the count. When the row exists, change nothing and return ``None``. One transaction.
+    When the row is absent, write it with ``auto_enable_new=True`` and an ``enabled`` record for each project plugin ``(id, revision, digest)``, and return the count. When the row exists, change nothing and return ``None``. One transaction.
     """
     ts = time.time() if now is None else now
     conn.execute("BEGIN IMMEDIATE")
@@ -128,7 +128,7 @@ def initialize(conn: sqlite3.Connection, project_plugins: list[tuple[str, int, s
             plugin_id: PluginRecord(enabled=True, approved_digest=digest, approved_revision=revision, changed_at=ts, changed_by=None)
             for plugin_id, revision, digest in project_plugins
         }
-        _write(conn, PluginRecords(initialized_at=ts, records=records), updated_by=None, now=ts)
+        _write(conn, PluginRecords(initialized_at=ts, records=records, auto_enable_new=True), updated_by=None, now=ts)
         conn.execute("COMMIT")
         return len(records)
     except BaseException:

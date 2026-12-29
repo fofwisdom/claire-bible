@@ -51,19 +51,22 @@ def _sample_doc(doc_id: str = "doc_abstract_1") -> Document:
 
 def test_prompt_and_schema_500_char_abstract_rules() -> None:
     assert prompts.ABSTRACT_MAX_CHARS == 500
-    assert prompts.PROMPT_VERSION == "extract-v18"
+    assert prompts.PROMPT_VERSION == "extract-v19"
 
     sys_prompt = prompts.extract_system_prompt("ONTOLOGY")
     assert "1-3 factual sentences" in sys_prompt
     assert "at most 500 characters" in sys_prompt
     assert "recommended 250-400 characters" in sys_prompt
     assert prompts.ABSTRACT_NO_PARENTHESES_EN in sys_prompt
+    assert f"  * Initialisms & Proper Nouns: {prompts.ABSTRACT_INITIALS_RULE_EN}\n" in sys_prompt
+    assert "{" not in sys_prompt.replace("ONTOLOGY", "")
 
     fallback = prompts.extract_fallback_prompt(sys_prompt, "BODY")
     assert "1-3 factual plain text sentences" in fallback
     assert "at most 500 characters" in fallback
     assert "recommended 250-400 characters" in fallback
     assert "or parentheses)" in fallback
+    assert f"(Summary initialisms & proper nouns: {prompts.ABSTRACT_INITIALS_RULE_EN})\n" in fallback
 
     sum_prompt = prompts.summarize_document_prompt(_sample_doc())
     assert "1 to 3 sentence" in sum_prompt
@@ -71,12 +74,14 @@ def test_prompt_and_schema_500_char_abstract_rules() -> None:
     assert "at most 500 characters" in sum_prompt
     assert "recommended 250-400 characters" in sum_prompt
     assert prompts.ABSTRACT_NO_PARENTHESES_EN in sum_prompt
+    assert prompts.ABSTRACT_INITIALS_RULE_EN in sum_prompt
 
     condense_prompt = prompts.condense_summary_prompt("긴 한국어 초록 본문이다.")
     assert "1 to 3 factual sentences" in condense_prompt
     assert "at most 500 characters" in condense_prompt
     assert "recommended 250-400 characters" in condense_prompt
     assert prompts.ABSTRACT_NO_PARENTHESES_EN in condense_prompt
+    assert prompts.ABSTRACT_INITIALS_RULE_EN in condense_prompt
     assert "긴 한국어 초록 본문이다." in condense_prompt
 
     custom_prompt = prompts.condense_summary_prompt("긴 초록이다.", max_chars=300)
@@ -89,6 +94,15 @@ def test_prompt_and_schema_500_char_abstract_rules() -> None:
     assert "at most 500 characters" in schema_desc
     assert "recommended 250-400 characters" in schema_desc
     assert "Do NOT use parenthetical expressions." in schema_desc
+    assert prompts.ABSTRACT_INITIALS_RULE_EN in schema_desc
+
+    from claire.ingest.client_extraction import get_extraction_spec
+
+    spec = get_extraction_spec()
+    assert prompts.ABSTRACT_INITIALS_RULE_EN in spec["prompts"]["extract_system_prompt"]
+    assert prompts.ABSTRACT_INITIALS_RULE_EN in spec["json_schema"]["properties"]["summary"]["description"]
+    assert prompts.ABSTRACT_INITIALS_RULE_EN not in prompts.render_detail_prompt("본문", [], merged=False, template="standard")
+    assert prompts.ABSTRACT_INITIALS_RULE_EN not in prompts.summarize_search_prompt("질의", "맥락", worldview="real")
 
 
 def test_gemini_provider_condense_summary_normalizes_plain_text() -> None:

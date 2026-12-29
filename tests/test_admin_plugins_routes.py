@@ -52,9 +52,26 @@ def test_only_the_administrator_sees_plugins(env):
     assert env.client.request("GET", "/admin/plugins", session=env.member).status_code == 404
     page = env.client.request("GET", "/admin/plugins", session=env.admin)
     assert page.status_code == 200
+    assert 'id="admin-plugins-tabs"' in page.text
+    for tab_id in ("ingest_adapter", "agent_client", "ui_style"):
+        assert f'data-tab="{tab_id}"' in page.text
+        assert f'data-tabpanel="{tab_id}"' in page.text
     assert 'data-plugin-switch="claire.alpha"' in page.text and 'data-plugin-switch="example.alt"' in page.text
     assert 'id="admin-plugins-auto-enable"' in page.text
     assert "<caption>" in page.text and 'id="admin-plugin-dialog"' in page.text
+    assert 'id="admin-plugins-agent-table"' in page.text
+    for client_id in ("claire-antigravity", "claire-claude", "claire-codex"):
+        assert f'data-agent-client-id="{client_id}"' in page.text
+    assert 'id="server-ui-style"' in page.text and 'id="admin-plugins-ui-styles-table"' in page.text
+    for style_id in ("default", "clean-slate", "warm-paper"):
+        assert f'data-ui-style-row="{style_id}"' in page.text
+    assert "/static/js/console_ui_style.js" in page.text
+
+    payload = env.client.request("GET", API, session=env.admin).json()
+    assert payload["auto_enable_new"] is True
+    assert payload["plugin_types"] == ["ingest_adapter", "agent_client", "ui_style"]
+    assert {item["id"] for item in payload["agent_clients"]["items"]} == {"claire-antigravity", "claire-claude", "claire-codex"}
+    assert {item["id"] for item in payload["ui_styles"]["items"]} >= {"default", "clean-slate", "warm-paper"}
 
 
 def test_switch_on_needs_digest_and_exact_replace_without_step_up(env):
@@ -79,12 +96,25 @@ def test_switch_on_needs_digest_and_exact_replace_without_step_up(env):
 
 
 def test_auto_enable_new_option_api_and_ui(env):
-    make_plugin(env.settings.plugins_dir, "example.gamma", name="gamma", hosts=["gamma.test"])
-    rt.runtime().invalidate()
+    initial = env.client.request("GET", API, session=env.admin)
+    assert initial.status_code == 200
+    assert initial.json()["auto_enable_new"] is True
+    page = env.client.request("GET", "/admin/plugins", session=env.admin)
+    assert page.status_code == 200
+    assert 'id="admin-plugins-auto-enable"' in page.text and " checked" in page.text.split('id="admin-plugins-auto-enable"', 1)[1].split("/>", 1)[0]
 
-    assert env.client.request("PUT", API, session=env.member, json={"auto_enable_new": True}).status_code == 404
+    assert env.client.request("PUT", API, session=env.member, json={"auto_enable_new": False}).status_code == 404
     assert env.client.request("PUT", API, session=env.admin, json={"auto_enable_new": "yes"}).status_code == 400
     assert env.client.request("PUT", API, session=env.admin, json={"other": True}).status_code == 400
+
+    disabled = env.client.request("PUT", API, session=env.stale_admin, json={"auto_enable_new": False})
+    assert disabled.status_code == 200
+    assert disabled.json() == {"auto_enable_new": False, "enabled_plugins": []}
+
+    make_plugin(env.settings.plugins_dir, "example.gamma", name="gamma", hosts=["gamma.test"])
+    rt.runtime().invalidate()
+    before_enable = {p["id"]: p for p in env.client.request("GET", API, session=env.admin).json()["plugins"]}
+    assert before_enable["example.gamma"]["state"] == "new"
 
     enabled = env.client.request("PUT", API, session=env.stale_admin, json={"auto_enable_new": True})
     assert enabled.status_code == 200
@@ -97,17 +127,20 @@ def test_auto_enable_new_option_api_and_ui(env):
     assert by_id["example.gamma"]["state"] == "enabled"
     assert by_id["example.alt"]["state"] == "new"
 
-    page = env.client.request("GET", "/admin/plugins", session=env.admin)
-    assert page.status_code == 200
-    assert 'id="admin-plugins-auto-enable"' in page.text and " checked" in page.text.split('id="admin-plugins-auto-enable"', 1)[1].split("/>", 1)[0]
-
     actions = [(action, (detail or {}).get("auto_enable_new"), (detail or {}).get("plugin_id")) for _actor, action, detail in _audit_rows(env.settings)]
+    assert ("plugin.auto_enable_new", False, None) in actions
     assert ("plugin.auto_enable_new", True, None) in actions
     assert ("plugin.enable", None, "example.gamma") in actions
 
-    disabled = env.client.request("PUT", API, session=env.stale_admin, json={"auto_enable_new": False})
-    assert disabled.status_code == 200
-    assert disabled.json() == {"auto_enable_new": False, "enabled_plugins": []}
+
+def test_agent_client_plugins_catalog_fallback_without_dir(env, tmp_path, monkeypatch):
+    from claire.api.accounts_routes import plugins as plugins_mod
+
+    monkeypatch.setattr(plugins_mod, "ROOT", tmp_path / "empty-app-root")
+    catalog = plugins_mod._agent_client_plugins_catalog(SimpleNamespace(current_settings=lambda: env.settings, config=env.settings))
+    assert catalog["version"] == ""
+    assert [item["id"] for item in catalog["items"]] == ["claire-antigravity", "claire-claude", "claire-codex"]
+    assert all(item["guide_url"].startswith(catalog["repo_url"]) for item in catalog["items"])
 
 
 def test_switch_off_needs_no_step_up(env):

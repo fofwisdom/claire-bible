@@ -1838,6 +1838,8 @@ def _render_console_section(
             extra_scripts_html = '<script src="/static/js/console_features.js" defer></script>' + extra_scripts_html
         elif spec.slug == "graph":
             extra_scripts_html = ALIAS_CORRECTION_SCRIPT + DOCUMENT_MERGE_SCRIPT + '<script src="/static/js/console_graph.js" defer></script>' + extra_scripts_html
+        elif spec.slug == "plugins":
+            extra_scripts_html = '<script src="/static/js/console_ui_style.js" defer></script>' + extra_scripts_html
     else:
         if spec.slug in SYNDICATION_SECTION_SLUGS:
             # P3-b: Group 2–3 본문은 console_syndication_panels 모듈이 그린다.

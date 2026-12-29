@@ -352,7 +352,7 @@
 | `/admin/idp` | IdP 항목: 추가·편집·삭제, client secret, IdP 점검, 초대 가입·신뢰 가입 (`idp.py`, `console_admin.js`의 `initIdpSection`, §10) |
 | `/admin/providers` | 서버 작업의 AI: 지금 적용 중인 설정, Google AI Studio 키, 모델, 음성 전사(고정 프로바이더, 켬/끔·언어), 접힌 고급 설정. 폼마다 따로 저장하고 결과를 버튼 옆에 보인다(`manage_panels.js`, [PROVIDERS.md](PROVIDERS.md) §5A) |
 | `/admin/limits` | 서버 적재 제한·슬라이싱 예산(`/limits`) |
-| `/admin/plugins` | 플러그인 폴더·프로젝트 플러그인 폴더의 플러그인, 새 적재 플러그인 자동 활성화 스위치(`#admin-plugins-auto-enable`), 상태, 버전, 겹침 그룹, 켜기(권한·다이제스트 대화상자, 추가 인증 없음)·끄기 (`plugins.py`, `GET`·`PUT`·`DELETE /api/admin/plugins`, [INGESTION.md](INGESTION.md) §2.2) |
+| `/admin/plugins` | 유형별 탭 메뉴(`ingest_adapter`, `agent_client`, `ui_style`): 적재 어댑터 폴더·새 적재 플러그인 자동 활성화 스위치(`#admin-plugins-auto-enable`, 첫 배포 기본값 켜짐)·상태·버전·겹침 그룹·켜기/끄기(추가 인증 없음), 에이전트 클라이언트 마켓플레이스 번들 목록, UI 스타일 팩 목록 및 서버 기본값 선택 (`plugins.py`, `GET`·`PUT`·`DELETE /api/admin/plugins`, [INGESTION.md](INGESTION.md) §2.2) |
 | `/admin/audit` | 서버 감사 기록. `/admin/federation`과 같은 탭 부품(`console_ui.console_tabs`, `#admin-audit-tabs`)으로 두 탭을 둔다: 관리자 작업(`admin` 탭, `auth.db`의 `admin_audit` 최신 100행을 서버가 그린다. 기록에는 계정 번호만 있으므로 화면은 계정의 현재 USERNAME을 함께 보이고, 없는 계정은 `#번호 (계정 없음)`), MCP 호출(`mcp` 탭, `mcp_telemetry` 표, `GET /api/admin/mcp/telemetry`) (`console_audit_panels.py`, `console_admin.js`의 `initAuditSection`) |
 | `/admin/mcp` | RBAC·MCP 권한 비교표. MCP 호출 감사 표는 `/admin/audit`에, 서버 서포트 번들은 `/support/bundles`에 있다 |
 | `/admin/webmcp` | WebMCP 서버 정책만 둔다: 페이지 도구 등록 전역 허용 스위치(`#admin-webmcp-enabled`, 프로토타입). 계정별 WebMCP 설정은 `/account/webmcp`에 있다 |
