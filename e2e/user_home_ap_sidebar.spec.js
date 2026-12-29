@@ -226,20 +226,20 @@ async function mockSidebarApis(page, opts) {
         const members = listMembers[listId] || [];
         items = items.filter((i) => members.includes(i.author.iri));
       }
-      const counts = {
+      const buildCounts = () => ({
         total: fx.fedItems.length,
         unread: fx.fedItems.filter((i) => i.unread).length,
         starred: fx.fedItems.filter((i) => i.starred).length,
         mentions: 1,
-        unread_mentions: 1,
+        unread_mentions: fx.fedItems.filter((i) => i.is_mention && i.unread).length + 1,
         media: 0,
         polls: 1,
         articles: 1,
         favourited: 1,
         direct_unread: conversations.filter((c) => c.unread).length,
         pending_quotes: quotes.requests.length,
-      };
-      return route.fulfill(json({ items: items.slice(0, limit), next_max_id: null, counts }));
+      });
+      return route.fulfill(json({ items: items.slice(0, limit), next_max_id: null, counts: buildCounts() }));
     }
 
     if (/^\/api\/federation\/timeline\/\d+$/.test(path)) {
@@ -249,7 +249,20 @@ async function mockSidebarApis(page, opts) {
       if (method === 'PATCH') {
         if (body && typeof body.unread === 'boolean') target.unread = body.unread;
         if (body && typeof body.starred === 'boolean') target.starred = body.starred;
-        return route.fulfill(json({ item: target }));
+        const counts = {
+          total: fx.fedItems.length,
+          unread: fx.fedItems.filter((i) => i.unread).length,
+          starred: fx.fedItems.filter((i) => i.starred).length,
+          mentions: 1,
+          unread_mentions: fx.fedItems.filter((i) => i.is_mention && i.unread).length,
+          media: 0,
+          polls: 1,
+          articles: 1,
+          favourited: 1,
+          direct_unread: conversations.filter((c) => c.unread).length,
+          pending_quotes: quotes.requests.length,
+        };
+        return route.fulfill(json({ item: target, counts }));
       }
       if (method === 'GET') {
         const replyItem = {
@@ -649,6 +662,69 @@ test.describe('User Home ActivityPub left sidebar & social timelines', () => {
     await expect(page.locator('#home-ap-timeline .uh-tl-title')).toContainText('#activitypub');
     await page.locator('[data-uh-action="pin-tag"]').click();
     await expect(page.locator('#uh-sb-views [data-uh-nav-saved]').first()).toContainText('#activitypub');
+
+    await expectNoRawKeys(page);
+    expect(errors).toEqual([]);
+  });
+
+  test('AP sidebar omits badges on fed-home/own-posts and clears unread dots and badges when opening posts or DMs', async ({ page }) => {
+    const errors = watchErrors(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await mockSidebarApis(page);
+    await authenticateOwner(page, 'apsidebar05');
+
+    // fed-home and own-posts omit right-side count badges and rail dots even when unread/own counts are non-zero
+    const sb = page.locator('#uh-ap-sidebar');
+    await expect(sb.locator('[data-uh-nav-view="fed-home"] .uh-sb-badge')).toHaveCount(0);
+    await expect(sb.locator('[data-uh-nav-view="fed-home"] .uh-sb-rail-dot')).toHaveCount(0);
+    await expect(sb.locator('[data-uh-nav-view="own-posts"] .uh-sb-badge')).toHaveCount(0);
+    await expect(sb.locator('[data-uh-nav-view="own-posts"] .uh-sb-rail-dot')).toHaveCount(0);
+
+    // Static total-count buttons omit rail dots, while unread/pending buttons keep rail dots until cleared
+    await expect(sb.locator('[data-uh-nav-view="bookmarks"] .uh-sb-rail-dot')).toHaveCount(0);
+    await expect(sb.locator('[data-uh-nav-view="following"] .uh-sb-rail-dot')).toHaveCount(0);
+    await expect(sb.locator('[data-uh-nav-view="followers"] .uh-sb-rail-dot')).toHaveCount(0);
+    await expect(sb.locator('[data-uh-nav-view="conversations"] .uh-sb-badge')).toHaveText('1');
+    await expect(sb.locator('[data-uh-nav-view="conversations"] .uh-sb-rail-dot')).toHaveCount(1);
+
+    // Opening an unread federated post immediately clears the unread dot on both the timeline card and the thread focus card
+    await sb.locator('[data-uh-nav-view="fed-home"]').click();
+    const card = page.locator('#home-ap-timeline .uh-post[data-uh-fed-id="501"]');
+    await expect(card).toHaveClass(/is-unread/);
+    await expect(card.locator('[data-uh-toggle-unread="501"]')).toHaveAttribute('data-uh-unread-val', '1');
+    await expect(card.locator('.uh-unread-dot')).not.toHaveClass(/is-read/);
+
+    await card.locator('.uh-post-body').click();
+    await expect(page.locator('#home-ap-thread')).toBeVisible();
+    const focusCard = page.locator('#home-ap-thread .uh-th-focus-slot .uh-post[data-uh-fed-id="501"]');
+    await expect(card).not.toHaveClass(/is-unread/);
+    await expect(card.locator('[data-uh-toggle-unread="501"]')).toHaveAttribute('data-uh-unread-val', '0');
+    await expect(card.locator('.uh-unread-dot')).toHaveClass(/is-read/);
+    await expect(focusCard).not.toHaveClass(/is-unread/);
+    await expect(focusCard.locator('[data-uh-toggle-unread="501"]')).toHaveAttribute('data-uh-unread-val', '0');
+    await expect(focusCard.locator('.uh-unread-dot')).toHaveClass(/is-read/);
+
+    // Toggling unread from inside the thread reader syncs both the thread card and the timeline card
+    await focusCard.locator('[data-uh-toggle-unread="501"]').click();
+    await expect(card).toHaveClass(/is-unread/);
+    await expect(card.locator('.uh-unread-dot')).not.toHaveClass(/is-read/);
+    await expect(focusCard).toHaveClass(/is-unread/);
+    await expect(focusCard.locator('.uh-unread-dot')).not.toHaveClass(/is-read/);
+
+    await focusCard.locator('[data-uh-toggle-unread="501"]').click();
+    await expect(card).not.toHaveClass(/is-unread/);
+    await expect(card.locator('.uh-unread-dot')).toHaveClass(/is-read/);
+    await expect(focusCard).not.toHaveClass(/is-unread/);
+    await expect(focusCard.locator('.uh-unread-dot')).toHaveClass(/is-read/);
+
+    // Opening an unread DM conversation clears the DM unread badge and rail dot in AP Sidebar
+    await sb.locator('[data-uh-nav-view="conversations"]').click();
+    await expect(page.locator('.uh-dm-row.is-unread')).toHaveCount(1);
+    await page.locator('.uh-dm-row .uh-row-excerpt').first().click();
+    await expect(page.locator('#home-ap-thread')).toBeVisible();
+    await expect(page.locator('.uh-dm-row.is-unread')).toHaveCount(0);
+    await expect(sb.locator('[data-uh-nav-view="conversations"] .uh-sb-badge')).toHaveCount(0);
+    await expect(sb.locator('[data-uh-nav-view="conversations"] .uh-sb-rail-dot')).toHaveCount(0);
 
     await expectNoRawKeys(page);
     expect(errors).toEqual([]);

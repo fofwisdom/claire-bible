@@ -27,7 +27,7 @@ CASES = [(None, False, 1), (IMAGES, False, 1), (None, True, 2), (IMAGES, True, 2
 
 def test_the_set_has_the_three_owner_templates_with_versions() -> None:
     assert RENDITION_TEMPLATE_IDS == ("standard", "concise", "academic")
-    assert [rendition_template(template_id).version for template_id in RENDITION_TEMPLATE_IDS] == ["standard-v5", "concise-v6", "academic-v5"]
+    assert [rendition_template(template_id).version for template_id in RENDITION_TEMPLATE_IDS] == ["standard-v6", "concise-v7", "academic-v6"]
     assert {"abbreviations", "non_body", "no_summary", "parentheses"} <= FIXED_RULES
     assert "appendix" not in FIXED_RULES
     assert SLOT_ORDER.index("non_body") < SLOT_ORDER.index("truncation")
@@ -139,3 +139,20 @@ def test_non_body_and_appendix_rules_across_templates() -> None:
         RenditionTemplate(id="x", version="x-v1", intro=lambda merged, scale: "", replace={"non_body": "other"})
     with pytest.raises(ValueError):
         RenditionTemplate(id="x", version="x-v1", intro=lambda merged, scale: "", omit=frozenset({"non_body"}))
+
+
+def test_v6_prose_craft_and_korean_formatting_rules() -> None:
+    for template_id in RENDITION_TEMPLATE_IDS:
+        built = rendition_template(template_id).build_instructions(images=None, merged=False, scale=1)
+        assert "일관된 3인칭 객관 서술" in built
+        assert "한국어 조사는 띄어 쓰지 말고 바로 붙여 쓴다" in built
+        assert "모든 섹션 앞에 구분선을 습관적으로 넣지 말고" in built
+        assert "영문 원어를 습관적으로 병기하지 마라" in built
+        assert "2회 이상 반복 언급되는 약어에만" in built
+        assert "편집부 연재 안내·시리즈 소개 문구" in built
+        assert "즉시 3인칭 객관 서술로 복귀하라" in built
+
+    for template_id in ("standard", "academic"):
+        built = rendition_template(template_id).build_instructions(images=None, merged=False, scale=1)
+        assert "축어 번역 (직역)하지 말고" in built
+        assert "억지로 `* 소제목: 문장` 형태로 쪼개지 않는다" in built

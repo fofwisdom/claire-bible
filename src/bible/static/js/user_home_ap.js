@@ -2329,6 +2329,24 @@
     if (linkEl) linkEl.hidden = true;
     renderThreadQuickReply({ kind: "dm", target: names });
 
+    var markConvRead = Boolean(conv.unread);
+    if (markConvRead) {
+      conv.unread = false;
+      conv.unread_count = 0;
+      state.conversations.forEach(function (c) {
+        if (String(c.id) === String(conv.id)) {
+          c.unread = false;
+          c.unread_count = 0;
+        }
+      });
+      if (state.activeView === "conversations") renderTimeline();
+      fetch("/api/federation/conversations/" + encodeURIComponent(String(conv.id)) + "/read", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { Accept: "application/json" }
+      }).then(function () { loadOwnerSidebarMeta(true); }).catch(function () {});
+    }
+
     var paintMessages = function (entries) {
       var sh = ensureThreadShell();
       if (!sh) return;
@@ -2344,7 +2362,9 @@
       if (repliesEl) {
         repliesEl.innerHTML = entries.length
           ? entries.map(function (entry) {
-              return postItemHtml(Object.assign({ _source: "fed", object_url: entry.object_iri || entry.url || "" }, entry));
+              var norm = Object.assign({ _source: "fed", object_url: entry.object_iri || entry.url || "" }, entry);
+              if (markConvRead) norm.unread = false;
+              return postItemHtml(norm);
             }).join("")
           : '<div class="uh-th-empty">' + esc(tr("home.conversations.empty")) + "</div>";
       }
@@ -2377,6 +2397,49 @@
             paintMessages(list);
           }
         });
+    }
+  }
+
+  function syncFedItemUnreadState(itemId, isUnread) {
+    var idStr = String(itemId);
+    var next = Boolean(isUnread);
+    state.items.forEach(function (it) {
+      if (it && it._source === "fed" && String(it.id) === idStr) {
+        it.unread = next;
+      }
+    });
+    if (state.itemIndex["fed:" + idStr]) {
+      state.itemIndex["fed:" + idStr].unread = next;
+    }
+    if (state.fedThreadData) {
+      if (state.fedThreadData.item && String(state.fedThreadData.item.id) === idStr) {
+        state.fedThreadData.item.unread = next;
+      }
+      if (Array.isArray(state.fedThreadData.thread)) {
+        state.fedThreadData.thread.forEach(function (entry) {
+          if (entry && String(entry.id) === idStr) entry.unread = next;
+        });
+      }
+    }
+    var tip = tr(next ? "home.filters.toggle_read" : "home.filters.toggle_unread");
+    var cards = document.querySelectorAll("#home-ap-timeline .uh-post[data-uh-fed-id], #home-ap-thread .uh-post[data-uh-fed-id]");
+    cards.forEach(function (card) {
+      if (card.getAttribute("data-uh-fed-id") !== idStr) return;
+      card.classList.toggle("is-unread", next);
+      var btn = card.querySelector("[data-uh-toggle-unread]");
+      if (btn && btn.getAttribute("data-uh-toggle-unread") === idStr) {
+        btn.setAttribute("data-uh-unread-val", next ? "1" : "0");
+        btn.setAttribute("title", tip);
+        btn.setAttribute("aria-label", tip);
+        var dot = btn.querySelector(".uh-unread-dot");
+        if (dot) dot.classList.toggle("is-read", !next);
+      }
+    });
+    if (state.unreadOnly) {
+      var remainingUnread = state.items.filter(function (it) { return it && it._source === "fed" && it.unread; }).length;
+      state.total = remainingUnread;
+      var chipEl = document.querySelector("#home-ap-timeline .uh-tl-title-wrap .uh-chip");
+      if (chipEl) chipEl.textContent = String(remainingUnread);
     }
   }
 
@@ -2435,6 +2498,12 @@
       }
       state.fedThreadData = data;
       var item = Object.assign({ _source: "fed", object_url: data.item.object_iri || data.item.url || "" }, data.item);
+      var wasUnread = Boolean(item.unread);
+      var hadStaleUnread = state.items.some(function (it) { return it && it._source === "fed" && String(it.id) === String(item.id) && it.unread; });
+      if (wasUnread) {
+        item.unread = false;
+        data.item.unread = false;
+      }
       if (linkEl) {
         var permUrl = safeFrameUrl(item.url || item.object_iri);
         if (permUrl) {
@@ -2483,16 +2552,24 @@
         if (titleEl) titleEl.focus({ preventScroll: true });
       }
       scheduleStickyGeometry();
-      if (item.unread) {
-        item.unread = false;
-        var cardEl = document.querySelector('#home-ap-timeline .uh-post[data-uh-fed-id="' + String(item.id) + '"]');
-        if (cardEl) cardEl.classList.remove("is-unread");
+      syncFedItemUnreadState(item.id, Boolean(item.unread));
+      if (wasUnread) {
         fetch("/api/federation/timeline/" + encodeURIComponent(String(item.id)), {
           method: "PATCH",
           credentials: "same-origin",
           headers: { "Content-Type": "application/json", Accept: "application/json" },
           body: JSON.stringify({ unread: false })
-        }).then(function () { loadOwnerSidebarMeta(true); }).catch(function () {});
+        }).then(function (r) {
+          return r.ok ? r.json().catch(function () { return null; }) : null;
+        }).then(function (patchData) {
+          if (patchData && patchData.counts) {
+            state.sidebarCounts = patchData.counts;
+            renderSidebarNav();
+          }
+          loadOwnerSidebarMeta(true);
+        }).catch(function () {});
+      } else if (hadStaleUnread) {
+        loadOwnerSidebarMeta(true);
       }
       if (!o.isRefresh) {
         fetch("/api/federation/timeline/" + encodeURIComponent(String(item.id)) + "/context", {
@@ -4801,9 +4878,15 @@
           headers: { "Content-Type": "application/json", Accept: "application/json" },
           body: JSON.stringify({ unread: nextUnread })
         }).then(function (r) {
-          if (!r.ok) return;
-          state.items.forEach(function (it) { if (it._source === "fed" && String(it.id) === String(uId)) it.unread = nextUnread; });
-          renderTimeline();
+          if (!r.ok) return null;
+          return r.json().catch(function () { return {}; });
+        }).then(function (patchData) {
+          if (!patchData) return;
+          syncFedItemUnreadState(uId, nextUnread);
+          if (patchData.counts) {
+            state.sidebarCounts = patchData.counts;
+            renderSidebarNav();
+          }
           loadOwnerSidebarMeta(true);
         }).catch(function () {});
         return;

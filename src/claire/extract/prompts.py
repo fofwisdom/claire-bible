@@ -50,7 +50,7 @@ _MERGED_DOC_CHAR_BUDGET = _SINGLE_DOC_CHAR_BUDGET * 2
 _MERGED_DETAIL_MIN_CHARS = 1000
 
 # 괄호 표기 (owner, 2026-12-10): 초록을 뺀 모든 프롬프트가 같은 규칙을 쓴다. 초록에는 괄호 표현을 쓰지 않는다.
-PARENTHESES_RULE_KO = "괄호 표기: 앞말을 설명하는 소괄호는 문장·제목·목록 어디서나 앞말과 한 칸 띄어 쓴다 (예: '고주파 제어 (high-frequency control)', '512 스텝 (10.24초)'). 닫는 괄호 뒤의 조사는 붙여 쓴다 (예: '오도미터 (odometer)는'). 수식·코드·마크업 문법의 괄호와 원문 고유 표기 (예: 'f(x)', 'Poly(A)')는 바꾸지 않는다."
+PARENTHESES_RULE_KO = "괄호 표기: 앞말을 설명하거나 보충하는 소괄호는 영문 병기·수치·한국어 부연 구분 없이 문장·제목·목록 어디서나 앞말과 한 칸 띄어 쓴다 (예: '고주파 제어 (high-frequency control)', '512 스텝 (10.24초)', '초기 판본 (2010년 기준 제9판)', '두세 페이지 (운이 좋으면 다섯 페이지)를'). 닫는 괄호 뒤의 조사는 붙여 쓴다 (예: '오도미터 (odometer)는'). 수식·코드·마크업 문법의 괄호와 원문 고유 표기 (예: 'f(x)', 'Poly(A)')는 바꾸지 않는다."
 PARENTHESES_RULE_EN = "In Korean text, put one space before an opening parenthesis that explains the preceding word (e.g. '고주파 제어 (high-frequency control)', '512 스텝 (10.24초)'), and attach a particle directly to the closing parenthesis (e.g. '오도미터 (odometer)는'). Leave the parentheses of formulas, code, markup syntax, and source-specific notations (e.g. 'f(x)', 'Poly(A)') as they are."
 PARENTHESES_RULE_SHORT_KO = "설명 괄호는 앞말과 한 칸 띄어 쓴다"
 PARENTHESES_RULE_SHORT_EN = "one space before an explanatory parenthesis"

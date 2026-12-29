@@ -83,7 +83,7 @@
       : opts.dot
         ? `<span class="uh-sb-dot" aria-hidden="true"></span>`
         : "";
-    const railDot = (hasBadge || opts.dot) ? `<span class="uh-sb-rail-dot" aria-hidden="true"></span>` : "";
+    const railDot = ((hasBadge && Boolean(opts.badgeTone)) || opts.dot) ? `<span class="uh-sb-rail-dot" aria-hidden="true"></span>` : "";
     const lead = opts.leadHtml || (opts.icon ? ic(opts.icon) : "");
     return `<button type="button" class="uh-sb-btn" title="${esc(opts.label)}" aria-label="${esc(opts.label)}"${cur}${attrs}>${lead}<span class="uh-sb-label">${esc(opts.label)}</span>${badge}${railDot}</button>`;
   }
@@ -126,8 +126,8 @@
         `<nav class="uh-sb-group" aria-label="${esc(t("home.sidebar.group_timelines"))}">` +
           `<div class="uh-sb-head"><span class="uh-sb-head-label">${esc(t("home.sidebar.group_timelines"))}</span></div>` +
           `<div class="uh-sb-list">` +
-            navBtn({ icon: "home", label: t("home.sidebar.fed_home"), active: activeView === "fed-home", badge: Number(counts.unread) > 0 ? counts.unread : "", badgeTone: "is-unread", attrs: { "data-uh-nav-view": "fed-home" } }) +
-            navBtn({ icon: "user", label: t("home.sidebar.own_posts"), active: activeView === "own-posts", badge: stats.posts > 0 ? stats.posts : "", attrs: { "data-uh-nav-view": "own-posts" } }) +
+            navBtn({ icon: "home", label: t("home.sidebar.fed_home"), active: activeView === "fed-home", attrs: { "data-uh-nav-view": "fed-home" } }) +
+            navBtn({ icon: "user", label: t("home.sidebar.own_posts"), active: activeView === "own-posts", attrs: { "data-uh-nav-view": "own-posts" } }) +
             navBtn({ icon: "comment", label: t("home.sidebar.mentions"), active: activeView === "mentions", badge: Number(counts.unread_mentions) > 0 ? counts.unread_mentions : "", badgeTone: "is-remote", attrs: { "data-uh-nav-view": "mentions" } }) +
             navBtn({ icon: "mail", label: t("home.sidebar.conversations"), active: activeView === "conversations", badge: Number(counts.direct_unread) > 0 ? counts.direct_unread : "", badgeTone: "is-unread", attrs: { "data-uh-nav-view": "conversations" } }) +
             navBtn({ icon: "bookmark", label: t("home.sidebar.bookmarks"), active: activeView === "bookmarks", badge: Number(counts.starred) > 0 ? counts.starred : "", attrs: { "data-uh-nav-view": "bookmarks" } }) +
@@ -142,7 +142,7 @@
       const viewsActive = activeView === "saved" || activeView === "tag";
       const railFlyouts = [
         `<button type="button" class="uh-sb-btn uh-rail-flyout-btn${facetActive ? " is-group-active" : ""}" data-uh-rail-flyout="types" aria-haspopup="menu" title="${esc(t("home.sidebar.rail_types_title"))}" aria-label="${esc(t("home.sidebar.group_types"))}">${ic("filter")}<span class="uh-rail-caret" aria-hidden="true"></span></button>`,
-        `<button type="button" class="uh-sb-btn uh-rail-flyout-btn${activeView === "list" ? " is-group-active" : ""}" data-uh-rail-flyout="lists" aria-haspopup="menu" title="${esc(t("home.sidebar.rail_lists_title"))}" aria-label="${esc(t("home.sidebar.group_lists"))}">${ic("list")}${lists.length ? '<span class="uh-sb-rail-dot" aria-hidden="true"></span>' : ""}<span class="uh-rail-caret" aria-hidden="true"></span></button>`,
+        `<button type="button" class="uh-sb-btn uh-rail-flyout-btn${activeView === "list" ? " is-group-active" : ""}" data-uh-rail-flyout="lists" aria-haspopup="menu" title="${esc(t("home.sidebar.rail_lists_title"))}" aria-label="${esc(t("home.sidebar.group_lists"))}">${ic("list")}${lists.some((lst) => Number((lst && lst.unread_count) || 0) > 0) ? '<span class="uh-sb-rail-dot" aria-hidden="true"></span>' : ""}<span class="uh-rail-caret" aria-hidden="true"></span></button>`,
         `<button type="button" class="uh-sb-btn uh-rail-flyout-btn${viewsActive ? " is-group-active" : ""}" data-uh-rail-flyout="views" aria-haspopup="menu" title="${esc(t("home.sidebar.rail_views_title"))}" aria-label="${esc(t("home.sidebar.group_views"))}">${ic("tag")}<span class="uh-rail-caret" aria-hidden="true"></span></button>`
       ];
       if (quickFollowing.length) {
