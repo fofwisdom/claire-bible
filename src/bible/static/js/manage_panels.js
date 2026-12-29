@@ -387,8 +387,6 @@
     if (!cfg || !target) return;
     const gem = ((cfg.providers || {}).gemini) || {};
     const stt = ((cfg.providers || {}).stt) || {};
-    const routing = cfg.feature_routing || {};
-    const tier = cfg.server_tier || {};
     const gemIds = modelIds(gem.available_models);
 
     const mainSel = target.querySelector('#prov-gemini-model');
@@ -398,15 +396,13 @@
     for (const slot of PROVIDER_SLOTS) {
       const slotSel = target.querySelector(`#prov-route-${slot}-model`);
       if (slotSel) {
-        const cur = slotSel.value !== '' ? slotSel.value : ((routing[slot] || {}).model || '');
-        populateSelectOptions(slotSel, gemIds, cur, followLabel);
+        populateSelectOptions(slotSel, gemIds, slotSel.value, followLabel);
       }
     }
 
     const tierModelSel = target.querySelector('#prov-tier-model');
     if (tierModelSel) {
-      const curTier = tierModelSel.value !== '' ? tierModelSel.value : (tier.model || '');
-      populateSelectOptions(tierModelSel, gemIds, curTier, trKey('console.js.panels.providers.tier.model_default'));
+      populateSelectOptions(tierModelSel, gemIds, tierModelSel.value, trKey('console.js.panels.providers.tier.model_default'));
     }
 
     const sttModels = Array.isArray(stt.available_models) ? stt.available_models.map(String) : [];
@@ -923,6 +919,12 @@
         _provState.config.server_tier = body.tier || _provState.config.server_tier;
         _provState.config.server_tier_configured = Boolean(body.configured);
         _provState.config.server_tier_valid = body.valid !== false;
+        if (body.tier) {
+          if (provSel) provSel.value = String(body.tier.provider || 'none').toLowerCase();
+          if (modelSel) modelSel.value = String(body.tier.model || '');
+          if (effortSel) effortSel.value = String(body.tier.max_effort || 'low').toLowerCase();
+          syncTierModelControls(form);
+        }
         if (reauthBox) reauthBox.hidden = true;
         updateTierBadge(form, _provState.config.server_tier_configured, _provState.config.server_tier_valid);
         refreshProviderStatus();
