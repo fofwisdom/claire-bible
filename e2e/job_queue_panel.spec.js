@@ -209,14 +209,14 @@ async function installQueueRoutes(page, state, impactMap = {}) {
   const retryCalls = [];
   const cancelCalls = [];
   const jobCancelCalls = [];
-  await page.route('**/api/me/ingest-queue', async (route) => {
+  await page.route('**/api/me/job-queue', async (route) => {
     if (route.request().method() !== 'GET') return route.continue();
     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(state) });
   });
-  await page.route('**/api/me/ingest-queue/*/retry', async (route) => {
+  await page.route('**/api/me/job-queue/*/retry', async (route) => {
     if (route.request().method() !== 'POST') return route.continue();
     const url = new URL(route.request().url());
-    const match = url.pathname.match(/\/api\/me\/ingest-queue\/(\d+)\/retry$/);
+    const match = url.pathname.match(/\/api\/me\/job-queue\/(\d+)\/retry$/);
     const inboxId = match ? Number(match[1]) : 0;
     retryCalls.push(inboxId);
     const target = state.items.find((it) => it.inbox_id === inboxId);
@@ -235,10 +235,10 @@ async function installQueueRoutes(page, state, impactMap = {}) {
     recomputeCounts(state);
     return route.fulfill({ status: 202, contentType: 'application/json', body: JSON.stringify({ ok: true, inbox_id: inboxId, status: 'queued' }) });
   });
-  await page.route('**/api/me/ingest-queue/*/cancel', async (route) => {
+  await page.route('**/api/me/job-queue/*/cancel', async (route) => {
     if (route.request().method() !== 'POST') return route.continue();
     const url = new URL(route.request().url());
-    const match = url.pathname.match(/\/api\/me\/ingest-queue\/(\d+)\/cancel$/);
+    const match = url.pathname.match(/\/api\/me\/job-queue\/(\d+)\/cancel$/);
     const inboxId = match ? Number(match[1]) : 0;
     const body = route.request().postDataJSON() || {};
     cancelCalls.push({ inboxId, body });
@@ -291,10 +291,10 @@ async function installQueueRoutes(page, state, impactMap = {}) {
     recomputeCounts(state);
     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, action: target.status === 'done' ? 'purged_document' : 'cancelled', inbox_id: inboxId, tombstone: Boolean(body.tombstone) }) });
   });
-  await page.route('**/api/me/ingest-queue/jobs/*/cancel', async (route) => {
+  await page.route('**/api/me/job-queue/jobs/*/cancel', async (route) => {
     if (route.request().method() !== 'POST') return route.continue();
     const url = new URL(route.request().url());
-    const match = url.pathname.match(/\/api\/me\/ingest-queue\/jobs\/([^/]+)\/cancel$/);
+    const match = url.pathname.match(/\/api\/me\/job-queue\/jobs\/([^/]+)\/cancel$/);
     const jobId = match ? decodeURIComponent(match[1]) : '';
     const body = route.request().postDataJSON() || {};
     jobCancelCalls.push({ jobId, body });
@@ -421,7 +421,7 @@ test('ingest queue panel supports Option A ledger, Option C compact persistence,
   await expect(pop.locator('.qa-row.st-done')).toHaveCount(1);
   await expect(pop.locator('.qa-row.st-error')).toHaveCount(0);
 
-  // Retry failed item inbox_501 from the Errors tab and verify POST /api/me/ingest-queue/501/retry moves it to queued #3.
+  // Retry failed item inbox_501 from the Errors tab and verify POST /api/me/job-queue/501/retry moves it to queued #3.
   await tabs.nth(3).click();
   const retryBtn = pop.locator('.qa-row.st-error .q-btn-danger');
   await expect(retryBtn).toBeVisible();
@@ -602,7 +602,7 @@ test('ingest queue panel supports Stage 1 and Stage 2 cancel and purge flows in 
   await expect(pop).toBeVisible();
   await expect(pop.locator('.qa-row.st-staged')).toHaveCount(0);
 
-  // 3. Done item purge shows Dry-Run impact counts and tombstone checked by default.
+  // 3. Done item purge shows Dry-Run impact counts and tombstone unchecked by default.
   const doneRow = pop.locator('.qa-row.st-done').first();
   await doneRow.locator('[data-queue-action="purge-done"]').click();
   await expect(modal).toBeVisible();
@@ -615,7 +615,8 @@ test('ingest queue panel supports Stage 1 and Stage 2 cancel and purge flows in 
   await expect(impactCells.nth(3)).toHaveText('4');
   await expect(impactCells.nth(4)).toHaveText('2');
   await expect(page.locator('#queue-cancel-warn')).toBeVisible();
-  await expect(tombChk).toBeChecked();
+  await expect(tombChk).not.toBeChecked();
+  await tombChk.check();
   await confirmBtn.click();
   await expect.poll(() => cancelCalls.some((c) => c.inboxId === 500 && c.body.dry_run === false && c.body.tombstone === true)).toBe(true);
   await expect(modal).toBeHidden();
@@ -844,12 +845,88 @@ test('ingest queue panel renders rendition jobs, masked private items, rendition
       can_purge: false,
       cancel_requested: false,
     },
+    {
+      id: 'j_purge_demo',
+      job_kind: 'purge',
+      is_mine: true,
+      owner_username: 'e2eadmin',
+      owner_display_name: 'Admin',
+      status: 'running',
+      order: null,
+      title: 'Purge Demo Document',
+      source: 'web',
+      kb_id: 0,
+      kb_label: '기본',
+      mode: 'provider',
+      stage: 'purge',
+      stage_index: 3,
+      msg: '문서 및 그래프 정리 중…',
+      created_at: now - 8,
+      updated_at: now - 2,
+      document_id: 'doc-purge-demo',
+      doc_url: null,
+      purged_document_ids: ['doc-purge-demo'],
+      can_retry: false,
+      can_cancel: false,
+      can_purge: false,
+      cancel_requested: false,
+    },
+    {
+      id: 'j_regen_demo',
+      job_kind: 'regenerate',
+      is_mine: true,
+      owner_username: 'e2eadmin',
+      owner_display_name: 'Admin',
+      status: 'done',
+      order: null,
+      title: 'Regen Demo Document',
+      source: 'web',
+      kb_id: 0,
+      kb_label: '기본',
+      mode: 'provider',
+      stage: 'done',
+      stage_index: 4,
+      msg: '',
+      created_at: now - 300,
+      updated_at: now - 250,
+      document_id: 'doc-1',
+      doc_url: '/silvercord/23456789abcdefgh',
+      can_retry: false,
+      can_cancel: false,
+      can_purge: false,
+      cancel_requested: false,
+    },
+    {
+      id: 'j_wv_demo',
+      job_kind: 'worldview_judgement',
+      is_mine: true,
+      owner_username: 'e2eadmin',
+      owner_display_name: 'Admin',
+      status: 'done',
+      order: null,
+      title: 'Worldview Demo Document',
+      source: 'web',
+      kb_id: 0,
+      kb_label: '기본',
+      mode: 'provider',
+      stage: 'done',
+      stage_index: 4,
+      msg: '1/1',
+      created_at: now - 320,
+      updated_at: now - 260,
+      document_id: 'doc-1',
+      doc_url: '/silvercord/23456789abcdefgh',
+      can_retry: false,
+      can_cancel: false,
+      can_purge: false,
+      cancel_requested: false,
+    },
   );
   recomputeCounts(state);
 
   const renditionRetryCalls = [];
   const renditionCancelCalls = [];
-  await page.route('**/api/me/ingest-queue/renditions/*/retry', async (route) => {
+  await page.route('**/api/me/job-queue/renditions/*/retry', async (route) => {
     if (route.request().method() !== 'POST') return route.continue();
     const m = new URL(route.request().url()).pathname.match(/\/renditions\/(\d+)\/retry$/);
     const id = m ? Number(m[1]) : 0;
@@ -863,7 +940,7 @@ test('ingest queue panel renders rendition jobs, masked private items, rendition
     recomputeCounts(state);
     return route.fulfill({ status: 202, contentType: 'application/json', body: JSON.stringify({ ok: true, job_id: id, status: 'queued' }) });
   });
-  await page.route('**/api/me/ingest-queue/renditions/*/cancel', async (route) => {
+  await page.route('**/api/me/job-queue/renditions/*/cancel', async (route) => {
     if (route.request().method() !== 'POST') return route.continue();
     const m = new URL(route.request().url()).pathname.match(/\/renditions\/(\d+)\/cancel$/);
     const id = m ? Number(m[1]) : 0;
@@ -911,6 +988,11 @@ test('ingest queue panel renders rendition jobs, masked private items, rendition
   await page.evaluate(() => window.ClaireAppBar?.applyColorScheme?.('light'));
   await page.locator('#queue-view-toggle').click();
   await expect(pop).toHaveAttribute('data-queue-view', 'ledger');
+
+  // Non-ingest job kinds render their localized chip labels cleanly.
+  await expect(pop.locator('.qa-row.st-running', { hasText: 'Purge Demo Document' })).toContainText(/문서 소각|Purge/);
+  await expect(pop.locator('.qa-row.st-done', { hasText: 'Regen Demo Document' })).toContainText(/재생성|Regenerate/);
+  await expect(pop.locator('.qa-row.st-done', { hasText: 'Worldview Demo Document' })).toContainText(/세계관 판정|Worldview judgement/);
 
   // Waiting-parent rendition item shows template chip + waiting_parent badge.
   const waitingRendRow = pop.locator('.qa-row.st-queued', { hasText: '테스트 문서 간결 정리본' });

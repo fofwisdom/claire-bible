@@ -1,11 +1,11 @@
-"""Ingest queue routes for the account owner.
+"""Job queue routes for the account owner.
 
 | Path | Method | Function |
 | :--- | :--- | :--- |
-| ``/api/me/ingest-queue`` | GET, HEAD | Return active slots, queued items, staged items, and recent error or done rows |
-| ``/api/me/ingest-queue/{inbox_id}/retry`` | POST | Put one failed inbox row back into the queue and start retry through the queue coordinator |
-| ``/api/me/ingest-queue/{inbox_id}/cancel`` | POST | Cancel a queued/staged/error inbox item or purge a completed document (supports ``dry_run``) |
-| ``/api/me/ingest-queue/jobs/{job_id}/cancel`` | POST | Request cooperative cancellation (and compensating rollback) for an active running job |
+| ``/api/me/job-queue`` | GET, HEAD | Return active slots, queued items, staged items, and recent error or done rows |
+| ``/api/me/job-queue/{inbox_id}/retry`` | POST | Put one failed inbox row back into the queue and start retry through the queue coordinator |
+| ``/api/me/job-queue/{inbox_id}/cancel`` | POST | Cancel a queued/staged/error inbox item or purge a completed document (supports ``dry_run``) |
+| ``/api/me/job-queue/jobs/{job_id}/cancel`` | POST | Request cooperative cancellation (and compensating rollback) for an active running job |
 """
 
 from __future__ import annotations
@@ -41,28 +41,39 @@ from ..principal import Principal, request_principal
 from ..security import read_json_body
 from .common import AccountsContext, open_db
 
-ME_INGEST_QUEUE_PATH = "/api/me/ingest-queue"
-ME_INGEST_QUEUE_RETRY_PATH = "/api/me/ingest-queue/{inbox_id}/retry"
-ME_INGEST_QUEUE_CANCEL_PATH = "/api/me/ingest-queue/{inbox_id}/cancel"
-ME_INGEST_QUEUE_JOB_CANCEL_PATH = "/api/me/ingest-queue/jobs/{job_id}/cancel"
-ME_INGEST_QUEUE_RENDITION_RETRY_PATH = "/api/me/ingest-queue/renditions/{job_id}/retry"
-ME_INGEST_QUEUE_RENDITION_CANCEL_PATH = "/api/me/ingest-queue/renditions/{job_id}/cancel"
+ME_JOB_QUEUE_PATH = "/api/me/job-queue"
+ME_JOB_QUEUE_RETRY_PATH = "/api/me/job-queue/{inbox_id}/retry"
+ME_JOB_QUEUE_CANCEL_PATH = "/api/me/job-queue/{inbox_id}/cancel"
+ME_JOB_QUEUE_JOB_CANCEL_PATH = "/api/me/job-queue/jobs/{job_id}/cancel"
+ME_JOB_QUEUE_RENDITION_RETRY_PATH = "/api/me/job-queue/renditions/{job_id}/retry"
+ME_JOB_QUEUE_RENDITION_CANCEL_PATH = "/api/me/job-queue/renditions/{job_id}/cancel"
 
 NO_STORE = {"Cache-Control": "no-store"}
 _HISTORY_LIMIT = 12
 _TITLE_MAX_LEN = 120
 _JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_KNOWN_JOB_KINDS = frozenset({"ingest", "rendition", "reingest", "regenerate", "worldview_judgement", "purge"})
+_NON_INGEST_ACTIVE_JOB_KINDS = frozenset({"reingest", "regenerate", "worldview_judgement", "purge"})
 _STAGE_INDEX_MAP: dict[str, int] = {
     "init": 0,
     "fetch": 0,
     "classify_watch": 0,
+    "cancelling": 0,
+    "waiting_parent": 0,
+    "queued": 0,
     "extract": 1,
     "resolve": 2,
     "detail": 3,
     "render_detail": 3,
     "summarize": 3,
+    "purge": 3,
     "done": 4,
 }
+
+
+def _normalize_job_kind(raw: Any) -> str:
+    kind = str(raw or "").strip().lower()
+    return kind if kind in _KNOWN_JOB_KINDS else "ingest"
 _log = logging.getLogger(__name__)
 
 
@@ -352,15 +363,15 @@ def _build_redacted_queue_item(
 ) -> dict[str, Any]:
     """Return a strictly redacted server-wide queue row for an inaccessible private/shared KB."""
     digest = hashlib.sha256(f"{kind}:{raw_id}:{kb_id}".encode("utf-8")).hexdigest()[:12]
-    is_rendition = kind == "rendition"
-    prefix = "rendition" if is_rendition else "ingest"
+    job_kind = _normalize_job_kind(kind)
+    is_rendition = job_kind == "rendition"
     status_suffix = status if status in ("running", "queued", "error", "done") else "queued"
     return {
         "id": f"masked:{digest}",
         "inbox_id": None,
         "rendition_job_id": None,
         "parent_inbox_id": None,
-        "job_kind": "rendition" if is_rendition else "ingest",
+        "job_kind": job_kind,
         "template": None,
         "waiting_parent": bool(is_rendition and stage == "waiting_parent"),
         "redacted": True,
@@ -369,7 +380,7 @@ def _build_redacted_queue_item(
         "owner_display_name": owner_display_name,
         "status": status,
         "order": order,
-        "title": t(f"nav.queue.redacted_{prefix}_{status_suffix}"),
+        "title": t(f"nav.queue.redacted_{job_kind}_{status_suffix}"),
         "source": "private",
         "kb_id": None,
         "kb_label": "",
@@ -396,14 +407,15 @@ def _build_job_item(job: dict[str, Any], *, status: str, kb: KnowledgeBaseInfo |
     kb_id = int(job.get("kb_id") or 0)
     raw_doc_id = job.get("doc_id") or (job.get("result") or {}).get("document_id")
     doc_id = str(raw_doc_id) if raw_doc_id else None
-    job_kind = "rendition" if str(job.get("kind") or "") == "rendition" else "ingest"
+    job_kind = _normalize_job_kind(job.get("kind"))
     template = str(job.get("template")) if (job_kind == "rendition" and job.get("template")) else None
     raw_rid = job.get("rendition_job_id")
     rendition_job_id = int(raw_rid) if raw_rid is not None else None
     raw_iid = job.get("inbox_id")
     parent_inbox_id = int(raw_iid) if (job_kind == "rendition" and raw_iid is not None) else None
-    raw_stage = str(job.get("stage") or ("done" if status == "done" else ("error" if status == "error" else ("detail" if job_kind == "rendition" else "init"))))
-    stage_idx = 4 if status == "done" else _stage_index(raw_stage, fallback=(3 if job_kind == "rendition" else 0))
+    default_running_stage = "detail" if job_kind == "rendition" else ("purge" if job_kind == "purge" else "init")
+    raw_stage = str(job.get("stage") or ("done" if status == "done" else ("error" if status == "error" else default_running_stage)))
+    stage_idx = 4 if status == "done" else _stage_index(raw_stage, fallback=(3 if job_kind in ("rendition", "purge") else 0))
     title = doc_titles.get(doc_id, "") if doc_id else ""
     if not title:
         title = _short_title(job.get("title") or job.get("payload") or job.get("job_id") or "")
@@ -412,11 +424,12 @@ def _build_job_item(job: dict[str, Any], *, status: str, kb: KnowledgeBaseInfo |
     created_at = _float_or_none(job.get("started_at"))
     updated_at = _float_or_none(job.get("updated_at") or job.get("completed_at") or job.get("started_at"))
     can_manage = kb_id in manageable_kb_ids
-    can_cancel = status == "running" and can_manage
-    can_purge = status == "done" and job_kind != "rendition" and doc_id is not None and can_manage and purge_allowed_for_kb
-    doc_url = doc_urls.get(doc_id) if doc_id else None
+    can_cancel = status == "running" and job_kind != "purge" and can_manage
+    can_purge = status == "done" and job_kind == "ingest" and doc_id is not None and can_manage and purge_allowed_for_kb
+    doc_url = doc_urls.get(doc_id) if (doc_id and job_kind != "purge") else None
     if doc_url and job_kind == "rendition" and template and doc_url.startswith("/silvercord/"):
         doc_url = f"{doc_url}/renditions/{template}"
+    purged_document_ids = list((job.get("result") or {}).get("purged_document_ids") or []) if job_kind == "purge" else None
     return {
         "id": job_id,
         "inbox_id": None,
@@ -443,10 +456,62 @@ def _build_job_item(job: dict[str, Any], *, status: str, kb: KnowledgeBaseInfo |
         "updated_at": updated_at,
         "document_id": doc_id,
         "doc_url": doc_url,
+        "purged_document_ids": purged_document_ids,
         "can_retry": False,
         "can_cancel": can_cancel,
         "can_purge": can_purge,
         "cancel_requested": bool(job.get("cancel_requested")) if status == "running" else False,
+        "cancel_queued": False,
+        "claimed_active": False,
+        "claimed_by": None,
+        "lease_expires_at": None,
+    }
+
+
+def _build_purge_op_item(
+    op: dict[str, Any],
+    *,
+    order: int,
+    kb: KnowledgeBaseInfo | None,
+    is_mine: bool,
+    owner_username: str | None = None,
+    owner_display_name: str | None = None,
+) -> dict[str, Any]:
+    kb_id = int(op.get("kb_id") or 0)
+    target_ids = [str(x) for x in op.get("target_ids") or [] if x]
+    queued_at = _float_or_none(op.get("queued_at"))
+    kb_label = scrub_text(kb.label if kb is not None else (op.get("theme_label") or f"KB #{kb_id}"))
+    return {
+        "id": str(op["job_id"]),
+        "inbox_id": None,
+        "rendition_job_id": None,
+        "parent_inbox_id": None,
+        "job_kind": "purge",
+        "template": None,
+        "waiting_parent": False,
+        "redacted": False,
+        "is_mine": is_mine,
+        "owner_username": owner_username,
+        "owner_display_name": owner_display_name,
+        "status": "queued",
+        "order": order,
+        "title": _short_title(op.get("title") or (target_ids[0] if target_ids else op["job_id"])),
+        "source": scrub_text(str(op.get("source") or "web")),
+        "kb_id": kb_id,
+        "kb_label": kb_label,
+        "mode": "provider",
+        "stage": "queued",
+        "stage_index": 0,
+        "msg": "",
+        "created_at": queued_at,
+        "updated_at": queued_at,
+        "document_id": target_ids[0] if len(target_ids) == 1 else None,
+        "doc_url": None,
+        "purged_document_ids": target_ids,
+        "can_retry": False,
+        "can_cancel": False,
+        "can_purge": False,
+        "cancel_requested": False,
         "cancel_queued": False,
         "claimed_active": False,
         "claimed_by": None,
@@ -659,7 +724,8 @@ def _collect_queue_state(ctx: AccountsContext, principal: Principal) -> dict[str
             except sqlite3.OperationalError:
                 pass
 
-        has_pending_ops = bool(cancelling_rows or coordinator.list_pending_cancel_ops() or rendition_running_rows)
+        pending_purge_ops = coordinator.list_pending_purge_ops()
+        has_pending_ops = bool(cancelling_rows or coordinator.list_pending_cancel_ops() or pending_purge_ops or rendition_running_rows)
         history_rows = [*error_rows, *done_rows]
         history_doc_keys = {(int(r["kb_id"]), str(r["document_id"])) for r in history_rows if r["document_id"]}
         history_payloads: dict[int, set[str]] = {}
@@ -669,7 +735,11 @@ def _collect_queue_state(ctx: AccountsContext, principal: Principal) -> dict[str
         dedup_completed_jobs: list[dict[str, Any]] = []
         for job in completed_jobs:
             jkb = int(job.get("kb_id") or 0)
-            if str(job.get("kind") or "") == "rendition":
+            jkind = _normalize_job_kind(job.get("kind"))
+            if jkind == "rendition":
+                continue
+            if jkind in _NON_INGEST_ACTIVE_JOB_KINDS:
+                dedup_completed_jobs.append(job)
                 continue
             jdoc = job.get("doc_id") or (job.get("result") or {}).get("document_id")
             if jdoc and (jkb, str(jdoc)) in history_doc_keys:
@@ -730,8 +800,8 @@ def _collect_queue_state(ctx: AccountsContext, principal: Principal) -> dict[str
                     _build_job_item(job, status="running", kb=kb_obj, is_mine=(jkb in my_kb_ids), manageable_kb_ids=manageable_kb_ids, doc_titles=doc_titles, doc_urls=doc_urls, fallback_index=idx, purge_allowed_for_kb=purge_cache.get(jkb, purge_allowed_global), owner_username=owner_username, owner_display_name=owner_display_name)
                 )
             else:
-                jkind = "rendition" if str(job.get("kind") or "") == "rendition" else "ingest"
-                jstage = str(job.get("stage") or ("detail" if jkind == "rendition" else "init"))
+                jkind = _normalize_job_kind(job.get("kind"))
+                jstage = str(job.get("stage") or ("detail" if jkind == "rendition" else ("purge" if jkind == "purge" else "init")))
                 running_items.append(
                     _build_redacted_queue_item(
                         kind=jkind,
@@ -740,7 +810,7 @@ def _collect_queue_state(ctx: AccountsContext, principal: Principal) -> dict[str
                         status="running",
                         order=None,
                         stage=jstage,
-                        stage_index=_stage_index(jstage, fallback=(3 if jkind == "rendition" else 0)),
+                        stage_index=_stage_index(jstage, fallback=(3 if jkind in ("rendition", "purge") else 0)),
                         created_at=_float_or_none(job.get("started_at")),
                         updated_at=_float_or_none(job.get("updated_at") or job.get("started_at")),
                         owner_username=owner_username,
@@ -772,18 +842,32 @@ def _collect_queue_state(ctx: AccountsContext, principal: Principal) -> dict[str
                     )
                 )
 
-        queued_entries: list[tuple[tuple[int, float, int], str, sqlite3.Row]] = []
+        queued_entries: list[tuple[tuple[int, float, int, str], str, Any]] = []
         for row in cancelling_rows:
-            queued_entries.append(((0, float(row["received_at"] or 0.0), int(row["id"])), "cancelling", row))
+            queued_entries.append(((0, float(row["received_at"] or 0.0), int(row["id"]), ""), "cancelling", row))
+        for op in pending_purge_ops:
+            queued_entries.append(((0, float(op.get("queued_at") or 0.0), 0, str(op.get("job_id") or "")), "purge_op", op))
         for row in queued_rows:
-            queued_entries.append(((1, float(row["received_at"] or 0.0), int(row["id"])), "inbox", row))
+            queued_entries.append(((1, float(row["received_at"] or 0.0), int(row["id"]), ""), "inbox", row))
         for row in rendition_queued_rows:
-            queued_entries.append(((1, float(row["created_at"] or 0.0), int(row["id"])), "rendition", row))
+            queued_entries.append(((1, float(row["created_at"] or 0.0), int(row["id"]), ""), "rendition", row))
         queued_entries.sort(key=lambda item: item[0])
 
         queued_items: list[dict[str, Any]] = []
-        for idx, (_, entry_kind, row) in enumerate(queued_entries):
+        for idx, (_, entry_kind, entry) in enumerate(queued_entries):
             order = idx + 1
+            if entry_kind == "purge_op":
+                pkb = int(entry.get("kb_id") or 0)
+                kb_obj = readable_kbs.get(pkb) or all_kbs.get(pkb)
+                owner_username, owner_display_name = _owner_for_kb(kb_obj, owners)
+                target_ids = [str(x) for x in entry.get("target_ids") or [] if x]
+                first_doc_id = target_ids[0] if target_ids else None
+                if _can_view(pkb, first_doc_id):
+                    queued_items.append(_build_purge_op_item(entry, order=order, kb=kb_obj, is_mine=(pkb in my_kb_ids), owner_username=owner_username, owner_display_name=owner_display_name))
+                else:
+                    queued_items.append(_build_redacted_queue_item(kind="purge", raw_id=entry.get("job_id") or idx, kb_id=pkb, status="queued", order=order, stage="queued", stage_index=0, created_at=_float_or_none(entry.get("queued_at")), updated_at=_float_or_none(entry.get("queued_at")), owner_username=owner_username, owner_display_name=owner_display_name))
+                continue
+            row = entry
             rkb = int(row["kb_id"])
             kb_obj = readable_kbs.get(rkb) or all_kbs.get(rkb)
             owner_username, owner_display_name = _owner_for_kb(kb_obj, owners)
@@ -857,8 +941,9 @@ def _collect_queue_state(ctx: AccountsContext, principal: Principal) -> dict[str
             if _can_view(jkb, raw_doc_id):
                 built_job = _build_job_item(job, status=jstatus, kb=kb_obj, is_mine=(jkb in my_kb_ids), manageable_kb_ids=manageable_kb_ids, doc_titles=doc_titles, doc_urls=doc_urls, fallback_index=idx, purge_allowed_for_kb=purge_cache.get(jkb, purge_allowed_global), owner_username=owner_username, owner_display_name=owner_display_name)
             else:
+                jkind = _normalize_job_kind(job.get("kind"))
                 jstage = "error" if jstatus == "error" else "done"
-                built_job = _build_redacted_queue_item(kind="ingest", raw_id=job.get("job_id") or f"done:{idx}", kb_id=jkb, status=jstatus, order=None, stage=jstage, stage_index=(0 if jstatus == "error" else 4), created_at=_float_or_none(job.get("started_at")), updated_at=_float_or_none(job.get("updated_at") or job.get("completed_at") or job.get("started_at")), owner_username=owner_username, owner_display_name=owner_display_name)
+                built_job = _build_redacted_queue_item(kind=jkind, raw_id=job.get("job_id") or f"done:{idx}", kb_id=jkb, status=jstatus, order=None, stage=jstage, stage_index=(0 if jstatus == "error" else 4), created_at=_float_or_none(job.get("started_at")), updated_at=_float_or_none(job.get("updated_at") or job.get("completed_at") or job.get("started_at")), owner_username=owner_username, owner_display_name=owner_display_name)
             if jstatus == "error":
                 error_history_items.append(built_job)
             else:
@@ -994,7 +1079,7 @@ def _execute_inbox_cancel_dry_run(ctx: AccountsContext, principal: Principal, in
             return 403, {"error": "purge_disabled_by_policy"}
 
         doc_row = conn.execute("SELECT id, claim_token, lease_expires_at, claimed_by_client_id FROM documents WHERE id=? AND kb_id=?", (doc_id, kb_id)).fetchone() if doc_id else None
-        will_queue = bool(coordinator.has_active_ingest_jobs(data_dir) or coordinator.list_pending_cancel_ops())
+        will_queue = bool(coordinator.has_active_jobs(data_dir) or coordinator.list_pending_cancel_ops())
 
         if row_status in ("received", "error", "failed") and (doc_id is None or doc_row is None):
             matched_job_id = _matching_running_job_id(data_dir, kb_id, inbox_id, row, doc_id)
@@ -1146,7 +1231,7 @@ def _execute_inbox_cancel(ctx: AccountsContext, principal: Principal, inbox_id: 
                 lease_out = lease_exp if claimed_active else None
                 if claimed_active and not force:
                     return 409, {"error": "staged_claim_active", "claimed_by": claimed_by, "lease_expires_at": lease_out}
-                if coordinator.has_active_ingest_jobs(data_dir) or coordinator.list_pending_cancel_ops():
+                if coordinator.has_active_jobs(data_dir) or coordinator.list_pending_cancel_ops():
                     cur = conn.execute("UPDATE raw_inbox SET status='cancelling' WHERE id=? AND kb_id=? AND status=?", (inbox_id, kb_id, row_status))
                     conn.commit()
                     if cur.rowcount == 0:
@@ -1169,7 +1254,7 @@ def _execute_inbox_cancel(ctx: AccountsContext, principal: Principal, inbox_id: 
                     conn.execute("DELETE FROM raw_inbox WHERE id=? AND kb_id=?", (inbox_id, kb_id))
                     conn.commit()
                     return 200, {"ok": True, "action": "purged_document", "inbox_id": inbox_id, "document_id": doc_id, "tombstone": tombstone, "stats": {"purged_count": 0, "rolled_back_merges": 0, "pruned_entities": 0, "pruned_relations": 0, "disk_files_unlinked": 0}}
-                if coordinator.has_active_ingest_jobs(data_dir) or coordinator.list_pending_cancel_ops():
+                if coordinator.has_active_jobs(data_dir) or coordinator.list_pending_cancel_ops():
                     cur = conn.execute("UPDATE raw_inbox SET status='cancelling' WHERE id=? AND kb_id=? AND status=?", (inbox_id, kb_id, row_status))
                     conn.commit()
                     if cur.rowcount == 0:
@@ -1342,14 +1427,14 @@ async def _optional_json_body(request: Request) -> dict[str, Any]:
 
 
 def routes(ctx: AccountsContext) -> list[Route]:
-    async def ingest_queue_get(request: Request) -> Response:
+    async def job_queue_get(request: Request) -> Response:
         principal, denied = _owner(request)
         if denied is not None:
             return denied
         state = await asyncio.to_thread(_collect_queue_state, ctx, principal)
         return JSONResponse(state, headers=NO_STORE)
 
-    async def ingest_queue_retry_post(request: Request) -> Response:
+    async def job_queue_retry_post(request: Request) -> Response:
         principal, denied = _owner(request)
         if denied is not None:
             return denied
@@ -1367,7 +1452,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         coordinator.enqueue_retry(db_file=ctx.db_file, kb_settings=kb_settings, kb_id=kb.id, inbox_id=inbox_id, retry_fn=_run_retry_inbox)
         return JSONResponse({"ok": True, "inbox_id": inbox_id, "status": "queued"}, status_code=202, headers=NO_STORE)
 
-    async def ingest_queue_cancel_post(request: Request) -> Response:
+    async def job_queue_cancel_post(request: Request) -> Response:
         principal, denied = _owner(request)
         if denied is not None:
             return denied
@@ -1386,7 +1471,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             return _not_found_no_store()
         return JSONResponse(payload, status_code=status_code, headers=NO_STORE)
 
-    async def ingest_queue_job_cancel_post(request: Request) -> Response:
+    async def job_queue_job_cancel_post(request: Request) -> Response:
         principal, denied = _owner(request)
         if denied is not None:
             return denied
@@ -1402,7 +1487,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             return _not_found_no_store()
         return JSONResponse(payload, status_code=status_code, headers=NO_STORE)
 
-    async def ingest_queue_rendition_retry_post(request: Request) -> Response:
+    async def job_queue_rendition_retry_post(request: Request) -> Response:
         principal, denied = _owner(request)
         if denied is not None:
             return denied
@@ -1426,7 +1511,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         )
         return JSONResponse({"ok": True, "rendition_job_id": job_id, "status": "queued"}, status_code=202, headers=NO_STORE)
 
-    async def ingest_queue_rendition_cancel_post(request: Request) -> Response:
+    async def job_queue_rendition_cancel_post(request: Request) -> Response:
         principal, denied = _owner(request)
         if denied is not None:
             return denied
@@ -1439,10 +1524,10 @@ def routes(ctx: AccountsContext) -> list[Route]:
         return JSONResponse(payload, status_code=status_code, headers=NO_STORE)
 
     return [
-        Route(ME_INGEST_QUEUE_PATH, ingest_queue_get, methods=["GET", "HEAD"]),
-        Route(ME_INGEST_QUEUE_RETRY_PATH, ingest_queue_retry_post, methods=["POST"]),
-        Route(ME_INGEST_QUEUE_CANCEL_PATH, ingest_queue_cancel_post, methods=["POST"]),
-        Route(ME_INGEST_QUEUE_JOB_CANCEL_PATH, ingest_queue_job_cancel_post, methods=["POST"]),
-        Route(ME_INGEST_QUEUE_RENDITION_RETRY_PATH, ingest_queue_rendition_retry_post, methods=["POST"]),
-        Route(ME_INGEST_QUEUE_RENDITION_CANCEL_PATH, ingest_queue_rendition_cancel_post, methods=["POST"]),
+        Route(ME_JOB_QUEUE_PATH, job_queue_get, methods=["GET", "HEAD"]),
+        Route(ME_JOB_QUEUE_RETRY_PATH, job_queue_retry_post, methods=["POST"]),
+        Route(ME_JOB_QUEUE_CANCEL_PATH, job_queue_cancel_post, methods=["POST"]),
+        Route(ME_JOB_QUEUE_JOB_CANCEL_PATH, job_queue_job_cancel_post, methods=["POST"]),
+        Route(ME_JOB_QUEUE_RENDITION_RETRY_PATH, job_queue_rendition_retry_post, methods=["POST"]),
+        Route(ME_JOB_QUEUE_RENDITION_CANCEL_PATH, job_queue_rendition_cancel_post, methods=["POST"]),
     ]

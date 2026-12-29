@@ -690,7 +690,7 @@
 
 ### 14.4 Account support bundle
 
-- **[코드]** `create_account_support_bundle` puts in: an account summary without secrets, the owned themes and counts, the ingest queue summary and failed items of owned themes, provider telemetry of owned documents, an optional tracked note or document of the account with its trail ([TELEMETRY.md](TELEMETRY.md) §3.8; a link to an item of another account is refused), and the build identity.
+- **[코드]** `create_account_support_bundle` puts in: an account summary without secrets, the owned themes and counts, the job queue summary and failed items of owned themes, provider telemetry of owned documents, an optional tracked note or document of the account with its trail ([TELEMETRY.md](TELEMETRY.md) §3.8; a link to an item of another account is refused), and the build identity.
 - **[코드]** It does not put in: host, mount, or storage diagnostics, configuration values, log files, OAuth records, MCP records other than the calls of the tracked document, data of other accounts, document or note bodies, or secrets.
 - **[코드]** An account can have 5 active bundles (`MAX_ACTIVE_ACCOUNT_BUNDLES`). A bundle expires after 6 hours (`SUPPORT_BUNDLE_TTL_SECONDS` in `src/claire/ops/support_bundle.py`). The administrator makes a server bundle on the same page (`scope` `server`); `POST /support/bundle` stays for the Telegram delegation.
 

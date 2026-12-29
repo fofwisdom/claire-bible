@@ -101,7 +101,7 @@ Development computer (16 cores; about 2.5 to 3 times faster than the production 
 | `GET /@{username}/documents?limit=31…` | 12 | 6.7 |
 | `GET /@{username}/home-profile` | 13.3 | 6.7 |
 | `GET /@{username}/home-timeline` | 7.6 | 3.3 |
-| `GET /api/me/ingest-queue` | 9.3 | 4.1 |
+| `GET /api/me/job-queue` | 9.3 | 4.1 |
 | `GET /api/v1/kbs/{kb}/graph` (2.17 MB JSON) | 241 | 10.6 (177 KB gzip); 110 for the first request after a DB change |
 | A 3 ms request on a connection that is in use | 48 | 4 |
 

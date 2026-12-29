@@ -64,6 +64,7 @@
 .claire-tags { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 
 .claire-note { border: 1px solid var(--border); border-left-width: 3px; border-radius: 6px; padding: 9px 12px; font-size: 12.5px; background: var(--panel-bg); display: flex; align-items: flex-start; gap: 8px; flex-wrap: wrap; justify-content: space-between; }
+.claire-note[hidden] { display: none; }
 .claire-note.ok { border-left-color: var(--ok); background: var(--ok-bg); }
 .claire-note.warn { border-left-color: var(--warn); background: var(--warn-bg); }
 .claire-note.rem { border-left-color: var(--remote); background: var(--remote-bg); }

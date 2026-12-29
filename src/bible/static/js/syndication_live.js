@@ -3104,8 +3104,8 @@
           if (payloadEl) payloadEl.value = "";
           if (data.document_id && !data.staged) state.selectedDocId = data.document_id;
           ticker(baseMsg);
-          if (window.ClaireAppBar && typeof window.ClaireAppBar.refreshIngestQueue === "function") {
-            window.ClaireAppBar.refreshIngestQueue();
+          if (window.ClaireAppBar && typeof window.ClaireAppBar.refreshJobQueue === "function") {
+            window.ClaireAppBar.refreshJobQueue();
           }
           await syncLiveThemeDb();
         }

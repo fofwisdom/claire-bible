@@ -3273,12 +3273,14 @@ test('WebUI purge menu and command palette dry-run and purge a document for owne
   await expect(page.locator('#dedupbtn')).toHaveCount(0);
   await expect(page.locator('#purgebtn')).toBeVisible();
 
-  // 2. Click #purgebtn -> #modal-purge opens with #purgetarget pre-filled with doc-1.
+  // 2. Click #purgebtn -> #modal-purge opens with #purgetarget pre-filled with doc-1, tombstone unchecked, and no unguarded execute button before dry-run.
   await page.locator('#purgebtn').click();
   const modal = page.locator('dialog#modal-purge');
   await expect(modal).toBeVisible();
   const targetInput = modal.locator('#purgetarget');
   await expect(targetInput).toHaveValue('doc-1');
+  await expect(modal.locator('#purgetombstone')).not.toBeChecked();
+  await expect(modal.locator('.claire-dialog-foot button').filter({ hasText: '소각 실행' })).toHaveCount(0);
 
   // 3. Dry-run with a non-matching target shows an error without expiring owner session.
   await targetInput.fill('no-such-doc-purge-test');
@@ -3286,25 +3288,39 @@ test('WebUI purge menu and command palette dry-run and purge a document for owne
   await expect(modal.locator('#purgeresult')).toContainText('소각 처리 실패');
   expect(await page.evaluate(() => window.claireDebug?.authScope)).toBe('owner');
 
-  // 4. Dry-run on doc-purge-1 lists the target and shows the confirmation run button.
+  // 4. Dry-run on doc-purge-1 lists the target and shows the confirmation run button; editing target clears prior dry-run result.
   await targetInput.fill('doc-purge-1');
   await modal.locator('.claire-dialog-foot button').filter({ hasText: '영향 분석' }).click();
   await expect(modal.locator('#purgeresult')).toContainText('소각 대상 테스트 문서');
   await expect(modal.locator('#purgeresult')).toContainText('doc-purge-1');
+  await targetInput.fill('doc-purge-1-changed');
+  await expect(modal.locator('#purgeresult')).toHaveText('');
+  await targetInput.fill('doc-purge-1');
+  await modal.locator('.claire-dialog-foot button').filter({ hasText: '영향 분석' }).click();
+  await expect(modal.locator('#purgeresult')).toContainText('소각 대상 테스트 문서');
 
-  // 5. Accept confirmation dialog, execute purge, verify completion and removal from backend.
+  // 5. Accept confirmation dialog, enqueue background purge -> modal closes immediately and backend removes doc-purge-1.
   page.once('dialog', dialog => dialog.accept());
   await modal.locator('#purgeresult button').filter({ hasText: '소각 실행' }).click();
-  await expect(modal.locator('#purgeresult')).toContainText('영구 소각 완료');
-  const docsResp = await page.evaluate(() => {
-    const base = document.querySelector('meta[name="claire-api-base"]')?.content || '/';
-    return fetch(base + 'documents?id=doc-purge-1').then(r => r.json());
-  });
-  expect(docsResp.documents).toEqual([]);
-
-  // 6. Close modal and open purge again via the command palette (Ctrl+K).
-  await page.keyboard.press('Escape');
   await expect(modal).toBeHidden();
+  await expect.poll(async () => {
+    const docsResp = await page.evaluate(() => {
+      const base = document.querySelector('meta[name="claire-api-base"]')?.content || '/';
+      return fetch(base + 'documents?id=doc-purge-1').then(r => r.json());
+    });
+    return docsResp.documents;
+  }).toEqual([]);
+
+  // 6. Open #modal-ingest in personal KB and verify no empty green .claire-note box is visible.
+  await page.locator('#addbtn').click();
+  await page.locator('#pop-ingest-menu [data-ingest-cmd="ingest"]').click();
+  const ingestModal = page.locator('dialog#modal-ingest');
+  await expect(ingestModal).toBeVisible();
+  await expect(ingestModal.locator('.claire-note:visible')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(ingestModal).toBeHidden();
+
+  // 7. Open purge again via the command palette (Ctrl+K).
   await page.keyboard.press('Control+k');
   const palette = page.locator('#cmdpalette');
   await expect(palette).toBeVisible();

@@ -495,6 +495,7 @@ def active_job(
     inbox_id: int | None = None,
     rendition_job_id: int | None = None,
     template: str | None = None,
+    job_id: str | None = None,
 ) -> Iterator[JobHandle]:
     """멀티 슬롯 활성 작업 컨텍스트 관리자.
 
@@ -520,7 +521,7 @@ def active_job(
         return
 
     _local.depth = 1
-    job_id = f"j_{secrets.token_hex(4)}"
+    job_id = job_id if (job_id and _is_valid_job_id(job_id)) else f"j_{secrets.token_hex(4)}"
     clean_payload = re.sub(r"\s+", " ", (payload or "")).strip()
     short_title = title or (clean_payload[:80] + "…" if len(clean_payload) > 80 else clean_payload)
     if account_id is None:
@@ -533,9 +534,19 @@ def active_job(
             pass
     now = time.time()
     is_rendition = kind == "rendition"
-    default_msg = (
-        f"{template} 정리본 생성 중…" if (is_rendition and template) else "원문 분석 및 엔티티 대조 준비 중…"
-    )
+    is_purge = kind == "purge"
+    if is_purge:
+        default_msg = "문서 소각 준비 중…"
+        initial_stage = "purge"
+        stages = ["purge", "done"]
+    elif is_rendition:
+        default_msg = f"{template} 정리본 생성 중…" if template else "원문 분석 및 엔티티 대조 준비 중…"
+        initial_stage = "detail"
+        stages = ["detail", "done"]
+    else:
+        default_msg = "원문 분석 및 엔티티 대조 준비 중…"
+        initial_stage = "init"
+        stages = ["fetch", "extract", "resolve", "detail", "done"]
     state = {
         "active": True,
         "job_id": job_id,
@@ -550,8 +561,8 @@ def active_job(
         "template": template,
         "doc_id": doc_id,
         "title": short_title,
-        "stage": "detail" if is_rendition else "init",
-        "stages": ["detail", "done"] if is_rendition else ["fetch", "extract", "resolve", "detail", "done"],
+        "stage": initial_stage,
+        "stages": stages,
         "msg": default_msg,
         "events": [],
         "counts": empty_job_counts(),

@@ -481,7 +481,7 @@ def test_purge_document_cascade_two_phase_prefilter_and_counts(tmp_path: Path, m
 
 
 def test_queue_coordinator_defers_purge_while_active_and_caps_retries(tmp_path: Path) -> None:
-    """Verify IngestQueueCoordinator defers purges behind active jobs and caps retry concurrency."""
+    """Verify JobQueueCoordinator defers purges behind active jobs and caps retry concurrency."""
     db_file = tmp_path / "claire.db"
     data_dir = tmp_path / "data"
     data_dir.mkdir(parents=True, exist_ok=True)

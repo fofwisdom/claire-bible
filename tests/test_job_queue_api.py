@@ -1,4 +1,4 @@
-"""Tests for the account ingest queue routes (/api/me/ingest-queue*)."""
+"""Tests for the account ingest queue routes (/api/me/job-queue*)."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 from starlette.testclient import TestClient
 
-from claire.api.accounts_routes import ingest_queue
+from claire.api.accounts_routes import job_queue as ingest_queue
 from claire.api.server import create_app
 from claire.core.config import Settings
 from claire.ingest.active import _MAX_EXPENSIVE_JOBS
@@ -237,9 +237,9 @@ def test_ingest_queue_auth_visibility_and_scrubbing(tmp_path: Path) -> None:
 
     with TestClient(world.app, base_url=PUBLIC_URL, follow_redirects=False) as client:
         # Anonymous and non-owner credentials must be rejected.
-        assert client.get("/api/me/ingest-queue").status_code == 404
-        assert client.get("/api/me/ingest-queue", headers={"Authorization": f"Bearer {world.alice_write}"}).status_code == 404
-        head_resp = client.head("/api/me/ingest-queue", headers=_session_headers(world.alice_token))
+        assert client.get("/api/me/job-queue").status_code == 404
+        assert client.get("/api/me/job-queue", headers={"Authorization": f"Bearer {world.alice_write}"}).status_code == 404
+        head_resp = client.head("/api/me/job-queue", headers=_session_headers(world.alice_token))
         assert head_resp.status_code == 200
         assert head_resp.headers["cache-control"] == "no-store"
 
@@ -247,7 +247,7 @@ def test_ingest_queue_auth_visibility_and_scrubbing(tmp_path: Path) -> None:
         # - own KBs & active shared KBs unmasked (is_mine=True only on own KBs),
         # - other users' public KBs unmasked (excluding hidden docs),
         # - private KBs & hidden docs strictly masked with public owner username preserved.
-        resp = client.get("/api/me/ingest-queue", headers=_session_headers(world.alice_token))
+        resp = client.get("/api/me/job-queue", headers=_session_headers(world.alice_token))
         assert resp.status_code == 200
         assert resp.headers["cache-control"] == "no-store"
         body = resp.json()
@@ -361,7 +361,7 @@ def test_ingest_queue_auth_visibility_and_scrubbing(tmp_path: Path) -> None:
         assert not any(it["kb_id"] == world.bob_kb_id for it in items)
 
         # Admin sees all KBs server-wide unmasked, with ownership metadata preserved.
-        admin_resp = client.get("/api/me/ingest-queue", headers=_session_headers(world.admin_token))
+        admin_resp = client.get("/api/me/job-queue", headers=_session_headers(world.admin_token))
         assert admin_resp.status_code == 200
         admin_body = admin_resp.json()
         assert admin_body["busy_slots"] == 2
@@ -407,7 +407,7 @@ def test_ingest_queue_history_cap_and_stage_mapping(tmp_path: Path) -> None:
         )
 
     with TestClient(world.app, base_url=PUBLIC_URL, follow_redirects=False) as client:
-        resp = client.get("/api/me/ingest-queue", headers=_session_headers(world.alice_token))
+        resp = client.get("/api/me/job-queue", headers=_session_headers(world.alice_token))
         assert resp.status_code == 200
         body = resp.json()
         assert body["counts"]["error"] == 12
@@ -443,18 +443,18 @@ def test_ingest_queue_retry_auth_conflict_and_background_dispatch(tmp_path: Path
 
     with TestClient(world.app, base_url=PUBLIC_URL, follow_redirects=False) as client:
         # Anonymous, bad id, and cross-account retry all hide existence with 404.
-        assert client.post(f"/api/me/ingest-queue/{alice_err_id}/retry").status_code == 404
-        assert client.post("/api/me/ingest-queue/notanint/retry", headers=_session_headers(world.alice_token)).status_code == 404
-        assert client.post("/api/me/ingest-queue/999999/retry", headers=_session_headers(world.alice_token)).status_code == 404
-        assert client.post(f"/api/me/ingest-queue/{bob_err_id}/retry", headers=_session_headers(world.alice_token)).status_code == 404
+        assert client.post(f"/api/me/job-queue/{alice_err_id}/retry").status_code == 404
+        assert client.post("/api/me/job-queue/notanint/retry", headers=_session_headers(world.alice_token)).status_code == 404
+        assert client.post("/api/me/job-queue/999999/retry", headers=_session_headers(world.alice_token)).status_code == 404
+        assert client.post(f"/api/me/job-queue/{bob_err_id}/retry", headers=_session_headers(world.alice_token)).status_code == 404
 
         # Non-error/failed row returns 409.
-        conflict = client.post(f"/api/me/ingest-queue/{alice_done_id}/retry", headers=_session_headers(world.alice_token))
+        conflict = client.post(f"/api/me/job-queue/{alice_done_id}/retry", headers=_session_headers(world.alice_token))
         assert conflict.status_code == 409
         assert conflict.headers["cache-control"] == "no-store"
 
         # Valid retry updates DB immediately to received and returns 202.
-        ok = client.post(f"/api/me/ingest-queue/{alice_err_id}/retry", headers=_session_headers(world.alice_token))
+        ok = client.post(f"/api/me/job-queue/{alice_err_id}/retry", headers=_session_headers(world.alice_token))
         assert ok.status_code == 202
         assert ok.headers["cache-control"] == "no-store"
         assert ok.json() == {"ok": True, "inbox_id": alice_err_id, "status": "queued"}
@@ -496,7 +496,7 @@ def test_ingest_queue_retry_records_error_when_background_task_raises(tmp_path: 
     monkeypatch.setattr(ingest_queue, "IngestService", _FailingService)
 
     with TestClient(world.app, base_url=PUBLIC_URL, follow_redirects=False) as client:
-        resp = client.post(f"/api/me/ingest-queue/{inbox_id}/retry", headers=_session_headers(world.alice_token))
+        resp = client.post(f"/api/me/job-queue/{inbox_id}/retry", headers=_session_headers(world.alice_token))
         assert resp.status_code == 202
         assert failed.wait(timeout=3.0)
         deadline = time.monotonic() + 3.0
@@ -557,7 +557,7 @@ def test_ingest_queue_get_includes_cancel_purge_and_claim_metadata(tmp_path: Pat
     )
 
     with TestClient(world.app, base_url=PUBLIC_URL, follow_redirects=False) as client:
-        resp = client.get("/api/me/ingest-queue", headers=_session_headers(world.alice_token))
+        resp = client.get("/api/me/job-queue", headers=_session_headers(world.alice_token))
         assert resp.status_code == 200
         body = resp.json()
         assert body["purge_allowed"] is True
@@ -608,12 +608,12 @@ def test_ingest_queue_cancel_inbox_and_purge_document_flow(tmp_path: Path) -> No
 
     with TestClient(world.app, base_url=PUBLIC_URL, follow_redirects=False) as client:
         # Auth & existence hiding.
-        assert client.post(f"/api/me/ingest-queue/{q_id}/cancel", json={}).status_code == 404
-        assert client.post(f"/api/me/ingest-queue/{bob_id}/cancel", headers=_session_headers(world.alice_token), json={}).status_code == 404
-        assert client.post("/api/me/ingest-queue/bad/cancel", headers=_session_headers(world.alice_token), json={}).status_code == 404
+        assert client.post(f"/api/me/job-queue/{q_id}/cancel", json={}).status_code == 404
+        assert client.post(f"/api/me/job-queue/{bob_id}/cancel", headers=_session_headers(world.alice_token), json={}).status_code == 404
+        assert client.post("/api/me/job-queue/bad/cancel", headers=_session_headers(world.alice_token), json={}).status_code == 404
 
         # Running match returns 409 item_currently_running.
-        conflict_run = client.post(f"/api/me/ingest-queue/{run_id}/cancel", headers=_session_headers(world.alice_token), json={})
+        conflict_run = client.post(f"/api/me/job-queue/{run_id}/cancel", headers=_session_headers(world.alice_token), json={})
         assert conflict_run.status_code == 409
         assert conflict_run.json()["error"] == "item_currently_running"
         assert conflict_run.json()["job_id"] == "j_inflight"
@@ -626,43 +626,43 @@ def test_ingest_queue_cancel_inbox_and_purge_document_flow(tmp_path: Path) -> No
         )
 
         # Queued dry_run and execute (unlinks safe raw file).
-        q_dry = client.post(f"/api/me/ingest-queue/{q_id}/cancel", headers=_session_headers(world.alice_token), json={"dry_run": True})
+        q_dry = client.post(f"/api/me/job-queue/{q_id}/cancel", headers=_session_headers(world.alice_token), json={"dry_run": True})
         assert q_dry.status_code == 200
         assert q_dry.json()["mode"] == "inbox_cancel"
         assert q_dry.json()["disk_files_count"] == 1
         assert raw_file.exists()
 
-        q_exec = client.post(f"/api/me/ingest-queue/{q_id}/cancel", headers=_session_headers(world.alice_token), json={})
+        q_exec = client.post(f"/api/me/job-queue/{q_id}/cancel", headers=_session_headers(world.alice_token), json={})
         assert q_exec.status_code == 200
         assert q_exec.json() == {"ok": True, "action": "cancelled", "inbox_id": q_id, "tombstone": False}
         assert not raw_file.exists()
 
         # Error cancel with tombstone=True writes purged_tombstones.
-        e_exec = client.post(f"/api/me/ingest-queue/{err_id}/cancel", headers=_session_headers(world.alice_token), json={"tombstone": True})
+        e_exec = client.post(f"/api/me/job-queue/{err_id}/cancel", headers=_session_headers(world.alice_token), json={"tombstone": True})
         assert e_exec.status_code == 200
         assert e_exec.json()["tombstone"] is True
 
         # Staged with active lease returns 409 unless force=True.
-        s_dry = client.post(f"/api/me/ingest-queue/{staged_id}/cancel", headers=_session_headers(world.alice_token), json={"dry_run": True})
+        s_dry = client.post(f"/api/me/job-queue/{staged_id}/cancel", headers=_session_headers(world.alice_token), json={"dry_run": True})
         assert s_dry.status_code == 200
         assert s_dry.json()["mode"] == "staged_cancel"
         assert s_dry.json()["claimed_active"] is True
 
-        s_blocked = client.post(f"/api/me/ingest-queue/{staged_id}/cancel", headers=_session_headers(world.alice_token), json={})
+        s_blocked = client.post(f"/api/me/job-queue/{staged_id}/cancel", headers=_session_headers(world.alice_token), json={})
         assert s_blocked.status_code == 409
         assert s_blocked.json()["error"] == "staged_claim_active"
 
-        s_forced = client.post(f"/api/me/ingest-queue/{staged_id}/cancel", headers=_session_headers(world.alice_token), json={"force": True, "tombstone": False})
+        s_forced = client.post(f"/api/me/job-queue/{staged_id}/cancel", headers=_session_headers(world.alice_token), json={"force": True, "tombstone": False})
         assert s_forced.status_code == 200
         assert s_forced.json()["action"] == "purged_staged"
 
         # Done document dry_run and purge.
-        d_dry = client.post(f"/api/me/ingest-queue/{done_id}/cancel", headers=_session_headers(world.alice_token), json={"dry_run": True, "tombstone": True})
+        d_dry = client.post(f"/api/me/job-queue/{done_id}/cancel", headers=_session_headers(world.alice_token), json={"dry_run": True, "tombstone": True})
         assert d_dry.status_code == 200
         assert d_dry.json()["mode"] == "document_purge"
         assert d_dry.json()["purged_count"] == 1
 
-        d_exec = client.post(f"/api/me/ingest-queue/{done_id}/cancel", headers=_session_headers(world.alice_token), json={"tombstone": True})
+        d_exec = client.post(f"/api/me/job-queue/{done_id}/cancel", headers=_session_headers(world.alice_token), json={"tombstone": True})
         assert d_exec.status_code == 200
         assert d_exec.json()["action"] == "purged_document"
         assert d_exec.json()["stats"]["purged_count"] == 1
@@ -710,24 +710,24 @@ def test_ingest_queue_cancel_and_jobs_cancel_policy_and_running_marker(tmp_path:
 
     with TestClient(world.app, base_url=PUBLIC_URL, follow_redirects=False) as client:
         # In append_only mode, purge_allowed is False; tombstone/document purges return 403, while tombstone=False queued cancel succeeds.
-        assert client.get("/api/me/ingest-queue", headers=_session_headers(world.alice_token)).json()["purge_allowed"] is False
-        assert client.post(f"/api/me/ingest-queue/{q_id}/cancel", headers=_session_headers(world.alice_token), json={"tombstone": True}).status_code == 403
-        assert client.post(f"/api/me/ingest-queue/{done_id}/cancel", headers=_session_headers(world.alice_token), json={"dry_run": True}).status_code == 403
-        assert client.post(f"/api/me/ingest-queue/{q_id}/cancel", headers=_session_headers(world.alice_token), json={"tombstone": False}).status_code == 200
+        assert client.get("/api/me/job-queue", headers=_session_headers(world.alice_token)).json()["purge_allowed"] is False
+        assert client.post(f"/api/me/job-queue/{q_id}/cancel", headers=_session_headers(world.alice_token), json={"tombstone": True}).status_code == 403
+        assert client.post(f"/api/me/job-queue/{done_id}/cancel", headers=_session_headers(world.alice_token), json={"dry_run": True}).status_code == 403
+        assert client.post(f"/api/me/job-queue/{q_id}/cancel", headers=_session_headers(world.alice_token), json={"tombstone": False}).status_code == 200
 
         # Running job cancel checks auth, bad id, policy, finished 409, and active 202.
         client.cookies.clear()
-        assert client.post("/api/me/ingest-queue/jobs/j_alice_live/cancel", headers={"Origin": PUBLIC_URL}, json={}).status_code == 404
-        assert client.post("/api/me/ingest-queue/jobs/bad.id/cancel", headers=_session_headers(world.alice_token), json={}).status_code == 404
-        assert client.post("/api/me/ingest-queue/jobs/j_missing/cancel", headers=_session_headers(world.alice_token), json={}).status_code == 404
-        assert client.post("/api/me/ingest-queue/jobs/j_bob_live/cancel", headers=_session_headers(world.alice_token), json={}).status_code == 404
-        assert client.post("/api/me/ingest-queue/jobs/j_alice_live/cancel", headers=_session_headers(world.alice_token), json={"tombstone": True}).status_code == 403
+        assert client.post("/api/me/job-queue/jobs/j_alice_live/cancel", headers={"Origin": PUBLIC_URL}, json={}).status_code == 404
+        assert client.post("/api/me/job-queue/jobs/bad.id/cancel", headers=_session_headers(world.alice_token), json={}).status_code == 404
+        assert client.post("/api/me/job-queue/jobs/j_missing/cancel", headers=_session_headers(world.alice_token), json={}).status_code == 404
+        assert client.post("/api/me/job-queue/jobs/j_bob_live/cancel", headers=_session_headers(world.alice_token), json={}).status_code == 404
+        assert client.post("/api/me/job-queue/jobs/j_alice_live/cancel", headers=_session_headers(world.alice_token), json={"tombstone": True}).status_code == 403
 
-        fin_resp = client.post("/api/me/ingest-queue/jobs/j_alice_finished/cancel", headers=_session_headers(world.alice_token), json={})
+        fin_resp = client.post("/api/me/job-queue/jobs/j_alice_finished/cancel", headers=_session_headers(world.alice_token), json={})
         assert fin_resp.status_code == 409
         assert fin_resp.json()["error"] == "job_already_finished"
 
-        ok_resp = client.post("/api/me/ingest-queue/jobs/j_alice_live/cancel", headers=_session_headers(world.alice_token), json={})
+        ok_resp = client.post("/api/me/job-queue/jobs/j_alice_live/cancel", headers=_session_headers(world.alice_token), json={})
         assert ok_resp.status_code == 202
         assert ok_resp.headers["cache-control"] == "no-store"
         assert ok_resp.json() == {"ok": True, "action": "cancel_requested", "job_id": "j_alice_live", "tombstone": False}
@@ -753,11 +753,11 @@ def test_ingest_queue_cancel_queues_when_active_job_running_and_drains_after(tmp
     op_file = world.data_dir / "queue_ops" / f"cancel_{err_doc_inbox_id}.json"
 
     with TestClient(world.app, base_url=PUBLIC_URL, follow_redirects=False) as client:
-        dry_resp = client.post(f"/api/me/ingest-queue/{err_doc_inbox_id}/cancel", headers=_session_headers(world.alice_token), json={"dry_run": True, "tombstone": False})
+        dry_resp = client.post(f"/api/me/job-queue/{err_doc_inbox_id}/cancel", headers=_session_headers(world.alice_token), json={"dry_run": True, "tombstone": False})
         assert dry_resp.status_code == 200
         assert dry_resp.json()["will_queue"] is True
 
-        exec_resp = client.post(f"/api/me/ingest-queue/{err_doc_inbox_id}/cancel", headers=_session_headers(world.alice_token), json={"tombstone": False})
+        exec_resp = client.post(f"/api/me/job-queue/{err_doc_inbox_id}/cancel", headers=_session_headers(world.alice_token), json={"tombstone": False})
         assert exec_resp.status_code == 202
         exec_body = exec_resp.json()
         assert exec_body["ok"] is True
@@ -771,7 +771,7 @@ def test_ingest_queue_cancel_queues_when_active_job_running_and_drains_after(tmp
         finally:
             check_conn.close()
 
-        get_resp = client.get("/api/me/ingest-queue", headers=_session_headers(world.alice_token))
+        get_resp = client.get("/api/me/job-queue", headers=_session_headers(world.alice_token))
         assert get_resp.status_code == 200
         queued_item = next(it for it in get_resp.json()["items"] if it["inbox_id"] == err_doc_inbox_id)
         assert queued_item["status"] == "queued"
@@ -780,8 +780,8 @@ def test_ingest_queue_cancel_queues_when_active_job_running_and_drains_after(tmp
         assert queued_item["can_cancel"] is False
         assert queued_item["can_retry"] is False
 
-        assert client.post(f"/api/me/ingest-queue/{err_doc_inbox_id}/retry", headers=_session_headers(world.alice_token)).status_code == 409
-        dup_resp = client.post(f"/api/me/ingest-queue/{err_doc_inbox_id}/cancel", headers=_session_headers(world.alice_token), json={})
+        assert client.post(f"/api/me/job-queue/{err_doc_inbox_id}/retry", headers=_session_headers(world.alice_token)).status_code == 409
+        dup_resp = client.post(f"/api/me/job-queue/{err_doc_inbox_id}/cancel", headers=_session_headers(world.alice_token), json={})
         assert dup_resp.status_code == 409
         assert dup_resp.json()["error"] == "cancel_already_queued"
 
@@ -819,10 +819,124 @@ def test_ingest_queue_get_succeeds_readonly_under_concurrent_write_lock(tmp_path
     try:
         lock_conn.execute("BEGIN IMMEDIATE")
         with TestClient(world.app, base_url=PUBLIC_URL, follow_redirects=False) as client:
-            resp = client.get("/api/me/ingest-queue", headers=_session_headers(world.alice_token))
+            resp = client.get("/api/me/job-queue", headers=_session_headers(world.alice_token))
             assert resp.status_code == 200
             assert any(it["document_id"] == "doc-lock-read" for it in resp.json()["items"])
         lock_conn.commit()
     finally:
         lock_conn.close()
+
+
+def test_background_document_purge_runs_via_job_queue_and_preserves_tombstone(tmp_path: Path) -> None:
+    world = _make_world(tmp_path)
+    now = time.time()
+    conn = dbm.connect_existing(world.db_file)
+    try:
+        _insert_doc(conn, doc_id="doc-bg-purge-1", kb_id=world.alice_kb_id, title="Background Purge Doc")
+        conn.commit()
+    finally:
+        conn.close()
+
+    # Keep an active job so the purge stays queued briefly before executing.
+    _write_job_file(
+        world.data_dir,
+        "j_blocker_live",
+        {"active": True, "job_id": "j_blocker_live", "kb_id": world.alice_kb_id, "payload": "https://example.com/blocker", "stage": "extract", "started_at": now - 5, "updated_at": now - 1},
+    )
+
+    with TestClient(world.app, base_url=PUBLIC_URL, follow_redirects=False) as client:
+        dry_resp = client.post(
+            "/document/purge",
+            headers=_session_headers(world.alice_token),
+            json={"target": "doc-bg-purge-1", "dry_run": True, "tombstone": False},
+        )
+        assert dry_resp.status_code == 200
+        assert dry_resp.json()["dry_run"] is True
+        assert len(dry_resp.json()["targets"]) == 1
+
+        enq_resp = client.post(
+            "/document/purge",
+            headers=_session_headers(world.alice_token),
+            json={"target": "doc-bg-purge-1", "dry_run": False, "tombstone": False, "background": True},
+        )
+        assert enq_resp.status_code == 202
+        enq_body = enq_resp.json()
+        assert enq_body["queued"] is True
+        assert enq_body["tombstone"] is False
+        purge_job_id = enq_body["job_id"]
+
+        # While the blocker job is active, the purge sits in queued items with job_kind="purge".
+        q_resp = client.get("/api/me/job-queue", headers=_session_headers(world.alice_token))
+        assert q_resp.status_code == 200
+        queued_purge = next((it for it in q_resp.json()["items"] if it["id"] == purge_job_id), None)
+        assert queued_purge is not None
+        assert queued_purge["status"] == "queued"
+        assert queued_purge["job_kind"] == "purge"
+        assert queued_purge["purged_document_ids"] == ["doc-bg-purge-1"]
+
+        # Release the blocker job and wait for the queued purge to finish.
+        _write_job_file(
+            world.data_dir,
+            "j_blocker_live",
+            {"active": False, "job_id": "j_blocker_live", "kb_id": world.alice_kb_id, "payload": "https://example.com/blocker", "stage": "done", "started_at": now - 5, "updated_at": now - 1, "completed_at": now},
+        )
+        deadline = time.monotonic() + 5.0
+        done_item = None
+        while time.monotonic() < deadline:
+            poll_resp = client.get("/api/me/job-queue", headers=_session_headers(world.alice_token))
+            assert poll_resp.status_code == 200
+            done_item = next((it for it in poll_resp.json()["items"] if it["id"] == purge_job_id and it["status"] == "done"), None)
+            if done_item is not None:
+                break
+            time.sleep(0.05)
+
+        assert done_item is not None
+        assert done_item["job_kind"] == "purge"
+        assert done_item["purged_document_ids"] == ["doc-bg-purge-1"]
+        assert done_item["can_purge"] is False
+
+    check_conn = dbm.connect_existing(world.db_file, readonly=True)
+    try:
+        assert dbm.get_document(check_conn, "doc-bg-purge-1", kb_id=world.alice_kb_id) is None
+        assert dbm.is_tombstoned(check_conn, url="https://example.com/doc-bg-purge-1") is False
+    finally:
+        check_conn.close()
+
+
+def test_job_queue_preserves_all_job_kinds_without_inbox_dedup(tmp_path: Path) -> None:
+    world = _make_world(tmp_path)
+    now = time.time()
+    conn = dbm.connect_existing(world.db_file)
+    try:
+        _insert_doc(conn, doc_id="doc-kind-1", kb_id=world.alice_kb_id, title="Kind Test Doc")
+        _insert_inbox(conn, kb_id=world.alice_kb_id, received_at=now - 100, payload="https://example.com/doc-kind-1", document_id="doc-kind-1", status="done", last_attempt=now - 90)
+        conn.commit()
+    finally:
+        conn.close()
+
+    _write_job_file(
+        world.data_dir,
+        "j_reingest_done",
+        {"active": False, "kind": "reingest", "job_id": "j_reingest_done", "kb_id": world.alice_kb_id, "doc_id": "doc-kind-1", "title": "Kind Test Doc", "payload": "https://example.com/doc-kind-1", "stage": "done", "started_at": now - 20, "updated_at": now - 15, "completed_at": now - 15},
+    )
+    _write_job_file(
+        world.data_dir,
+        "j_regen_live",
+        {"active": True, "kind": "regenerate", "job_id": "j_regen_live", "kb_id": world.alice_kb_id, "doc_id": "doc-kind-1", "title": "Kind Test Doc", "payload": "https://example.com/doc-kind-1", "stage": "detail", "started_at": now - 10, "updated_at": now - 5},
+    )
+    _write_job_file(
+        world.data_dir,
+        "j_wv_done",
+        {"active": False, "kind": "worldview_judgement", "job_id": "j_wv_done", "kb_id": world.alice_kb_id, "doc_id": "doc-kind-1", "title": "Kind Test Doc", "payload": "Kind Test Doc", "stage": "done", "started_at": now - 12, "updated_at": now - 8, "completed_at": now - 8},
+    )
+
+    with TestClient(world.app, base_url=PUBLIC_URL, follow_redirects=False) as client:
+        resp = client.get("/api/me/job-queue", headers=_session_headers(world.alice_token))
+        assert resp.status_code == 200
+        by_id = {it["id"]: it for it in resp.json()["items"]}
+        assert by_id["j_reingest_done"]["job_kind"] == "reingest"
+        assert by_id["j_regen_live"]["job_kind"] == "regenerate"
+        assert by_id["j_wv_done"]["job_kind"] == "worldview_judgement"
+        assert by_id["j_reingest_done"]["can_purge"] is False
+        assert by_id["j_wv_done"]["can_purge"] is False
 

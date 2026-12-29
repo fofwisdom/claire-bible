@@ -274,24 +274,23 @@
     showMsg("ingest-modal-msg", "", false);
     var sharedNoticeEl = byId("ingest-shared-onestop-notice");
     var formEl = byId("form-ingest");
-    if (!sharedNoticeEl && formEl) {
-      sharedNoticeEl = document.createElement("div");
-      sharedNoticeEl.id = "ingest-shared-onestop-notice";
-      sharedNoticeEl.className = "claire-note ok";
-      sharedNoticeEl.setAttribute("role", "note");
-      sharedNoticeEl.hidden = true;
-      var anchor = formEl.querySelector(".ingest-field");
-      if (anchor && anchor.parentNode) anchor.parentNode.insertBefore(sharedNoticeEl, anchor);
-      else formEl.appendChild(sharedNoticeEl);
-    }
-    if (sharedNoticeEl) {
-      if (opts.sharedTargetNotice) {
+    if (opts.sharedTargetNotice) {
+      if (!sharedNoticeEl && formEl) {
+        sharedNoticeEl = document.createElement("div");
+        sharedNoticeEl.id = "ingest-shared-onestop-notice";
+        sharedNoticeEl.className = "claire-note ok";
+        sharedNoticeEl.setAttribute("role", "note");
+        var anchor = formEl.querySelector(".ingest-field");
+        if (anchor && anchor.parentNode) anchor.parentNode.insertBefore(sharedNoticeEl, anchor);
+        else formEl.appendChild(sharedNoticeEl);
+      }
+      if (sharedNoticeEl) {
         sharedNoticeEl.textContent = opts.sharedTargetNotice;
         sharedNoticeEl.hidden = false;
-      } else {
-        sharedNoticeEl.textContent = "";
-        sharedNoticeEl.hidden = true;
       }
+    } else if (sharedNoticeEl) {
+      sharedNoticeEl.textContent = "";
+      sharedNoticeEl.hidden = true;
     }
     renderExtractionGrid(byId("ingest-extraction-grid"), opts.extractionModes !== undefined ? opts.extractionModes : currentExtractionModes, false);
     renderEffortGrid(byId("ingest-effort-grid"), opts.effortSpec !== undefined ? opts.effortSpec : currentEffortSpec);
@@ -355,8 +354,8 @@
   }
 
   function notifyQueueRefresh() {
-    if (window.ClaireAppBar && typeof window.ClaireAppBar.refreshIngestQueue === "function") {
-      window.ClaireAppBar.refreshIngestQueue();
+    if (window.ClaireAppBar && typeof window.ClaireAppBar.refreshJobQueue === "function") {
+      window.ClaireAppBar.refreshJobQueue();
     }
   }
 

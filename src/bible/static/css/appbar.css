@@ -246,7 +246,7 @@ body[data-center-view="presentation"] #centertab-presentation .btn-icon{filter:d
 .notify-foot{display:block;padding:9px 12px;font-size:12.5px;color:var(--accent);text-decoration:none;text-align:center}
 .notify-foot:hover,.notify-foot:focus-visible{text-decoration:underline}
 
-/* --- Ingest Queue trigger and quick panel (Option A ledger + Option C compact) --- */
+/* --- Job Queue trigger and quick panel (Option A ledger + Option C compact) --- */
 .queue-btn{position:relative}
 .queue-btn[aria-expanded="true"]{background:var(--active);border-color:var(--accent);color:var(--accent)}
 .queue-count{position:absolute;top:-4px;inset-inline-end:-4px;min-width:16px;height:16px;padding:0 4px;box-sizing:border-box;border-radius:8px;background:var(--accent);color:var(--bg);font-size:10px;font-weight:700;line-height:16px;text-align:center;pointer-events:none;font-variant-numeric:tabular-nums}

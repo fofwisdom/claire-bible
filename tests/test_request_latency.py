@@ -363,7 +363,7 @@ def test_summarize_excludes_health_and_metrics_and_tracks_recent_and_by_day():
     # Verify top-20 route cap explicitly with 22 distinct route keys.
     distinct_paths = [
         "/@alice/", "/@alice/documents", "/@alice/stats", "/@alice/home-profile", "/@alice/home-timeline",
-        "/api/v1/kbs/1/graph", "/api/me/ingest-queue", "/silvercord/abc123", "/static/js/a.js", "/login",
+        "/api/v1/kbs/1/graph", "/api/me/job-queue", "/silvercord/abc123", "/static/js/a.js", "/login",
         "/setup", "/about", "/directory", "/syndication", "/settings", "/admin/server", "/support/bundles",
         "/support/pipeline", "/api/interaction-timing", "/api/contributions", "/health", "/nope",
     ]

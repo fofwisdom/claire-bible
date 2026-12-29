@@ -234,7 +234,7 @@ def test_ingest_stream_async_rendition_error_retry_and_cancel_without_purging_do
         concise_item = None
         academic_item = None
         while time.monotonic() < deadline:
-            q_resp = client.get("/api/me/ingest-queue", headers={"Cookie": f"claire_session={owner_token}"})
+            q_resp = client.get("/api/me/job-queue", headers={"Cookie": f"claire_session={owner_token}"})
             assert q_resp.status_code == 200
             items = q_resp.json()["items"]
             concise_item = next((it for it in items if it.get("job_kind") == "rendition" and it.get("template") == "concise"), None)
@@ -260,7 +260,7 @@ def test_ingest_stream_async_rendition_error_retry_and_cancel_without_purging_do
         fail_state["fail_concise"] = False
         rj_id = int(concise_item["rendition_job_id"])
         retry_resp = client.post(
-            f"/api/me/ingest-queue/renditions/{rj_id}/retry",
+            f"/api/me/job-queue/renditions/{rj_id}/retry",
             headers={"Cookie": f"claire_session={owner_token}", "Origin": PUBLIC_URL},
         )
         assert retry_resp.status_code == 202
@@ -296,7 +296,7 @@ def test_ingest_stream_async_rendition_error_retry_and_cancel_without_purging_do
             conn.close()
 
         cancel_resp = client.post(
-            f"/api/me/ingest-queue/renditions/{cancel_job_id}/cancel",
+            f"/api/me/job-queue/renditions/{cancel_job_id}/cancel",
             headers={"Cookie": f"claire_session={owner_token}", "Origin": PUBLIC_URL},
         )
         assert cancel_resp.status_code == 200

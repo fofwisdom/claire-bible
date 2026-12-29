@@ -440,13 +440,13 @@
     loadNotifications();
   }
 
-  // --- Ingest Queue quick panel (Option A ledger + Option C compact) ---
-  var QUEUE_PATH = "/api/me/ingest-queue";
+  // --- Job Queue quick panel (Option A ledger + Option C compact) ---
+  var QUEUE_PATH = "/api/me/job-queue";
   var QUEUE_VIEW_KEY = "claireQueueViewMode";
   var QUEUE_ACTIVE_POLL_MS = 4000;
   var QUEUE_IDLE_POLL_MS = 20000;
   var QUEUE_STAGES = ["fetch", "extract", "resolve", "detail", "done"];
-  var QUEUE_STAGE_INDEX = { init: 0, fetch: 0, extract: 1, resolve: 2, detail: 3, done: 4, waiting_parent: 0, queued: 0, cancelling: 0 };
+  var QUEUE_STAGE_INDEX = { init: 0, fetch: 0, extract: 1, resolve: 2, detail: 3, purge: 3, done: 4, waiting_parent: 0, queued: 0, cancelling: 0 };
 
   function loadQueueViewMode() {
     try {
@@ -559,8 +559,28 @@
     return "check-circle";
   }
 
+  function queueJobKindLabel(item) {
+    if (!item || item.redacted) return "";
+    var kind = String(item.job_kind || "ingest").toLowerCase();
+    if (kind === "rendition") {
+      if (item.template) {
+        var tplKey = "rendition.template." + item.template + ".label";
+        var tplLbl = tr(tplKey);
+        return tplLbl !== tplKey ? tplLbl : String(item.template);
+      }
+      return tr("nav.queue.kind_rendition");
+    }
+    if (kind === "reingest" || kind === "regenerate" || kind === "worldview_judgement" || kind === "purge") {
+      return tr("nav.queue.kind_" + kind);
+    }
+    return "";
+  }
+
   function queueStatusLabel(item) {
     if (item.status === "running") {
+      if (String(item.job_kind || "").toLowerCase() === "purge") {
+        return tr("nav.queue.status_running", { stage: tr("nav.queue.stage_purge") });
+      }
       var stKey = QUEUE_STAGES[queueStageIdx(item)] || "fetch";
       return tr("nav.queue.status_running", { stage: queueStageLabel(stKey) });
     }
@@ -656,7 +676,7 @@
     }).then(function (res) {
       if (!res.ok) throw new Error("http_" + res.status);
       announceQueue(tr("nav.queue.retry_queued"));
-      return loadIngestQueue();
+      return loadJobQueue();
     }).catch(function () {
       if (btn) {
         btn.disabled = false;
@@ -666,7 +686,7 @@
         hydrateQueueIcons(btn);
       }
       announceQueue(tr("nav.queue.retry_failed"));
-      loadIngestQueue();
+      loadJobQueue();
     });
   }
 
@@ -1029,9 +1049,9 @@
         tombChk.disabled = true;
         tombChk.checked = false;
       } else if (action === "purge-done") {
-        tombRow.hidden = false;
+        tombRow.hidden = !purgeAllowed;
         tombChk.disabled = !purgeAllowed;
-        tombChk.checked = purgeAllowed;
+        tombChk.checked = false;
       } else {
         tombRow.hidden = !purgeAllowed;
         tombChk.disabled = !purgeAllowed;
@@ -1133,7 +1153,7 @@
       else if (action === "cancel-running") announceQueue(tr("nav.queue.announced_cancel_requested"));
       else if (action === "purge-done") announceQueue(tr("nav.queue.announced_purged"));
       else announceQueue(tr("nav.queue.announced_cancelled"));
-      loadIngestQueue();
+      loadJobQueue();
     }).catch(function () {
       cancelModal.submitting = false;
       setCancelMsg(tr("nav.queue.err_cancel_failed", { error: "network" }), true);
@@ -1319,10 +1339,9 @@
         var src = queueSourceMeta(isRedacted ? "private" : item.source);
         meta.appendChild(makeQueueChip(src.label, isRedacted ? "is-redacted" : "", src.icon));
         if (!isRedacted) {
-          if (item.job_kind === "rendition" && item.template) {
-            var rTplKey = "rendition.template." + item.template + ".label";
-            var rTplLbl = tr(rTplKey);
-            meta.appendChild(makeQueueChip(rTplLbl !== rTplKey ? rTplLbl : item.template, "", "doc"));
+          var kindLbl = queueJobKindLabel(item);
+          if (kindLbl) {
+            meta.appendChild(makeQueueChip(kindLbl, "", item.job_kind === "rendition" ? "doc" : (item.job_kind === "purge" ? "flame" : "layers")));
           }
           if (item.kb_label || item.kb_id) {
             meta.appendChild(makeQueueChip(String(item.kb_label || item.kb_id), ""));
@@ -1463,11 +1482,8 @@
       var src = queueSourceMeta(isRedacted ? "private" : item.source);
       var subParts = [owner.label, queueStatusLabel(item), src.label];
       if (!isRedacted) {
-        if (item.job_kind === "rendition" && item.template) {
-          var cTplKey = "rendition.template." + item.template + ".label";
-          var cTplLbl = tr(cTplKey);
-          subParts.push(cTplLbl !== cTplKey ? cTplLbl : item.template);
-        }
+        var cKindLbl = queueJobKindLabel(item);
+        if (cKindLbl) subParts.push(cKindLbl);
         if (item.kb_label || item.kb_id) subParts.push(String(item.kb_label || item.kb_id));
       }
       main.appendChild(makeQueueEl("div", "qc-sub", subParts.join(" · ")));
@@ -1567,12 +1583,12 @@
     var counts = queueCounts();
     var delay = (isQueueOpen() || counts.running > 0 || counts.queued > 0) ? QUEUE_ACTIVE_POLL_MS : QUEUE_IDLE_POLL_MS;
     queue.timer = window.setTimeout(function () {
-      if (!document.hidden) loadIngestQueue();
+      if (!document.hidden) loadJobQueue();
       else scheduleQueuePoll();
     }, delay);
   }
 
-  function stopIngestQueue() {
+  function stopJobQueue() {
     queue.stopped = true;
     queue.pendingReload = false;
     if (queue.timer) { clearTimeout(queue.timer); queue.timer = null; }
@@ -1584,7 +1600,7 @@
     }
   }
 
-  function loadIngestQueue() {
+  function loadJobQueue() {
     if (queue.stopped) return Promise.resolve();
     if (queue.busy) {
       queue.pendingReload = true;
@@ -1597,7 +1613,7 @@
       headers: { Accept: "application/json" }
     }).then(function (res) {
       if (res.status === 401 || res.status === 403 || res.status === 404) {
-        stopIngestQueue();
+        stopJobQueue();
         return null;
       }
       if (!res.ok) throw new Error("http_" + res.status);
@@ -1616,6 +1632,9 @@
       };
       renderQueueChrome();
       renderQueuePopover(true);
+      try {
+        document.dispatchEvent(new CustomEvent("claire:job-queue-updated", { detail: { data: queue.data } }));
+      } catch (_) {}
     }).catch(function () {
       queue.loadFailed = true;
       renderQueuePopover(true);
@@ -1624,14 +1643,14 @@
       queue.inflight = null;
       if (queue.pendingReload && !queue.stopped) {
         queue.pendingReload = false;
-        return loadIngestQueue();
+        return loadJobQueue();
       }
       scheduleQueuePoll();
     });
     return queue.inflight;
   }
 
-  function startIngestQueue() {
+  function startJobQueue() {
     var btn = document.getElementById("queuebtn");
     var pop = document.getElementById("pop-queue");
     if (!btn || !pop || queue.started) return;
@@ -1653,7 +1672,7 @@
         renderQueuePopover(false);
         positionQueueFallback();
         attachQueueScrollFallback();
-        loadIngestQueue();
+        loadJobQueue();
       } else {
         pop.removeAttribute("data-closing");
       }
@@ -1688,11 +1707,11 @@
       if (isQueueOpen()) positionQueueFallback();
     }, { passive: true });
     document.addEventListener("visibilitychange", function () {
-      if (!document.hidden && queue.started && !queue.stopped) loadIngestQueue();
+      if (!document.hidden && queue.started && !queue.stopped) loadJobQueue();
     });
 
     renderQueueHeader();
-    loadIngestQueue();
+    loadJobQueue();
   }
 
   function logoutShown() {
@@ -1768,7 +1787,7 @@
     // A page that shows the sign-out control has a signed-in person.
     if (logoutShown()) {
       startNotifications();
-      startIngestQueue();
+      startJobQueue();
     }
   }
 
@@ -1798,31 +1817,31 @@
       if (form) form.hidden = !visible;
       if (visible) {
         startNotifications();
-        startIngestQueue();
+        startJobQueue();
       }
     },
     refreshNotifications: function () {
       return notify.started ? loadNotifications() : Promise.resolve();
     },
-    refreshIngestQueue: function () {
+    refreshJobQueue: function () {
       if (queue.stopped) return Promise.resolve();
-      if (queue.started) return loadIngestQueue();
+      if (queue.started) return loadJobQueue();
       if (logoutShown()) {
-        startIngestQueue();
+        startJobQueue();
         return queue.inflight || Promise.resolve();
       }
       return Promise.resolve();
     },
-    openIngestQueue: function () {
+    openJobQueue: function () {
       var pop = document.getElementById("pop-queue");
       var btn = document.getElementById("queuebtn");
-      if (!queue.started && logoutShown()) startIngestQueue();
+      if (!queue.started && logoutShown()) startJobQueue();
       if (pop && !isQueueOpen()) {
         try { pop.showPopover({ source: btn || undefined }); } catch (_) {
           try { pop.showPopover(); } catch (__) { pop.classList.add(":popover-open"); }
         }
       }
-      if (!queue.stopped) return loadIngestQueue();
+      if (!queue.stopped) return loadJobQueue();
       return Promise.resolve();
     },
     setModerationLink: function (opts) {

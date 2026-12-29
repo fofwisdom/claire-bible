@@ -575,13 +575,13 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         ("DELETE", "/api/me/push/subscriptions"),
         ("PUT", "/api/me/push/kinds/{kind}"),
         ("POST", "/api/me/push/test"),
-        ("GET", "/api/me/ingest-queue"),
-        ("HEAD", "/api/me/ingest-queue"),
-        ("POST", "/api/me/ingest-queue/{inbox_id}/retry"),
-        ("POST", "/api/me/ingest-queue/{inbox_id}/cancel"),
-        ("POST", "/api/me/ingest-queue/jobs/{job_id}/cancel"),
-        ("POST", "/api/me/ingest-queue/renditions/{job_id}/retry"),
-        ("POST", "/api/me/ingest-queue/renditions/{job_id}/cancel"),
+        ("GET", "/api/me/job-queue"),
+        ("HEAD", "/api/me/job-queue"),
+        ("POST", "/api/me/job-queue/{inbox_id}/retry"),
+        ("POST", "/api/me/job-queue/{inbox_id}/cancel"),
+        ("POST", "/api/me/job-queue/jobs/{job_id}/cancel"),
+        ("POST", "/api/me/job-queue/renditions/{job_id}/retry"),
+        ("POST", "/api/me/job-queue/renditions/{job_id}/cancel"),
         *(
             (method, path)
             for path in ("/api/me/data-bundles", "/api/me/backups")

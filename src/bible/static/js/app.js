@@ -2981,7 +2981,7 @@ function renderIngestResult(d){
   // The source waits in the queue of the agent client (AED4-rev): the document shows after the agent client extracts it.
   if(d.staged){ panel.innerHTML='<h2 id="ingest-staged"><span data-icon="clock"></span> ' + tr("ws.ingest.staged") + '</h2>'+
     '<p class=al><b>'+esc(d.title||d.document_id||tr("home.recent.untitled"))+'</b></p><p class=al>' + tr("ws.ingest.staged_note") + '</p>';
-    if(window.ClaireAppBar && typeof window.ClaireAppBar.refreshIngestQueue === 'function') window.ClaireAppBar.refreshIngestQueue();
+    if(window.ClaireAppBar && typeof window.ClaireAppBar.refreshJobQueue === 'function') window.ClaireAppBar.refreshJobQueue();
     return; }
   let h='<h2>'+(d.duplicate?'<span data-icon="merge"></span> ' + tr("ws.ingest.duplicate"):(d.updated?'<span data-icon="restore"></span> ' + tr("ws.ingest.updated"):'<span data-icon="check-circle"></span> ' + tr("ws.ingest.done")))+'</h2>';
   h+='<p class=al><b>'+esc(d.title||d.document_id||tr("home.recent.untitled"))+'</b>'+(d.partial?' <small><span data-icon="warning"></span> ' + tr("ws.ingest.partial") + '</small>':'')+'</p>';
@@ -3000,7 +3000,7 @@ function renderIngestResult(d){
       const hasBgOrErr = d.renditions.some(r => r && (r.state === 'queued' || r.state === 'waiting_parent' || r.state === 'failed'));
       h += '<div class="al ws-ingest-renditions"><b>' + esc(tr('ws.ingest.renditions_status_prefix')) + '</b> ' + rItems.join(' ');
       if(hasBgOrErr){
-        h += ' <button type="button" class="sec" onclick="if(window.ClaireAppBar&&window.ClaireAppBar.openIngestQueue)window.ClaireAppBar.openIngestQueue()">' + esc(tr('ws.ingest.open_queue')) + '</button>';
+        h += ' <button type="button" class="sec" onclick="if(window.ClaireAppBar&&window.ClaireAppBar.openJobQueue)window.ClaireAppBar.openJobQueue()">' + esc(tr('ws.ingest.open_queue')) + '</button>';
       }
       h += '</div>';
     }
@@ -3027,7 +3027,7 @@ function renderIngestResult(d){
     refreshGraph({ force: true });
   }
   panel.innerHTML=h;
-  if(window.ClaireAppBar && typeof window.ClaireAppBar.refreshIngestQueue === 'function') window.ClaireAppBar.refreshIngestQueue();
+  if(window.ClaireAppBar && typeof window.ClaireAppBar.refreshJobQueue === 'function') window.ClaireAppBar.refreshJobQueue();
 }
 
 // --- 자료 재적재 (Reingest) 및 소각 (Purge) ---
@@ -3553,6 +3553,7 @@ function openPurge(){
   const defTitle = (curDoc && curDoc.title) ? esc(curDoc.title) : '';
   const isMulti = isMultiThemeEnabled();
 
+  purgeDryRunState = null;
   host.innerHTML = '<div style="margin:0 0 10px;padding:8px 10px;background:rgba(235,87,87,0.12);border:1px solid rgba(235,87,87,0.4);border-radius:6px;font-size:12px;color:var(--fg);line-height:1.45">'+
       '<span data-icon="warning"></span> <b>' + tr("ws.purge.warning_title") + '</b><br>' + tr("ws.purge.warning")+
     '</div>'+
@@ -3568,20 +3569,96 @@ function openPurge(){
       '</div>'+
       '<div class="ingest-field" style="margin-top:6px">'+
         '<label class="claire-dialog-check">'+
-          '<input type="checkbox" id="purgetombstone" checked> '+
+          '<input type="checkbox" id="purgetombstone"> '+
           '<span>' + tr("ws.purge.tombstone") + ' <small style="color:var(--muted)">' + tr("ws.purge.tombstone_hint") + '</small></span>'+
         '</label>'+
       '</div>'+
       '<div class="claire-dialog-foot" style="margin-top:12px">'+
         '<button type="button" data-close-dialog="modal-purge" class="sec">' + tr("common.action.cancel") + '</button>'+
         '<button type="button" class="sec" onclick="runPurgeCheck(true)"><span class="btn-icon"><span data-icon="search"></span></span> <span class="btn-label">' + tr("ws.common.dry_run") + '</span></button>'+
-        '<button type="button" class="readbtn" onclick="runPurgeCheck(false)" style="background:#e03131;color:#fff;border:none"><span class="btn-icon"><span data-icon="flame"></span></span> <span class="btn-label">' + tr("ws.purge.run") + '</span></button>'+
       '</div>'+
       '<div id="purgeresult" class="claire-dialog-result" style="margin-top:10px"></div>'+
     '</div>';
   if(dlg){ if(!dlg.open) dlg.showModal(); } else openDetailPane();
-  const inp=document.getElementById('purgetarget'); if(inp) inp.focus();
+  const inp=document.getElementById('purgetarget');
+  if(inp){
+    inp.addEventListener('input', () => {
+      purgeDryRunState = null;
+      const resDiv = document.getElementById('purgeresult');
+      if(resDiv) resDiv.innerHTML = '';
+    });
+    inp.focus();
+  }
+  const tombInp = document.getElementById('purgetombstone');
+  if(tombInp){
+    tombInp.addEventListener('change', () => {
+      const tombValEl = document.getElementById('purgeresult-tombstone-val');
+      if(tombValEl) tombValEl.textContent = tr(tombInp.checked ? 'ws.purge.tombstone_on' : 'ws.purge.tombstone_off');
+    });
+  }
 }
+
+let purgeDryRunState = null;
+const pendingPurgeJobs = new Map();
+
+function applyPurgedDocumentsToWorkspace(purgedIds){
+  const ids = (Array.isArray(purgedIds) ? purgedIds : []).filter(Boolean);
+  const purgedSet = new Set(ids);
+  if(purgedSet.size){
+    ids.forEach(id => docById.delete(id));
+    if(docMainPager && Array.isArray(docMainPager.items)){
+      const before = docMainPager.items.length;
+      docMainPager.items = docMainPager.items.filter(x => !purgedSet.has(x.id));
+      if(typeof docMainPager.total === 'number') docMainPager.total = Math.max(0, docMainPager.total - (before - docMainPager.items.length));
+    }
+    if(docFilterPager && Array.isArray(docFilterPager.items)){
+      const beforeF = docFilterPager.items.length;
+      docFilterPager.items = docFilterPager.items.filter(x => !purgedSet.has(x.id));
+      if(typeof docFilterPager.total === 'number') docFilterPager.total = Math.max(0, docFilterPager.total - (beforeF - docFilterPager.items.length));
+    }
+    rebuildAllDocs();
+    const docqEl = document.getElementById('docq');
+    renderDocs(docqEl ? docqEl.value : '');
+  }
+  const openDocId = activeDoc || (typeof curReaderDoc !== 'undefined' ? curReaderDoc : null);
+  if(curReaderDocData && purgedSet.has(curReaderDocData.id)) curReaderDocData = null;
+  if(openDocId && purgedSet.has(openDocId)){
+    activeDoc = null;
+    if(typeof curReaderDoc !== 'undefined') curReaderDoc = null;
+    curReaderDocData = null;
+    if(typeof curDocPanelData !== 'undefined') curDocPanelData = null;
+    if(centerView === 'documents' || centerView === 'presentation'){
+      enterHome({reason:'nav'});
+    } else if(panel){
+      panel.innerHTML = defaultHint();
+    }
+  }
+  lastDocPanelGraphRefreshId = null;
+  refreshGraph({ force: true });
+  if(typeof loadHomeStats === 'function') loadHomeStats();
+}
+
+document.addEventListener('claire:job-queue-updated', (ev) => {
+  if(!pendingPurgeJobs.size) return;
+  const items = (ev && ev.detail && ev.detail.data && Array.isArray(ev.detail.data.items)) ? ev.detail.data.items : [];
+  for(const [jobId, entry] of Array.from(pendingPurgeJobs.entries())){
+    const found = items.find(it => it && it.id === jobId);
+    if(found){
+      if(found.status === 'running' || found.status === 'queued'){
+        entry.seenInQueue = true;
+      } else if(found.status === 'done'){
+        pendingPurgeJobs.delete(jobId);
+        const ids = (Array.isArray(found.purged_document_ids) && found.purged_document_ids.length) ? found.purged_document_ids : entry.targetIds;
+        applyPurgedDocumentsToWorkspace(ids);
+      } else if(found.status === 'error'){
+        pendingPurgeJobs.delete(jobId);
+      }
+    } else if(entry.seenInQueue){
+      pendingPurgeJobs.delete(jobId);
+      applyPurgedDocumentsToWorkspace(entry.targetIds);
+    }
+  }
+});
 
 async function runPurgeCheck(isDryRun){
   if(isThemeWorkspace() || isSharedWorkspace() || !canRemove()){
@@ -3601,14 +3678,18 @@ async function runPurgeCheck(isDryRun){
   const tombstoneChk = document.getElementById('purgetombstone');
   const tombstone = !!(tombstoneChk && tombstoneChk.checked);
   const targetThemeId = String(activeThemeId || '0');  // The page path selects the knowledge base (design Section 5.2).
+  const resDiv = document.getElementById('purgeresult');
 
   if(!isDryRun){
+    if(!purgeDryRunState || purgeDryRunState.target !== target || !purgeDryRunState.targets.length){
+      if(resDiv) resDiv.innerHTML = '<p class="hint">' + tr("ws.purge.need_dry_run") + '</p>';
+      return;
+    }
     if(!confirm(tr("ws.purge.confirm"))){
       return;
     }
   }
 
-  const resDiv = document.getElementById('purgeresult');
   if(resDiv){
     resDiv.innerHTML = '<p class="al"><span data-icon="clock"></span> ' + tr(isDryRun ? 'ws.purge.analyzing' : 'ws.purge.running') + '</p>';
   }
@@ -3620,6 +3701,7 @@ async function runPurgeCheck(isDryRun){
       tombstone: tombstone,
       reason: reason,
     };
+    if(!isDryRun) payload.background = true;
     const r = await fetch(apiUrl('document/purge'), {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
@@ -3632,16 +3714,18 @@ async function runPurgeCheck(isDryRun){
       return;
     }
     if(!r.ok || d.error){
+      if(isDryRun) purgeDryRunState = null;
       if(resDiv) resDiv.innerHTML = '<p class="hint">' + tr("ws.purge.failed") + ' ' + esc(d.error || ('HTTP ' + r.status)) + '</p>';
       return;
     }
 
     if(isDryRun){
+      const tgts = d.targets || [];
+      purgeDryRunState = tgts.length > 0 ? { target: target, targets: tgts } : null;
       let h = '<div style="padding:10px;background:var(--card-bg);border:1px solid var(--border);border-radius:6px">';
       h += '<h3 style="margin:0 0 6px"><span data-icon="search"></span> ' + tr("ws.purge.dry_title") + '</h3>';
-      const tgts = d.targets || [];
       h += '<p class="al">' + tr('ws.purge.dry_counts', { docs: tgts.length, files: d.disk_files_count || 0 }) + '</p>';
-      h += '<p class="al">' + tr('ws.purge.tombstone_label') + ' <b>' + tr(tombstone ? 'ws.purge.tombstone_on' : 'ws.purge.tombstone_off') + '</b></p>';
+      h += '<p class="al">' + tr('ws.purge.tombstone_label') + ' <b id="purgeresult-tombstone-val">' + tr(tombstone ? 'ws.purge.tombstone_on' : 'ws.purge.tombstone_off') + '</b></p>';
       if(tgts.length > 0){
         h += '<ul style="margin:6px 0;padding-left:18px;font-size:12px">';
         tgts.forEach(t => {
@@ -3655,53 +3739,26 @@ async function runPurgeCheck(isDryRun){
       h += '</div>';
       if(resDiv) resDiv.innerHTML = h;
     } else {
-      let h = '<div style="padding:10px;background:var(--card-bg);border:1px solid var(--border);border-radius:6px">';
-      h += '<h3 style="margin:0 0 6px"><span data-icon="check-circle"></span> ' + tr("ws.purge.done") + '</h3>';
-      h += '<p class="al">' + tr('ws.purge.done_counts', { docs: d.deleted_documents || 0, files: d.disk_files_unlinked || 0 }) + '</p>';
-      if(d.purged_count){
-        h += '<p class="al">' + tr('ws.purge.tombstones', { count: d.purged_count }) + '</p>';
-      }
-      const gh = d.graph_healed || {};
-      if(gh.ghost_entities_pruned || gh.dangling_relations_removed){
-        h += '<p class="al">' + tr('ws.purge.graph_repair', { nodes: gh.ghost_entities_pruned || 0, relations: gh.dangling_relations_removed || 0 }) + '</p>';
-      }
-      h += '</div>';
-      if(resDiv) resDiv.innerHTML = h;
-
+      purgeDryRunState = null;
+      const dlg = document.getElementById('modal-purge');
+      if(dlg && dlg.open) dlg.close();
       const purgedIds = (d.targets || []).map(t => t.id).filter(Boolean);
-      const purgedSet = new Set(purgedIds);
-      if(purgedSet.size){
-        purgedIds.forEach(id => docById.delete(id));
-        if(docMainPager && Array.isArray(docMainPager.items)){
-          const before = docMainPager.items.length;
-          docMainPager.items = docMainPager.items.filter(x => !purgedSet.has(x.id));
-          if(typeof docMainPager.total === 'number') docMainPager.total = Math.max(0, docMainPager.total - (before - docMainPager.items.length));
+      if(d.queued && d.job_id){
+        pendingPurgeJobs.set(String(d.job_id), { targetIds: purgedIds, seenInQueue: false });
+        if(window.ClaireAppBar && typeof window.ClaireAppBar.refreshJobQueue === 'function'){
+          window.ClaireAppBar.refreshJobQueue();
+          window.setTimeout(() => {
+            if(window.ClaireAppBar && typeof window.ClaireAppBar.refreshJobQueue === 'function'){
+              window.ClaireAppBar.refreshJobQueue();
+            }
+          }, 400);
         }
-        if(docFilterPager && Array.isArray(docFilterPager.items)){
-          const beforeF = docFilterPager.items.length;
-          docFilterPager.items = docFilterPager.items.filter(x => !purgedSet.has(x.id));
-          if(typeof docFilterPager.total === 'number') docFilterPager.total = Math.max(0, docFilterPager.total - (beforeF - docFilterPager.items.length));
-        }
-        rebuildAllDocs();
-        const docqEl = document.getElementById('docq');
-        renderDocs(docqEl ? docqEl.value : '');
-      }
-      const openDocId = activeDoc || (typeof curReaderDoc !== 'undefined' ? curReaderDoc : null);
-      if(curReaderDocData && purgedSet.has(curReaderDocData.id)) curReaderDocData = null;
-      if(openDocId && purgedSet.has(openDocId)){
-        activeDoc = null;
-        if(typeof curReaderDoc !== 'undefined') curReaderDoc = null;
-        curReaderDocData = null;
-        if(typeof curDocPanelData !== 'undefined') curDocPanelData = null;
-        if(centerView === 'documents' || centerView === 'presentation'){
-          enterHome({reason:'nav'});
-        } else if(panel){
-          panel.innerHTML = defaultHint();
+      } else {
+        applyPurgedDocumentsToWorkspace(purgedIds);
+        if(window.ClaireAppBar && typeof window.ClaireAppBar.refreshJobQueue === 'function'){
+          window.ClaireAppBar.refreshJobQueue();
         }
       }
-      lastDocPanelGraphRefreshId = null;
-      refreshGraph({ force: true });
-      if(typeof loadHomeStats === 'function') loadHomeStats();
     }
   } catch(e) {
     if(resDiv) resDiv.innerHTML = '<p class="hint">' + tr("ws.purge.request_error") + ' ' + esc(String(e)) + '</p>';

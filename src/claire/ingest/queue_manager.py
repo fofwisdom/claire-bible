@@ -21,7 +21,7 @@ from . import active as active_mod
 _T = TypeVar("_T")
 _log = logging.getLogger(__name__)
 _REGISTRY_LOCK = threading.Lock()
-_COORDINATORS: dict[str, "IngestQueueCoordinator"] = {}
+_COORDINATORS: dict[str, "JobQueueCoordinator"] = {}
 
 
 def _safe_raw_file_path(data_dir: Path, file_ref: Any) -> Path | None:
@@ -52,8 +52,8 @@ def unlink_unreferenced_raw_file(conn: Any, data_dir: Path, file_ref: Any) -> in
         return 0
 
 
-class IngestQueueCoordinator:
-    """Serialize SQLite queue writes, defer document purges while ingest runs, and cap retry concurrency."""
+class JobQueueCoordinator:
+    """Serialize SQLite queue writes, defer document purges while jobs run, and cap retry concurrency."""
 
     def __init__(self, data_dir: Path | str | None = None, *, poll_interval: float = 0.5) -> None:
         self.data_dir = Path(data_dir or "data").resolve()
@@ -68,23 +68,28 @@ class IngestQueueCoordinator:
         self._rendition_queue: deque[dict[str, Any]] = deque()
         self._queued_rendition_ids: set[int] = set()
         self._in_flight_renditions: set[int] = set()
+        self._in_flight_purges: set[str] = set()
         self._worker: threading.Thread | None = None
         self._stopped = False
 
-    def has_active_ingest_jobs(self, data_dir: Path | None = None) -> bool:
-        """Return True when any active ingest job, in-flight retry, or in-flight rendition is running."""
+    def has_active_jobs(self, data_dir: Path | None = None) -> bool:
+        """Return True when any active job, in-flight retry, in-flight rendition, or in-flight purge is running."""
         target_dir = Path(data_dir) if data_dir is not None else self.data_dir
         if any(j.get("active") for j in active_mod.get_active_jobs(target_dir)):
             return True
         with self._state_lock:
-            return len(self._in_flight_retries) > 0 or len(self._in_flight_renditions) > 0
+            return len(self._in_flight_retries) > 0 or len(self._in_flight_renditions) > 0 or len(self._in_flight_purges) > 0
 
-    def active_ingest_count(self) -> int:
-        """Count active ingest/rendition jobs plus in-flight jobs not yet tracked in ``active_jobs``."""
+    def active_job_count(self) -> int:
+        """Count active jobs plus in-flight jobs not yet tracked in ``active_jobs``."""
         active_jobs = [j for j in active_mod.get_active_jobs(self.data_dir) if j.get("active")]
         represented_inbox_ids: set[int] = set()
         represented_rendition_ids: set[int] = set()
+        represented_job_ids: set[str] = set()
         for job in active_jobs:
+            jid = job.get("job_id")
+            if jid is not None:
+                represented_job_ids.add(str(jid))
             raw_id = job.get("inbox_id")
             if raw_id is not None:
                 try:
@@ -100,7 +105,8 @@ class IngestQueueCoordinator:
         with self._state_lock:
             unrep_retries = sum(1 for iid in self._in_flight_retries if iid not in represented_inbox_ids)
             unrep_renditions = sum(1 for rid in self._in_flight_renditions if rid not in represented_rendition_ids)
-        return len(active_jobs) + unrep_retries + unrep_renditions
+            unrep_purges = sum(1 for jid in self._in_flight_purges if jid not in represented_job_ids)
+        return len(active_jobs) + unrep_retries + unrep_renditions + unrep_purges
 
     def list_pending_cancel_ops(self) -> list[dict[str, Any]]:
         """Read valid ``queue_ops/cancel_*.json`` descriptors ordered by ``(queued_at, inbox_id)``."""
@@ -118,6 +124,29 @@ class IngestQueueCoordinator:
             except Exception:  # noqa: BLE001
                 continue
         ops.sort(key=lambda op: (float(op.get("queued_at") or 0.0), int(op.get("inbox_id") or 0)))
+        return ops
+
+    def list_pending_purge_ops(self) -> list[dict[str, Any]]:
+        """Read valid ``queue_ops/purge_*.json`` descriptors not currently in flight, ordered by ``(queued_at, job_id)``."""
+        if not self.ops_dir.is_dir():
+            return []
+        with self._state_lock:
+            in_flight = set(self._in_flight_purges)
+        ops: list[dict[str, Any]] = []
+        for path in self.ops_dir.glob("purge_*.json"):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(data, dict):
+                    continue
+                jid = data.get("job_id")
+                if not jid or "db_file" not in data or not isinstance(data.get("target_ids"), list):
+                    continue
+                if str(jid) in in_flight:
+                    continue
+                ops.append(data)
+            except Exception:  # noqa: BLE001
+                continue
+        ops.sort(key=lambda op: (float(op.get("queued_at") or 0.0), str(op.get("job_id") or "")))
         return ops
 
     def run_serialized_write(self, fn: Callable[[], _T], *, operation: str = "queue_write") -> _T:
@@ -141,12 +170,64 @@ class IngestQueueCoordinator:
         except Exception:  # noqa: BLE001
             pass
 
+    def _purge_op_path(self, job_id: str) -> Path:
+        return self.ops_dir / f"purge_{job_id}.json"
+
+    def _write_purge_op_atomic(self, op: dict[str, Any]) -> None:
+        self.ops_dir.mkdir(parents=True, exist_ok=True)
+        target = self._purge_op_path(str(op["job_id"]))
+        tmp = target.with_name(f"{target.name}.tmp.{secrets.token_hex(4)}")
+        tmp.write_text(json.dumps(op, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, target)
+
+    def _remove_purge_op(self, job_id: str) -> None:
+        try:
+            self._purge_op_path(job_id).unlink(missing_ok=True)
+        except Exception:  # noqa: BLE001
+            pass
+
     def _ensure_worker_locked(self) -> None:
         if self._stopped:
             return
         if self._worker is None or not self._worker.is_alive():
-            self._worker = threading.Thread(target=self._worker_loop, name="claire-ingest-queue", daemon=True)
+            self._worker = threading.Thread(target=self._worker_loop, name="claire-job-queue", daemon=True)
             self._worker.start()
+
+    def enqueue_document_purge(
+        self,
+        *,
+        db_file: Path,
+        kb_id: int,
+        account_id: int | None,
+        theme_label: str,
+        target_ids: list[str],
+        title: str,
+        tombstone: bool,
+        reason: str,
+        source: str = "web",
+    ) -> dict[str, Any]:
+        """Persist a deferred document purge operation and wake the background worker."""
+        job_id = f"j_purge_{secrets.token_hex(4)}"
+        op = {
+            "job_id": job_id,
+            "kind": "purge",
+            "kb_id": int(kb_id),
+            "account_id": account_id,
+            "theme_label": theme_label,
+            "db_file": str(db_file),
+            "target_ids": [str(x) for x in target_ids],
+            "title": title,
+            "tombstone": bool(tombstone),
+            "reason": reason,
+            "source": source,
+            "queued_at": time.time(),
+        }
+        self._write_purge_op_atomic(op)
+        with self._cond:
+            self._stopped = False
+            self._ensure_worker_locked()
+            self._cond.notify_all()
+        return op
 
     def enqueue_cancel_purge(self, *, db_file: Path, inbox_id: int, kb_id: int, document_id: str | None, prev_status: str, tombstone: bool, force: bool, reason: str, file_ref: str | None) -> dict[str, Any]:
         """Persist a deferred cancel/purge operation and wake the background worker."""
@@ -241,7 +322,7 @@ class IngestQueueCoordinator:
         tombstone_default = bool(getattr(settings, "is_purge_allowed", False))
         for iid, kb_id, doc_id, file_ref in orphan_rows:
             self.enqueue_cancel_purge(db_file=db_path, inbox_id=iid, kb_id=kb_id, document_id=doc_id, prev_status="done", tombstone=tombstone_default, force=False, reason="queue_recovery_cancel", file_ref=file_ref)
-        if pending_ops:
+        if pending_ops or self.list_pending_purge_ops():
             with self._cond:
                 self._stopped = False
                 self._ensure_worker_locked()
@@ -251,7 +332,7 @@ class IngestQueueCoordinator:
         inbox_id = int(op["inbox_id"])
         kb_id = int(op["kb_id"])
         db_file = Path(str(op["db_file"]))
-        if self.has_active_ingest_jobs():
+        if self.has_active_jobs():
             return
         try:
             def _execute() -> None:
@@ -294,6 +375,83 @@ class IngestQueueCoordinator:
         finally:
             self._remove_op(inbox_id)
             with self._cond:
+                self._cond.notify_all()
+
+    def _run_purge_op(self, op: dict[str, Any]) -> None:
+        job_id = str(op["job_id"])
+        kb_id = int(op["kb_id"])
+        db_file = Path(str(op["db_file"]))
+        target_ids = [str(x) for x in op.get("target_ids") or [] if x]
+        title = str(op.get("title") or (target_ids[0] if target_ids else job_id))
+        theme_label = str(op.get("theme_label") or "")
+        account_id = op.get("account_id")
+        tombstone = bool(op.get("tombstone", False))
+        reason = str(op.get("reason") or "web_purge")
+        source = str(op.get("source") or "web")
+        if self.has_active_jobs():
+            return
+        with self._state_lock:
+            if job_id in self._in_flight_purges:
+                return
+            self._in_flight_purges.add(job_id)
+        try:
+            with active_mod.active_job(
+                self.data_dir,
+                kind="purge",
+                job_id=job_id,
+                payload=title,
+                kb_id=kb_id,
+                theme_label=theme_label,
+                doc_id=(target_ids[0] if len(target_ids) == 1 else None),
+                title=title,
+                source=source,
+                account_id=account_id,
+            ) as job_handle:
+                job_handle.update(stage="purge", msg="문서 및 그래프 정리 중…")
+
+                def _execute() -> dict[str, Any]:
+                    if not db_file.is_file() or not target_ids:
+                        return {
+                            "deleted_documents": 0,
+                            "disk_files_unlinked": 0,
+                            "purged_count": 0,
+                            "graph_healed": {},
+                        }
+                    conn = dbm.connect_existing(db_file)
+                    try:
+                        return dbm.purge_document_cascade(
+                            conn,
+                            data_dir=self.data_dir,
+                            target_ids=target_ids,
+                            reason=reason,
+                            dry_run=False,
+                            tombstone=tombstone,
+                            kb_id=kb_id,
+                            heal=True,
+                            vacuum=False,
+                        )
+                    finally:
+                        conn.close()
+
+                report = self.run_serialized_write(_execute, operation="document_purge")
+                deleted_count = int(report.get("deleted_documents") or 0)
+                job_handle.update(
+                    stage="done",
+                    msg=f"{deleted_count}건 소각 완료",
+                    result={
+                        "purged_document_ids": target_ids,
+                        "deleted_documents": deleted_count,
+                        "disk_files_unlinked": int(report.get("disk_files_unlinked") or 0),
+                        "purged_count": int(report.get("purged_count") or 0),
+                        "graph_healed": report.get("graph_healed") or {},
+                    },
+                )
+        except Exception as exc:  # noqa: BLE001
+            _log.error("Background document purge failed for %s (kb=%s): %s", job_id, kb_id, scrub_text(exc))
+        finally:
+            self._remove_purge_op(job_id)
+            with self._state_lock:
+                self._in_flight_purges.discard(job_id)
                 self._cond.notify_all()
 
     def _spawn_retry(self, item: dict[str, Any]) -> None:
@@ -341,7 +499,7 @@ class IngestQueueCoordinator:
             finally:
                 with self._cond:
                     self._in_flight_retries.discard(inbox_id)
-                    if self._retry_queue or self.list_pending_cancel_ops():
+                    if self._retry_queue or self.list_pending_cancel_ops() or self.list_pending_purge_ops():
                         self._ensure_worker_locked()
                     self._cond.notify_all()
 
@@ -395,7 +553,7 @@ class IngestQueueCoordinator:
             finally:
                 with self._cond:
                     self._in_flight_renditions.discard(job_id)
-                    if self._retry_queue or self._rendition_queue or self.list_pending_cancel_ops():
+                    if self._retry_queue or self._rendition_queue or self.list_pending_cancel_ops() or self.list_pending_purge_ops():
                         self._ensure_worker_locked()
                     self._cond.notify_all()
 
@@ -406,7 +564,7 @@ class IngestQueueCoordinator:
         while True:
             pending_ops = self.list_pending_cancel_ops()
             if pending_ops:
-                if self.has_active_ingest_jobs():
+                if self.has_active_jobs():
                     with self._cond:
                         if self._stopped:
                             self._worker = None
@@ -416,7 +574,19 @@ class IngestQueueCoordinator:
                 self._run_cancel_op(pending_ops[0])
                 continue
 
-            if self.active_ingest_count() >= active_mod._MAX_EXPENSIVE_JOBS:
+            pending_purge_ops = self.list_pending_purge_ops()
+            if pending_purge_ops:
+                if self.has_active_jobs():
+                    with self._cond:
+                        if self._stopped:
+                            self._worker = None
+                            return
+                        self._cond.wait(timeout=self.poll_interval)
+                    continue
+                self._run_purge_op(pending_purge_ops[0])
+                continue
+
+            if self.active_job_count() >= active_mod._MAX_EXPENSIVE_JOBS:
                 with self._cond:
                     if self._stopped:
                         self._worker = None
@@ -430,7 +600,7 @@ class IngestQueueCoordinator:
                 if self._stopped:
                     self._worker = None
                     return
-                if self.list_pending_cancel_ops():
+                if self.list_pending_cancel_ops() or self.list_pending_purge_ops():
                     continue
                 if self._retry_queue:
                     retry_item = self._retry_queue.popleft()
@@ -465,14 +635,14 @@ class IngestQueueCoordinator:
             worker.join(timeout=timeout)
 
 
-def get_queue_coordinator(data_dir: Path | str | None = None, *, poll_interval: float = 0.5) -> IngestQueueCoordinator:
-    """Return the singleton ``IngestQueueCoordinator`` for ``data_dir``."""
+def get_queue_coordinator(data_dir: Path | str | None = None, *, poll_interval: float = 0.5) -> JobQueueCoordinator:
+    """Return the singleton ``JobQueueCoordinator`` for ``data_dir``."""
     resolved = Path(data_dir or "data").resolve()
     key = str(resolved)
     with _REGISTRY_LOCK:
         coord = _COORDINATORS.get(key)
         if coord is None:
-            coord = IngestQueueCoordinator(resolved, poll_interval=poll_interval)
+            coord = JobQueueCoordinator(resolved, poll_interval=poll_interval)
             _COORDINATORS[key] = coord
         return coord
 

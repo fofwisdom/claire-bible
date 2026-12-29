@@ -338,7 +338,7 @@ def _render_server_html(
 
 
 def _db_lock_health_snapshot(settings: Any) -> dict[str, Any]:
-    """Collect SQLite write-lock contention metrics and live ingest queue counts."""
+    """Collect SQLite write-lock contention metrics and live job queue counts."""
     from ...ingest import active as active_ingest
     from ...store import db as dbm
     from ...store import rendition_jobs as rj_store

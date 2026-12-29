@@ -848,7 +848,7 @@ def create_app(
         nonlocal active_expensive_jobs
         from ..ingest.queue_manager import get_queue_coordinator
 
-        coord_active = get_queue_coordinator(s.data_dir).active_ingest_count()
+        coord_active = get_queue_coordinator(s.data_dir).active_job_count()
         if max(active_expensive_jobs, coord_active) >= _MAX_EXPENSIVE_JOBS:
             raise HTTPException(status_code=503, detail="server is busy")
         active_expensive_jobs += 1
@@ -7132,33 +7132,126 @@ def create_app(
         dry_run = bool(body.get("dry_run", False))
         tombstone = bool(body.get("tombstone", True))
         reason = str(body.get("reason") or "web_purge").strip() or "web_purge"
+        background = bool(body.get("background", False))
 
-        def _do_purge() -> dict[str, Any]:
-            conn = dbm.connect_existing(theme_settings.db_file)
+        def _resolve_targets() -> list[dict[str, Any]]:
+            conn = dbm.connect_existing(theme_settings.db_file, readonly=True)
             try:
-                matched = dbm.resolve_document_targets(conn, target=target, kb_id=theme.id)
-                if not matched:
-                    return {"count": 0, "targets": [], "error": f"일치하는 소각 대상 문서를 찾을 수 없습니다: {target}"}
-                target_ids = [m["id"] for m in matched]
-                report = dbm.purge_document_cascade(
-                    conn,
-                    data_dir=theme_settings.data_dir,
-                    target_ids=target_ids,
-                    reason=reason,
-                    dry_run=dry_run,
-                    tombstone=tombstone,
-                    kb_id=theme.id,
-                )
-                report["targets"] = matched
-                report["kb_id"] = theme.id
-                return report
+                return dbm.resolve_document_targets(conn, target=target, kb_id=theme.id)
             finally:
                 conn.close()
 
-        res = await asyncio.to_thread(_do_purge)
-        if res.get("error") and not res.get("targets"):
-            return JSONResponse(res, status_code=404)
-        return JSONResponse(res)
+        matched = await asyncio.to_thread(_resolve_targets)
+        if not matched:
+            return JSONResponse(
+                {"count": 0, "targets": [], "error": f"일치하는 소각 대상 문서를 찾을 수 없습니다: {target}"},
+                status_code=404,
+            )
+        target_ids = [m["id"] for m in matched]
+        first_title = str(matched[0].get("title") or matched[0]["id"])
+        job_title = first_title if len(matched) == 1 else f"{first_title} (+{len(matched) - 1})"
+
+        if dry_run:
+            def _dry_purge() -> dict[str, Any]:
+                conn = dbm.connect_existing(theme_settings.db_file, readonly=True)
+                try:
+                    report = dbm.purge_document_cascade(
+                        conn,
+                        data_dir=theme_settings.data_dir,
+                        target_ids=target_ids,
+                        reason=reason,
+                        dry_run=True,
+                        tombstone=tombstone,
+                        kb_id=theme.id,
+                    )
+                    report["targets"] = matched
+                    report["kb_id"] = theme.id
+                    return report
+                finally:
+                    conn.close()
+
+            return JSONResponse(await asyncio.to_thread(_dry_purge))
+
+        if background:
+            from ..ingest.queue_manager import get_queue_coordinator
+
+            coordinator = get_queue_coordinator(theme_settings.data_dir)
+            op = await asyncio.to_thread(
+                coordinator.enqueue_document_purge,
+                db_file=theme_settings.db_file,
+                kb_id=theme.id,
+                account_id=getattr(theme, "account_id", None),
+                theme_label=theme.label,
+                target_ids=target_ids,
+                title=job_title,
+                tombstone=tombstone,
+                reason=reason,
+                source="web",
+            )
+            return JSONResponse(
+                {
+                    "ok": True,
+                    "queued": True,
+                    "job_id": op["job_id"],
+                    "targets": matched,
+                    "kb_id": theme.id,
+                    "dry_run": False,
+                    "tombstone": tombstone,
+                },
+                status_code=202,
+            )
+
+        def _do_purge() -> dict[str, Any]:
+            from ..ingest.active import active_job
+            from ..ingest.queue_manager import get_queue_coordinator
+
+            coordinator = get_queue_coordinator(theme_settings.data_dir)
+            with active_job(
+                theme_settings.data_dir,
+                kind="purge",
+                payload=job_title,
+                kb_id=theme.id,
+                theme_label=theme.label,
+                doc_id=(target_ids[0] if len(target_ids) == 1 else None),
+                title=job_title,
+                source="api",
+                account_id=getattr(theme, "account_id", None),
+            ) as job_handle:
+                job_handle.update(stage="purge", msg="문서 및 그래프 정리 중…")
+
+                def _execute() -> dict[str, Any]:
+                    conn = dbm.connect_existing(theme_settings.db_file)
+                    try:
+                        return dbm.purge_document_cascade(
+                            conn,
+                            data_dir=theme_settings.data_dir,
+                            target_ids=target_ids,
+                            reason=reason,
+                            dry_run=False,
+                            tombstone=tombstone,
+                            kb_id=theme.id,
+                        )
+                    finally:
+                        conn.close()
+
+                report = coordinator.run_serialized_write(_execute, operation="document_purge")
+                deleted_count = int(report.get("deleted_documents") or 0)
+                job_handle.update(
+                    stage="done",
+                    msg=f"{deleted_count}건 소각 완료",
+                    result={
+                        "purged_document_ids": target_ids,
+                        "deleted_documents": deleted_count,
+                        "disk_files_unlinked": int(report.get("disk_files_unlinked") or 0),
+                        "purged_count": int(report.get("purged_count") or 0),
+                        "graph_healed": report.get("graph_healed") or {},
+                    },
+                )
+            report["targets"] = matched
+            report["kb_id"] = theme.id
+            return report
+
+        return JSONResponse(await asyncio.to_thread(_do_purge))
 
     async def synthesize_route(request: Request) -> JSONResponse:
         from ..store.queries import synthesize

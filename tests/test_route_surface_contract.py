@@ -37,7 +37,7 @@ ANY = {"/providers", "/providers/test", "/providers/check", "/limits",
        "/api/me/backups", "/api/me/backups/download", "/api/me/backups/policy",
        # Notifications and Web Push of the account (PWA_NOTIFICATION_DESIGN.md PN5)
        "/api/me/notifications", "/api/me/notifications/read", "/api/me/push", "/api/me/push/subscriptions", "/api/me/push/kinds/{kind}", "/api/me/push/test",
-       "/api/me/ingest-queue", "/api/me/ingest-queue/{inbox_id}/retry", "/api/me/ingest-queue/{inbox_id}/cancel", "/api/me/ingest-queue/jobs/{job_id}/cancel", "/api/me/ingest-queue/renditions/{job_id}/retry", "/api/me/ingest-queue/renditions/{job_id}/cancel",
+       "/api/me/job-queue", "/api/me/job-queue/{inbox_id}/retry", "/api/me/job-queue/{inbox_id}/cancel", "/api/me/job-queue/jobs/{job_id}/cancel", "/api/me/job-queue/renditions/{job_id}/retry", "/api/me/job-queue/renditions/{job_id}/cancel",
        "/api/federation/status", "/api/federation/followers", "/api/federation/following", "/api/federation/following/{following_id}", "/api/federation/publish", "/api/federation/publish-preview", "/api/federation/withdraw", "/api/account/federation/blocks", "/api/account/federation/blocks/{block_id}", "/api/account/federation/portable", "/api/account/federation/portable/export", "/api/account/federation/portable/import", "/api/account/federation/portable/move", "/api/account/federation/portable/unlock", "/api/federation/reports",
        "/api/account/profile", "/api/account/profile/avatar", "/api/account/profile/header", "/api/federation/media", "/api/federation/media/{media_id}",
        # Federation client (FP4-5)

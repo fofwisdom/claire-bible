@@ -50,7 +50,7 @@ from . import federation_private_allowlist
 from . import federation_moderation
 from . import federation_profile
 from . import knowledge_federation
-from . import ingest_queue
+from . import job_queue
 from . import notifications as notification_routes
 from ..mastodon_api import routes as mastodon_api_routes
 from .common import AccountsContext, build_context, clean_purged_account_sign_in_rows, import_idp_client_secrets, prepare_auth_db, prepare_client_db, require_recent_auth
@@ -109,7 +109,7 @@ def build_account_routes(
         *invites.routes(ctx),
         *keys.routes(ctx),
         *features.routes(ctx),
-        *ingest_queue.routes(ctx),
+        *job_queue.routes(ctx),
         *notification_routes.routes(ctx),
         *feeds.routes(ctx),
         *storage.routes(ctx),
