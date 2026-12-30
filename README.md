@@ -164,7 +164,7 @@ claire-bible/
 
 ## 주요 문서
 
-- [기여 가이드 (Contributing)](CONTRIBUTING.md): 기여 절차, MIT + DCO(`Signed-off-by`) 규칙 및 코드·테스트 규약
+- [기여 가이드 (Contributing)](CONTRIBUTING.md): MIT 라이선스, 외부 PR·이슈 정책(DCO 미사용, 메인테이너 무의무·무보증, 향후 재라이선스 권한 안내) 및 개발·테스트 규약
 - [개발 환경 가이드](docs/implementation/DEVELOPMENT_ENVIRONMENT.md) · [개발 네트워크](docs/implementation/DEVELOPMENT_NETWORK.md): `uv`, Biome, CI 게이트, Docker 개발 스택 및 2서버 연합 개발 네트워크(`devnet`)
 - [문서 구조 안내](docs/README.md): 전체 문서 체계(`implementation/`, `design/`, `ideas/`) 및 정합성 검사 규칙
 - [프로젝트 원칙](docs/PRINCIPLES.md): 구현 변경에도 유지되는 불변 원칙

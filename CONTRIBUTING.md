@@ -8,20 +8,16 @@ Read [`docs/implementation/DEVELOPMENT_ENVIRONMENT.md`](docs/implementation/DEVE
 
 ---
 
-## 2. License and Developer Certificate of Origin (DCO)
+## 2. License and Contribution Policy
 
-1. **MIT License.** All contributions to this repository are licensed under the MIT License in [`LICENSE.md`](LICENSE.md).
-2. **DCO Sign-off Required.** Every commit must include a `Signed-off-by` line that certifies the Developer Certificate of Origin (version 1.1). By adding this line, you certify that you created the contribution or have the legal right to submit it under the MIT License.
-
-Add the sign-off line automatically with `git commit -s`:
-
-```text
-Signed-off-by: Your Name <your.email@example.com>
-```
+1. **MIT License.** This repository is licensed under the MIT License in [`LICENSE.md`](LICENSE.md). `BlackAn` and `FoW` hold the copyright of the existing codebase.
+2. **Maintainer Discretion and No Warranty.** External pull requests, issues, and feedback are permitted, but `BlackAn` and `FoW` have no obligation to review, merge, or maintain any pull request and may close a pull request without comment or implement an idea independently. The submitter is solely responsible for the origin, third-party rights compliance, and any AI-assisted content of a submission; the maintainers give no warranty and accept no liability for submissions. Do not post proprietary or confidential code in public issues or pull requests.
+3. **Re-licensing Permission (No DCO).** This repository does not use Developer Certificate of Origin (`Signed-off-by`) sign-offs. By submitting a pull request and checking the agreement box in `.github/PULL_REQUEST_TEMPLATE.md`, you keep copyright to your contribution and grant `BlackAn` and `FoW` a perpetual, worldwide, non-exclusive, royalty-free, irrevocable license to use, modify, distribute, and re-license your contribution under the current MIT License or any publicly available open-source or source-available license they adopt in the future. The maintainers request this permission because they are evaluating a future transition to a source-available license such as MITNC once its SPDX registration and text stabilize.
+4. **Third-Party Code Compatibility.** Do not add third-party code whose license conflicts with the MIT License or restricts future license transitions (for example, strong copyleft licenses such as GPL or AGPL). Follow the clean-room rule in Section 3.
 
 ---
 
-## 3. Contributor Rules
+## 3. Development Rules
 
 Follow these repository rules for every change:
 
@@ -42,7 +38,7 @@ Follow these repository rules for every change:
 
 ---
 
-## 4. Submitting a Change
+## 4. Verification Before Commit
 
 1. Run the local CI gate before opening a pull request:
    ```bash
@@ -50,4 +46,4 @@ Follow these repository rules for every change:
    ```
 2. Keep test fixtures free of personal data. Use invented names and RFC 2606 / RFC 6761 domains (`example.com`, `*.test`).
 3. Do not commit secrets, `.env` files, or local scratch bundles (`/scratch/` is ignored in `.gitignore`).
-4. Sign off every commit (`git commit -s`). The GitHub Actions workflow `.github/workflows/ci.yml` runs `scripts/ci.sh` on every pull request and push to `main`.
+4. The GitHub Actions workflow `.github/workflows/ci.yml` runs `scripts/ci.sh` on every pull request and push to `main`.

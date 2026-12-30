@@ -127,7 +127,7 @@ docs/
 
 0. **[`PRINCIPLES.md`](PRINCIPLES.md)** & **[`CONTRIBUTING.md`](../CONTRIBUTING.md)**
    - [`PRINCIPLES.md`](PRINCIPLES.md)에는 구현이 바뀌어도 유지되는 규칙만 둔다. 어기면 버그다. 원칙 간 충돌과 알려진 위반도 여기에 적는다.
-   - [`CONTRIBUTING.md`](../CONTRIBUTING.md)에는 기여 절차, DCO(`Signed-off-by`), 테스트·언어·용어 규칙을 둔다. 개발 환경 실행 절차는 [`DEVELOPMENT_ENVIRONMENT.md`](implementation/DEVELOPMENT_ENVIRONMENT.md)와 [`DEVELOPMENT_NETWORK.md`](implementation/DEVELOPMENT_NETWORK.md)를 본다.
+   - [`CONTRIBUTING.md`](../CONTRIBUTING.md)에는 라이선스·외부 참여 정책(DCO 미사용, 메인테이너 무의무·무보증, 향후 공개 라이선스 전환 권한 안내)과 개발·테스트·언어·용어 규칙을 둔다. 개발 환경 실행 절차는 [`DEVELOPMENT_ENVIRONMENT.md`](implementation/DEVELOPMENT_ENVIRONMENT.md)와 [`DEVELOPMENT_NETWORK.md`](implementation/DEVELOPMENT_NETWORK.md)를 본다.
 
 1. **[`docs/implementation/`](implementation/)**
    - 현재 실행 코드와 정확히 일치하는 기능 명세, 와이어 프로토콜, 스키마 및 운영 문서 집합입니다.

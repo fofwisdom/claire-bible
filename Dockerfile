@@ -12,7 +12,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && gem install --no-document 'asciidoctor:~> 2.0.26' 'asciidoctor-revealjs:~> 5.2.0' \
     && rm -rf /var/lib/apt/lists/* /root/.gem /var/lib/gems/*/cache/*
 
-COPY pyproject.toml uv.lock README.md ./
+COPY pyproject.toml uv.lock README.md LICENSE.md ./
 # stealth extra = curl-cffi + patchright, audio extra = yt-dlp[curl-cffi], ko extra = kiwipiepy
 # All Python dependencies (including yt-dlp[curl-cffi]) are pinned and hash-verified via uv.lock.
 RUN uv sync --locked --no-dev --no-install-project --extra stealth --extra audio --extra ko \
@@ -33,7 +33,8 @@ RUN uv pip install --no-cache --no-deps . \
 # 빌드마다 바뀌는 식별값은 모든 대형 설치가 끝난 뒤에만 이미지 메타데이터로 주입한다.
 ARG CLAIRE_BUILD_COMMIT="unknown"
 ARG CLAIRE_IMAGE_TAG="local"
-LABEL org.opencontainers.image.revision="$CLAIRE_BUILD_COMMIT"
+LABEL org.opencontainers.image.revision="$CLAIRE_BUILD_COMMIT" \
+      org.opencontainers.image.licenses="MIT"
 ENV CLAIRE_BUILD_COMMIT="$CLAIRE_BUILD_COMMIT" \
     CLAIRE_IMAGE_TAG="$CLAIRE_IMAGE_TAG"
 RUN if [ "$CLAIRE_BUILD_COMMIT" != "unknown" ] && [ -n "$CLAIRE_BUILD_COMMIT" ]; then \

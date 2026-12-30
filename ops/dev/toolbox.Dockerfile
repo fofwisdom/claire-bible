@@ -57,7 +57,7 @@ RUN arch="$(dpkg --print-architecture)" \
 
 # Layer 1 (lockfiles): Python dependencies (all extras and dev group) into /opt/claire-venv.
 WORKDIR /tmp/claire-deps
-COPY pyproject.toml uv.lock README.md ./
+COPY pyproject.toml uv.lock README.md LICENSE.md ./
 RUN uv sync --locked --no-install-project --all-extras \
     && uv cache clean && rm -rf /root/.cache /tmp/claire-deps \
     && chmod -R a+rX /opt/claire-venv

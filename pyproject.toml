@@ -3,6 +3,8 @@ name = "claire-bible"
 version = "0.1.0"
 description = "Claire Bible: Multi-source personal and shared knowledge base and ontology knowledge graph engine (SQLite, AsciiDoc AOT, MCP, ActivityPub)"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE.md"]
 requires-python = ">=3.15"
 dependencies = [
     "pydantic>=2.14",
