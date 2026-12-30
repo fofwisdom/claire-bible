@@ -11,7 +11,7 @@ from ...ontology.base import Document
 from ..normalize import content_hash
 from .base import FetchError, fetch_settings
 
-MAX_STAGE_FILE_BYTES = 20 * 1024 * 1024
+MAX_STAGE_FILE_BYTES = 100 * 1024 * 1024
 _TEXT_FILE_SUFFIXES: frozenset[str] = frozenset({".md", ".txt", ".markdown", ".rst", ".adoc", ".asciidoc", ""})
 
 
@@ -19,7 +19,7 @@ def fetch_text(payload: str, *, full_content: bool = False) -> Document:
     """Build a Note-style Document from plain text."""
     del full_content
     text = payload.strip()
-    title = text.splitlines()[0][:80] if text else "untitled note"
+    title = text.splitlines()[0][:200] if text else "untitled note"
     return Document(
         title=title,
         raw_text=text,

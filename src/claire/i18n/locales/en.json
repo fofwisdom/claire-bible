@@ -5774,6 +5774,7 @@
   "console.support.pipeline.vlm.status_label": "VLM API model",
   "console.support.pipeline.vlm.escalation_label": "Escalation conditions",
   "console.support.pipeline.vlm.escalation_value": "Runs only after domain adapters, static HTTP, general web adapters, Scrapling, and CDP all leave fewer than 300 characters or fail the content guard while body images exist (up to {max_images} images).",
+  "console.support.pipeline.vlm.escalation_value_unlimited": "Runs only after domain adapters, static HTTP, general web adapters, Scrapling, and CDP all leave fewer than 300 characters or fail the content guard while body images exist (unlimited images).",
   "console.support.pipeline.vlm.language_label": "Output language",
   "console.support.pipeline.vlm.staging_label": "Agent client staging",
   "console.support.pipeline.vlm.staging_value": "stage_raw disables enable_vlm_transcription so server VLM is never called during staging.",

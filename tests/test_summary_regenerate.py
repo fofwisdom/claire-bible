@@ -716,7 +716,7 @@ def test_extract_and_summarize_prompts_exclude_non_body_and_boilerplate():
     assert "ignore bibliography/reference lists, acknowledgements/funding notices, author biographies, boilerplate, and raw appendix dumps" in sum_prompt
 
 
-def test_gemini_compose_presentation_enforces_doc_to_prompt_safety_cap(monkeypatch: pytest.MonkeyPatch):
+def test_gemini_compose_presentation_preserves_full_content_without_safety_cap(monkeypatch: pytest.MonkeyPatch):
     from claire.core.config import get_settings
     from claire.extract.gemini_provider import GeminiProvider
 
@@ -741,15 +741,13 @@ def test_gemini_compose_presentation_enforces_doc_to_prompt_safety_cap(monkeypat
         gp.client.interactions.create.side_effect = _fake_create
         setattr(gp, "_call", lambda fn, *, bucket=None, min_interval=None: fn())
 
-        # Even with full_content=True, doc_to_prompt enforces Safety Cap = max(100000, pdf_max_extract_chars * 2).
+        # With full_content=True, doc_to_prompt preserves the entire raw_text beyond 100,000 chars without truncation.
         oversized = "X" * 120000
         doc = Document(id="doc_cap", title="Oversized", url="https://example.org/big", source_type="web", raw_text=oversized, meta={"full_content": True})
         out = gp.compose_presentation(doc)
         assert out.startswith("= Presentation")
         assert len(captured_inputs) == 1
-        assert oversized not in captured_inputs[0]
-        assert ("X" * 100000) in captured_inputs[0]
-        assert ("X" * 100001) not in captured_inputs[0]
+        assert oversized in captured_inputs[0]
     finally:
         get_settings.cache_clear()
 

@@ -447,7 +447,7 @@ def fetch_video(
     if not full_text_blob:
         raise FetchError(f"Failed to extract video details for {url}")
 
-    video_budget = getattr(settings, "video_max_extract_chars", 200000)
+    video_budget = getattr(settings, "video_max_extract_chars", 0)
     budget = 0 if full_content else video_budget
     raw_text, is_truncated, orig_chars, raw_chars = slice_document_text(
         full_text_blob, budget, strategy=settings.slicing_strategy

@@ -243,7 +243,7 @@ def format_post_to_text(
         "created_at": created_at_ts,
     }
 
-    return subject, text_doc, links[:50], anchors, images[:20], meta_extras
+    return subject, text_doc, links[:500], anchors, images[:100], meta_extras
 
 
 def fetch_hoyolab(
@@ -271,12 +271,12 @@ def fetch_hoyolab(
     )
 
     canonical = f"https://www.hoyolab.com/article/{post_id}"
-    anchor_pairs = [{"url": u, "anchor": anchors.get(u, "")} for u in links[:50]]
+    anchor_pairs = [{"url": u, "anchor": anchors.get(u, "")} for u in links[:500]]
 
     meta: dict[str, Any] = {
         "fetch_via": "hoyolab",
         "effective_url": canonical,
-        "links": links[:50],
+        "links": links[:500],
         "link_anchors": anchor_pairs,
         "images": images,
         "raw_truncated": is_truncated,

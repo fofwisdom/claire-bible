@@ -119,7 +119,11 @@ from .mcp_tools import build_mcp_app
 from ..core.ports import get_document_renderer, get_slide_renderer, get_web_ui_renderer
 from .static_assets import BundleStaticFiles
 from .security import (
+    INGEST_REQUEST_MAX_BYTES,
+    MAX_REQUEST_BODY,
     ErrorBoundaryMiddleware,
+    LargePayloadBusy,
+    LargePayloadGuard,
     WebRuntimeConfig,
     lookup_route_rule,
     read_json_body,
@@ -363,11 +367,23 @@ def _failure_result(exc: BaseException, label: str) -> dict[str, Any]:
     return {"error": f"{label} failed: {scrub_exception(exc)}", "ok": False}
 
 
-async def _json_object(request: Request) -> dict[str, Any]:
-    body = await read_json_body(request)
+async def _json_object(request: Request, *, max_bytes: int = MAX_REQUEST_BODY) -> dict[str, Any]:
+    body = await read_json_body(request, max_bytes=max_bytes)
     if not isinstance(body, dict):
         raise HTTPException(status_code=400, detail="json object required")
     return body
+
+
+async def _read_large_json_object(request: Request, *, max_bytes: int = INGEST_REQUEST_MAX_BYTES) -> dict[str, Any]:
+    guard = LargePayloadGuard(request)
+    if not guard.check_initial():
+        raise HTTPException(status_code=429, detail="server_busy", headers={"Retry-After": "1"})
+    try:
+        return await _json_object(guard.guarded_request(), max_bytes=max_bytes)
+    except LargePayloadBusy as exc:
+        raise HTTPException(status_code=429, detail="server_busy", headers={"Retry-After": "1"}) from exc
+    finally:
+        guard.release()
 
 
 def _consume_task_result(task: asyncio.Task[Any]) -> None:
@@ -4542,7 +4558,7 @@ def create_app(
         return JSONResponse(limited.to_dict(), status_code=429, headers={"Retry-After": str(limited.retry_after_seconds)})
 
     async def do_ingest(request: Request) -> JSONResponse:
-        body = await _json_object(request)
+        body = await _read_large_json_object(request, max_bytes=INGEST_REQUEST_MAX_BYTES)
         theme, theme_settings, theme_svc = _get_personal_kb_ctx(request)
         principal = request_principal(request)
         target_kb = _resolve_onestop_target_kb(request, body)
@@ -4761,7 +4777,7 @@ def create_app(
         return JSONResponse(rep_dict)
 
     async def do_reingest(request: Request) -> JSONResponse:
-        body = await _json_object(request)
+        body = await _read_large_json_object(request, max_bytes=INGEST_REQUEST_MAX_BYTES)
         # Re-ingest and regenerate extract with the server API (AED4-rev); an agent client re-opens a document with ``extract_stage(document_id=..., force=True)``.
         await _refuse_server_api_for_agent_client(request)
         theme, theme_settings, theme_svc = _get_theme_ctx(request, body)
@@ -7450,7 +7466,7 @@ def create_app(
     async def ingest_stream_route(request: Request) -> Response:
         from ..extract.provider import set_progress_callback
 
-        body = await _json_object(request)
+        body = await _read_large_json_object(request, max_bytes=INGEST_REQUEST_MAX_BYTES)
         theme, theme_settings, theme_svc = _get_personal_kb_ctx(request)
         principal = request_principal(request)
         target_kb = _resolve_onestop_target_kb(request, body)
@@ -7596,7 +7612,7 @@ def create_app(
     async def reingest_stream_route(request: Request) -> StreamingResponse:
         from ..extract.provider import set_progress_callback
 
-        body = await _json_object(request)
+        body = await _read_large_json_object(request, max_bytes=INGEST_REQUEST_MAX_BYTES)
         # Re-ingest and regenerate extract with the server API (AED4-rev); an agent client re-opens a document with ``extract_stage(document_id=..., force=True)``.
         await _refuse_server_api_for_agent_client(request)
         theme, theme_settings, theme_svc = _get_theme_ctx(request, body)
@@ -9649,17 +9665,31 @@ def create_app(
     mcp_app = build_mcp_app(s, theme_mgr=theme_mgr, svc=svc, service_pool=service_pool)
 
     async def mcp_route(request: Request) -> Response:
+        guard = LargePayloadGuard(request)
+        if not guard.check_initial():
+            return JSONResponse({"error": "server_busy", "message": "Server is busy; retry later"}, status_code=429, headers={"Retry-After": "1"})
+
         response_meta: dict = {}
         chunks: list[bytes] = []
 
         async def send(message: dict) -> None:
+            if guard.busy:
+                return
             if message["type"] == "http.response.start":
                 response_meta["status"] = message["status"]
                 response_meta["headers"] = message.get("headers", [])
             elif message["type"] == "http.response.body":
                 chunks.append(message.get("body", b""))
 
-        await mcp_app(request.scope, request.receive, send)
+        try:
+            try:
+                await mcp_app(request.scope, guard.make_receive(), send)
+            except LargePayloadBusy:
+                pass
+            if guard.busy:
+                return JSONResponse({"error": "server_busy", "message": "Server is busy; retry later"}, status_code=429, headers={"Retry-After": "1"})
+        finally:
+            guard.release()
         status_code = response_meta.get("status", 500)
         resp = Response(
             content=b"".join(chunks),

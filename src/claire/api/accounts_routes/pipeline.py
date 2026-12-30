@@ -278,11 +278,13 @@ def _vlm_card(settings: Any, view: dict[str, Any]) -> str:
     vlm = view["vlm"]
     order = (view.get("stt") or {}).get("order") or {}
     vlm_lang = str(order.get("vlm_language") or "-")
-    max_images = int(getattr(settings, "vlm_max_images", 20) or 20)
+    raw_max_images = getattr(settings, "vlm_max_images", 50)
+    max_images = int(50 if raw_max_images is None else raw_max_images)
+    escalation_text = _k("vlm.escalation_value_unlimited") if max_images <= 0 else _k("vlm.escalation_value", max_images=max_images)
     kv = console_kv(
         [
             {"label": _k("vlm.status_label"), "value_html": _media_html(vlm, strip_effort=True)},
-            {"label": _k("vlm.escalation_label"), "value": _k("vlm.escalation_value", max_images=max_images)},
+            {"label": _k("vlm.escalation_label"), "value": escalation_text},
             {"label": _k("vlm.language_label"), "value_html": _code(vlm_lang)},
             {"label": _k("vlm.staging_label"), "value": _k("vlm.staging_value")},
         ],

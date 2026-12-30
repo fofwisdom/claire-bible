@@ -13,6 +13,7 @@ from starlette.testclient import TestClient
 from claire.api import server
 from claire.store import accounts as accounts_store
 from claire.store import client_db
+from claire.store.federation_client import TIMELINE_CONTENT_MAX_BYTES
 from tests.test_e2e_federation_following import _client_rows, _Sidecar
 from tests.test_federation_console import ALPHA_PUBLIC_ID, PUBLIC_URL, _Client, _db, _isolate, _prepare, _session  # noqa: F401  (_isolate is an autouse fixture)
 
@@ -131,7 +132,7 @@ def test_e2e_blocks_limits_and_the_actor_rule(env):
     assert env.sidecar.call("GET", "/timeline-interest?actor=" + STRANGER.replace(":", "%3A").replace("/", "%2F")).json()["followed"] is False
 
     # Limits of Section 6.3: a larger event is refused.
-    assert _send(env, _event("Create", CAROL, _object(f"{CAROL}/notes/11", CAROL, content_html="x" * (64 * 1024 + 1)))) == {"decision": "rejected", "reason": "too_large", "items": 0, "notices": [], "forward_actor_public_ids": []}
+    assert _send(env, _event("Create", CAROL, _object(f"{CAROL}/notes/11", CAROL, content_html="x" * (TIMELINE_CONTENT_MAX_BYTES + 1)))) == {"decision": "rejected", "reason": "too_large", "items": 0, "notices": [], "forward_actor_public_ids": []}
     attachment = {"url": "https://remote.example/media/1.png", "media_type": "image/png", "name": None, "width": None, "height": None, "blurhash": None}
     assert _send(env, _event("Create", CAROL, _object(f"{CAROL}/notes/12", CAROL, attachments=[attachment] * 9)))["reason"] == "too_large"
     assert _send(env, _event("Create", CAROL, _object(f"{CAROL}/notes/12", CAROL, attachments=[attachment] * 8)))["items"] == 1

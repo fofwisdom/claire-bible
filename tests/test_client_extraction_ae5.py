@@ -2070,7 +2070,7 @@ def test_case_c_cross_account_force_takeover_and_release_denied_at_service_layer
 
 def test_case_d_get_extraction_spec_validates_sealed_schema_and_r1_fields() -> None:
     """R1 contract: get_extraction_spec() validates against ExtractionSpecResponse, preserves existing keys, omits detail_rules, and exposes workflow, staging_limits, lease_policy, and conflict_recovery."""
-    from claire.api.security import MAX_REQUEST_BODY
+    from claire.api.security import INGEST_REQUEST_MAX_BYTES, STAGE_MULTIPART_MAX_BYTES
     from claire.api.v1.schemas import ExtractionSpecResponse
 
     spec = ce.get_extraction_spec()
@@ -2082,7 +2082,9 @@ def test_case_d_get_extraction_spec_validates_sealed_schema_and_r1_fields() -> N
     assert validated.workflow["personal_kb_only"] is True
     assert validated.workflow["judgement_protocol"]["answer_shapes"].keys() == {"same_entity", "relationship", "watch"}
     assert validated.staging_limits["max_stage_file_bytes"] == ce.MAX_STAGE_FILE_BYTES
-    assert validated.staging_limits["max_request_body_bytes"] == MAX_REQUEST_BODY
+    assert validated.staging_limits["max_stage_base64_file_bytes"] == ce.MAX_STAGE_BASE64_FILE_BYTES
+    assert validated.staging_limits["max_request_body_bytes"] == INGEST_REQUEST_MAX_BYTES
+    assert validated.staging_limits["max_multipart_request_body_bytes"] == STAGE_MULTIPART_MAX_BYTES
     assert validated.staging_limits["default_chunk_limit"] == ce.DEFAULT_STAGED_CHUNK_LIMIT
     assert ".pdf" in validated.staging_limits["supported_file_extensions"]
     assert validated.lease_policy["default_ttl_seconds"] == 600.0

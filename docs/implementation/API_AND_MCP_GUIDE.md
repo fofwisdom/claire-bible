@@ -72,7 +72,10 @@ The scope `write` replaces `collaborator` (SHARED_KNOWLEDGE_BASES_AND_THEMES_DES
 비공개 지식베이스(`is_public=false`), 숨김 문서(`hidden=true`), 또는 인증이 필요한 경로에 자격증명이 없거나 권한이 부족한 요청이 인입될 경우, 외부 정찰에 리소스·경로의 존재 여부를 노출하지 않기 위해 `401 Unauthorized` 또는 `403 Forbidden` 대신 **HTTP `404 Not Found`** 를 반환한다. (구 서버 전역 스위치 `CLAIRE_ANONYMOUS_READONLY`는 스키마 v48 마이그레이션과 함께 제거되었다.)
 
 ### 1.6 요청 크기 제한
-모든 API 및 MCP 요청 본문은 최대 1MB (`1,048,576` bytes)로 하드 제한된다. 초과 시 즉시 HTTP `413 Request Entity Too Large`로 차단된다.
+일반 API 및 콘솔 요청 본문은 `src/claire/api/security.py::MAX_REQUEST_BODY`(1 MiB, `1,048,576` bytes)로 제한된다. 대용량 원문 적재와 클라이언트 추출 스테이징·제출 경로는 `src/claire/api/security.py::BodyLimitMiddleware` 및 `ops/edge/claire/routes.conf`에서 계층별 상한을 적용한다:
+- **적재·JSON 스테이징·제출·MCP 계층 (`src/claire/api/security.py::INGEST_REQUEST_MAX_BYTES`, `32 MiB`)**: `/ingest`, `/ingest-stream`, `/reingest`, `/reingest-stream`(네임스페이스 접두 경로 포함), `/api/v1/kbs/personal/ingest`, `/api/v1/kbs/personal/ingest/stream`, `/api/client-extraction/sources/*/submit`, `/api/v1/extraction/sources/*/submit`, `/mcp`, 그리고 비-multipart JSON `/stage`(디코딩 기준 `MAX_STAGE_BASE64_FILE_BYTES = 20 MiB`).
+- **Multipart 파일 스테이징 및 미디어 업로드 계층 (`src/claire/api/security.py::STAGE_MULTIPART_MAX_BYTES`, `104 MiB`)**: `Content-Type: multipart/form-data`인 `/api/client-extraction/stage` 및 `/api/v1/extraction/stage`(파일 최대 `MAX_STAGE_FILE_BYTES = 100 MiB`), 미디어 업로드(`/api/federation/media`, `/api/v1/media`, `/api/v2/media` `104 MiB`), 프로필 미디어(`4 MiB`).
+- 1 MiB를 초과하는 다중 MiB 스테이징·제출·MCP 요청은 `src/claire/api/security.py::MAX_LARGE_PAYLOAD_CONCURRENT`(기본 `4`) 동시성 제한으로 보호되며, 초과 시 `429 server_busy`, 경로 상한 초과 시 HTTP `413 Request Entity Too Large`를 반환한다.
 
 ### 1.7 지식 베이스 선택 (CT23)
 - **경로**: 네임스페이스 라우트는 경로가 지식 베이스를 정한다. `/themes/{number}/…`(네트워크 모드는 `/@{u}/themes/{number}/…`)는 그 지식 베이스, 고정이 없으면 계정의 개인 지식 베이스다.
@@ -335,7 +338,7 @@ Claire `api` embeds the OAuth 2.1 Authorization Server (`src/claire/api/oauth.py
 
 | 메서드 | 경로 | 최소 스코프 | 요청 매개변수 / 본문 | 응답 / 주요 오류 |
 | :--- | :--- | :--- | :--- | :--- |
-| `POST` | `/api/client-extraction/stage` | `write` | JSON `{url_or_text \| url \| text, title?, source_type?, full_content?: bool (기본 true)}`, JSON `{filename, content_base64, ...}`, 또는 `multipart/form-data` `file` (PDF·DOCX·ODT·HTML·MD·TXT·RST·ADOC, 최대 20 MiB) | 200 `{document_id, kb_id, content_hash, raw_chars, extraction_status: "pending", ...}` / 400 `invalid_full_content`·`file_required` / 413 `file_too_large` |
+| `POST` | `/api/client-extraction/stage` | `write` | JSON `{url_or_text \| url \| text, title?, source_type?, full_content?: bool (기본 true)}`, JSON `{filename, content_base64, ...}`(디코딩 최대 20 MiB, `MAX_STAGE_BASE64_FILE_BYTES`, 요청 본문 최대 32 MiB), 또는 `multipart/form-data` `file` (PDF·DOCX·ODT·HTML·MD·TXT·RST·ADOC, 최대 100 MiB `MAX_STAGE_FILE_BYTES`, 요청 본문 최대 104 MiB) | 200 `{document_id, kb_id, content_hash, raw_chars, extraction_status: "pending", ...}` / 400 `invalid_full_content`·`file_required` / 413 `file_too_large` / 429 `server_busy` |
 | `GET` | `/api/client-extraction/sources` | `write` | query `status` (기본 `"pending"`, `"all"` 허용), `limit` (기본 `50`) | 200 `{sources: [...], count}` |
 | `POST` | `/api/client-extraction/sources/{document_id}/claim` | `write` | 선택 JSON `{client_id?, lease_seconds?: float (기본 600.0), force?: bool}` | 200 `{document_id, claim_token, lease_expires_at, content_hash, ...}` / 400 `invalid_lease_seconds` / 403·503 임베딩 사전 점검 실패 / 409 `claim_conflict` (`force=false` 활성 임대) |
 | `POST` | `/api/client-extraction/sources/{document_id}/renew` | `write` | JSON `{claim_token, lease_seconds?: float (기본 600.0)}` | 200 `{document_id, claim_token, lease_expires_at}` / 400 `invalid_lease_seconds` / 409 |
@@ -554,5 +557,5 @@ curl -s -X POST https://claire.example.com/mcp \
 | `401 Unauthorized` | 유효하지 않거나 만료된 토큰 (`WWW-Authenticate` 반환) | 토큰 재확인 또는 OAuth 2.1 재인증(`/oauth/authorize`·`/device`) 및 `/account/mcp` 부여 확인 |
 | `403 Forbidden` | 자격증명 채널 다중 제공(Bearer + Cookie 등), 쓰기 권한 부족 | 인증 채널을 하나로 통일하거나 스코프 권한 확인 |
 | `404 Not Found` | 존재하지 않는 리소스, 또는 **비인증/비공개 지식베이스 스텔스 모드** | 지식베이스 `is_public` 설정 및 자격증명 확인 |
-| `413 Request Entity Too Large` | 요청 본문 크기가 1MB를 초과함 | 전송 페이로드 크기 축소 |
+| `413 Request Entity Too Large` | 요청 본문 크기가 해당 경로의 상한(일반 `1 MiB`, 적재·JSON·제출·MCP `32 MiB`, multipart 스테이징·미디어 `104 MiB`)을 초과함 | 전송 페이로드 크기 축소 또는 20 MiB 초과 파일은 `multipart/form-data` 사용 |
 | `421 Misdirected Request` | 요청의 `Host` 헤더가 `CLAIRE_FQDN`과 불일치 | 프록시의 Host 헤더 전달 설정 또는 FQDN 환경변수 점검 |

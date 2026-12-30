@@ -9,7 +9,8 @@ from typing import Any
 from .base import VisionTranscriptProvider, VisionTranscriptResult
 
 logger = logging.getLogger(__name__)
-MAX_IMAGE_BYTES = 10 * 1024 * 1024
+MAX_IMAGE_BYTES = 20 * 1024 * 1024
+MAX_VLM_TOTAL_BYTES = 100 * 1024 * 1024
 
 
 class GeminiVisionProvider(VisionTranscriptProvider):
@@ -39,7 +40,8 @@ class GeminiVisionProvider(VisionTranscriptProvider):
         raw_model = str(getattr(s, "vlm_model", None) or "").strip() or str(getattr(s, "gemini_model", None) or "").strip() or "gemini-3.8-flash"
         api_model, _ = split_gemini_model_and_effort(raw_model)
         self.model = api_model or raw_model
-        self.max_images = getattr(s, "vlm_max_images", 20)
+        raw_max_images = getattr(s, "vlm_max_images", 50)
+        self.max_images = 50 if raw_max_images is None else int(raw_max_images)
         self.language = getattr(s, "effective_vlm_language", None) or (s.effective_preferred_languages[0] if getattr(s, "effective_preferred_languages", None) else "ko")
 
     @staticmethod
@@ -130,7 +132,7 @@ class GeminiVisionProvider(VisionTranscriptProvider):
         from google.genai import types
 
         client = self._get_client()
-        target_images = images[: self.max_images]
+        target_images = list(images) if self.max_images <= 0 else list(images[: self.max_images])
         parts: list[Any] = []
 
         from ..untrusted import UNTRUSTED_DATA_WARNING, content_nonce, frame_untrusted_data
@@ -169,7 +171,18 @@ class GeminiVisionProvider(VisionTranscriptProvider):
             )
         parts.append(system_instruction)
 
+        total_bytes = len(system_instruction.encode("utf-8"))
+        if total_bytes > MAX_VLM_TOTAL_BYTES:
+            return VisionTranscriptResult(
+                text="",
+                images_processed=0,
+                model=self.model,
+                language=target_lang,
+                error=f"VLM payload exceeds cumulative size limit ({MAX_VLM_TOTAL_BYTES} bytes)",
+            )
+
         processed_count = 0
+        hit_total_limit = False
         for item in target_images:
             if isinstance(item, str):
                 url = item
@@ -187,7 +200,12 @@ class GeminiVisionProvider(VisionTranscriptProvider):
             if not download_res:
                 continue
             img_bytes, mime_type = download_res
+            if total_bytes + len(img_bytes) > MAX_VLM_TOTAL_BYTES:
+                hit_total_limit = True
+                logger.warning("Stopping VLM image batch at %d/%d images: cumulative payload would exceed MAX_VLM_TOTAL_BYTES (%d bytes)", processed_count, len(target_images), MAX_VLM_TOTAL_BYTES)
+                break
 
+            total_bytes += len(img_bytes)
             parts.append(types.Part.from_bytes(data=img_bytes, mime_type=mime_type))
             processed_count += 1
 
@@ -197,7 +215,7 @@ class GeminiVisionProvider(VisionTranscriptProvider):
                 images_processed=0,
                 model=self.model,
                 language=target_lang,
-                error="No valid image bytes could be loaded",
+                error=f"VLM payload exceeds cumulative size limit ({MAX_VLM_TOTAL_BYTES} bytes)" if hit_total_limit else "No valid image bytes could be loaded",
             )
 
         from ...accounts.provider_policy import ProviderPolicyError

@@ -181,7 +181,7 @@ VMware Explore 숫자형 영상 상세 페이지가 Presentation PDF를 명시�
 | `CLAIRE_VIDEO_CACHE_TTL_SEC` | `259200` | 정수 (초) | 비디오 오디오 스트림 처리/적재 실패 시 로컬 보존 기간 (기본 3일 = 259,200초). 재적재 시 원격 다운로드를 건너뛰고 캐시 재사용. |
 | `CLAIRE_VIDEO_MAX_DURATION_SEC` | `14400` | 양의 정수 (초) | STT용 yt-dlp 미디어 다운로드의 최대 재생 시간 (기본 4시간). 메타데이터의 재생 시간이 이보다 길거나 라이브 스트림이면 다운로드와 STT를 하지 않고 `stt_error`를 남긴다. 메타데이터와 발행자 CC는 그대로 수집한다 ([INGESTION.md](INGESTION.md) §9.1). |
 | `CLAIRE_VIDEO_MAX_DOWNLOAD_BYTES` | `1073741824` | 양의 정수 (bytes) | STT용 yt-dlp 미디어 다운로드 파일 1개의 최대 크기 (기본 1 GiB). yt-dlp `max_filesize`와 다운로드 진행 중 누적 바이트를 모두 검사한다. |
-| `CLAIRE_PRESENTATION_PDF_MAX_BYTES` | `67108864` | 양의 정수 (bytes) | 지원되는 영상 상세 페이지에서 내려받는 Presentation PDF 원본 1개의 최대 크기. 기본값은 64 MiB이며 `Content-Length`와 실제 스트림 누적 크기를 모두 검사한다.[^video-presentation-settings] |
+| `CLAIRE_PRESENTATION_PDF_MAX_BYTES` | `104857600` | 양의 정수 (bytes) | 지원되는 영상 상세 페이지에서 내려받는 Presentation PDF 원본 1개의 최대 크기. 기본값은 100 MiB이며 `Content-Length`와 실제 스트림 누적 크기를 모두 검사한다.[^video-presentation-settings] |
 | `CLAIRE_FFMPEG_BIN` | `ffmpeg` | 실행 파일명 또는 경로 | 오디오 추출 및 다운샘플링에 사용할 `ffmpeg` 바이너리 경로. |
 | `CLAIRE_YTDLP_EXTRACTOR_ARGS` | `generic:impersonate` | 문자열 | yt-dlp 브라우저 핑거프린트 위장 인자. |
 | `CLAIRE_ENABLE_VLM_TRANSCRIPTION` | `1` (`true`) | `0`, `1`, `true`, `false` | 본문이 부족한 웹 문서의 이미지·인포그래픽을 VLM으로 전사할지 여부. `0`이면 VLM 프로바이더가 `mock`으로 고정된다. |
@@ -262,20 +262,20 @@ TypeSafe AI Jev는 서버 관리자 계정의 작업(서버 자격 증명이든 
 
 | 환경변수명 (레거시/마이그레이션 대상) | 기본값 | 허용 값 / 타입 | 설명 |
 | :--- | :--- | :--- | :--- |
-| `CLAIRE_RAW_CHAR_BUDGET` | `20000` | 정수 (글자 수) | 원문 텍스트 수집 기본 보관 상한 (웹, 텍스트 파일, X, 유튜브 등). |
-| `CLAIRE_PDF_MAX_EXTRACT_CHARS` | `50000` | 정수 (글자 수) | PDF 파싱 시 스트림에서 추출할 최대 텍스트 분량. ([INGESTION.md](INGESTION.md) §7.1 참조) |
+| `CLAIRE_RAW_CHAR_BUDGET` | `0` | 정수 (글자 수, `0` = 무제한) | 원문 텍스트 수집 기본 보관 상한 (웹, 텍스트 파일, X, 유튜브 등). |
+| `CLAIRE_PDF_MAX_EXTRACT_CHARS` | `0` | 정수 (글자 수, `0` = 무제한) | PDF 파싱 시 스트림에서 추출할 최대 텍스트 분량. ([INGESTION.md](INGESTION.md) §7.1 참조) |
 | `CLAIRE_PDF_PAPER_THRESHOLD_CHARS` | `15000` | 정수 (글자 수) | 학술 논문 PDF 판정 및 고성능 추론(high effort) 적용 기준 글자 수. |
-| `CLAIRE_PDF_EXCLUDE_APPENDIX` | `true` | `true`, `false`, `1`, `0` | 학술 논문 PDF 적재 시 부록(Appendix/Supplementary) 자동 제외 여부. |
-| `CLAIRE_PDF_EXCLUDE_REFERENCES` | `true` | `true`, `false`, `1`, `0` | 학술 논문 PDF 적재 시 참고문헌(References/Bibliography) 자동 제외 여부. |
+| `CLAIRE_PDF_EXCLUDE_APPENDIX` | `false` | `true`, `false`, `1`, `0` | 학술 논문 PDF 적재 시 부록(Appendix/Supplementary) 자동 제외 여부. |
+| `CLAIRE_PDF_EXCLUDE_REFERENCES` | `false` | `true`, `false`, `1`, `0` | 학술 논문 PDF 적재 시 참고문헌(References/Bibliography) 자동 제외 여부. |
 | `CLAIRE_PDF_PAPER_EFFORT` | `high` | `low`, `medium`, `high` | 15,000자 이상 학술 논문 PDF 지식 추출 시 적용할 추론 레벨. |
 | `CLAIRE_PDF_DEFAULT_EFFORT` | `""` | `low`, `medium`, `high`, `""` | 15,000자 미만 또는 일반 PDF 적재 시 기본 추론 레벨 (비어있으면 프로바이더 기본값 사용). |
 | `CLAIRE_PDF_CLASSIFIER_EFFORT` | `low` | `low`, `medium`, `high` | 무료/저비용 어댑터 기반 1차 논문 분류 시 사용할 추론 레벨. |
-| `CLAIRE_EXTRACT_CHAR_BUDGET` | `20000` | 정수 (글자 수) | 단일 문서 KG 추출 LLM 프롬프트에 투입할 본문 최대 글자 수. |
+| `CLAIRE_EXTRACT_CHAR_BUDGET` | `0` | 정수 (글자 수, `0` = 무제한) | 단일 문서 KG 추출 LLM 프롬프트에 투입할 본문 최대 글자 수. |
 | `CLAIRE_MERGED_EXTRACT_CHAR_BUDGET` | `0` | 정수 (글자 수) | 병합 문서 KG 추출 투입 본문 상한. `0` 지정 시 `CLAIRE_EXTRACT_CHAR_BUDGET * 2`로 자동 계산된다. |
 | `CLAIRE_SLICING_STRATEGY` | `table-exemption` | `table-exemption`, `strict` | 본문 슬라이싱 전략 (`table-exemption`: 본문 절단 시 테이블 구조 온전 보존, `strict`: 단순 길이 절단). ([INGESTION.md](INGESTION.md) §8.2 참조) |
 | `CLAIRE_EMBED_CHAR_BUDGET` | `8000` | 정수 (글자 수) | 임베딩 벡터 생성 시 투입할 본문 슬라이싱 상한. |
-| `CLAIRE_VIDEO_MAX_EXTRACT_CHARS` | `200000` | 정수 (글자 수) | 비디오 전사 텍스트 추출 상한. |
-| `CLAIRE_VLM_MAX_IMAGES` | `20` | 정수 | 문서 하나에서 VLM으로 전사할 최대 이미지 수. |
+| `CLAIRE_VIDEO_MAX_EXTRACT_CHARS` | `0` | 정수 (글자 수, `0` = 무제한) | 비디오 전사 텍스트 추출 상한. |
+| `CLAIRE_VLM_MAX_IMAGES` | `50` | 정수 (`0` = 무제한) | 문서 하나에서 VLM으로 전사할 최대 이미지 수. |
 
 ---
 

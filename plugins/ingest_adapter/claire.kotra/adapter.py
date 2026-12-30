@@ -53,7 +53,7 @@ _JS_LOC_RE = re.compile(
     re.IGNORECASE,
 )
 _MAX_SHORT_REDIRECTS = 5
-_MAX_PDF_ATTACHMENTS = 5
+_MAX_PDF_ATTACHMENTS = 20
 _BOARD_BODY_MIN_CHARS = 300
 _GENERIC_TITLE_PREFIX = "전체 - KOTRA"
 _DATE_RE = re.compile(r"\b(\d{4})[-.](\d{2})[-.](\d{2})\b")
@@ -408,7 +408,7 @@ def _merge_links(
                 links.append(u)
             if not anchors.get(u) and group_anchors.get(u):
                 anchors[u] = group_anchors[u]
-    trimmed = links[:50]
+    trimmed = links[:500]
     anchor_pairs = [{"url": u, "anchor": anchors.get(u, "")} for u in trimmed]
     return trimmed, anchor_pairs
 
@@ -434,7 +434,7 @@ def fetch_kotra(
             return doc
         return reroute(target_url, full_content=full_content)
 
-    max_pdf_bytes = int(getattr(settings, "presentation_pdf_max_bytes", 64 * 1024 * 1024))
+    max_pdf_bytes = int(getattr(settings, "presentation_pdf_max_bytes", 100 * 1024 * 1024))
 
     resp = _ctx.safe_get(url, timeout=30.0)
     if resp.status_code >= 400:

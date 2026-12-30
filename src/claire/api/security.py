@@ -12,6 +12,7 @@ import logging
 import re
 import secrets
 import sqlite3
+import threading
 import time
 import traceback
 from collections.abc import Mapping
@@ -62,6 +63,13 @@ __all__ = [
     "ServerMarkerMiddleware",
     "CloudflareIPFilterMiddleware",
     "MAX_REQUEST_BODY",
+    "STAGE_MULTIPART_MAX_BYTES",
+    "INGEST_REQUEST_MAX_BYTES",
+    "MAX_LARGE_PAYLOAD_CONCURRENT",
+    "LargePayloadBusy",
+    "LargePayloadGuard",
+    "try_acquire_large_payload_slot",
+    "release_large_payload_slot",
     "ALL_MODES",
     "NETWORK_ONLY",
     "ROUTE_POLICY",
@@ -99,6 +107,82 @@ __all__ = [
 log = logging.getLogger("claire.api.access")
 
 MAX_REQUEST_BODY = 1024 * 1024
+STAGE_MULTIPART_MAX_BYTES = 104 * 1024 * 1024
+INGEST_REQUEST_MAX_BYTES = 32 * 1024 * 1024
+MAX_LARGE_PAYLOAD_CONCURRENT = 4
+_LARGE_PAYLOAD_LOCK = threading.Lock()
+_large_payload_active = 0
+
+
+class LargePayloadBusy(Exception):
+    """Raised when concurrent multi-MiB payload processing exceeds MAX_LARGE_PAYLOAD_CONCURRENT."""
+
+
+def try_acquire_large_payload_slot() -> bool:
+    """Acquire one non-blocking concurrency slot for a multi-MiB (>1 MiB) request body."""
+    global _large_payload_active
+    with _LARGE_PAYLOAD_LOCK:
+        if _large_payload_active >= MAX_LARGE_PAYLOAD_CONCURRENT:
+            return False
+        _large_payload_active += 1
+        return True
+
+
+def release_large_payload_slot() -> None:
+    """Release a previously acquired large-payload concurrency slot."""
+    global _large_payload_active
+    with _LARGE_PAYLOAD_LOCK:
+        if _large_payload_active > 0:
+            _large_payload_active -= 1
+
+
+class LargePayloadGuard:
+    """Non-blocking concurrency gate (MAX_LARGE_PAYLOAD_CONCURRENT) for >1 MiB payloads."""
+
+    def __init__(self, request: Request) -> None:
+        self.orig_request = request
+        self.acquired = False
+        self.busy = False
+        self._consumed = 0
+        raw_cl = request.headers.get("content-length")
+        self._content_length: int | None = int(raw_cl.strip()) if (raw_cl is not None and raw_cl.strip().isdigit()) else None
+
+    def check_initial(self) -> bool:
+        """Return False when Content-Length > MAX_REQUEST_BODY and all slots are busy."""
+        if self._content_length is not None and self._content_length > MAX_REQUEST_BODY:
+            if not try_acquire_large_payload_slot():
+                self.busy = True
+                return False
+            self.acquired = True
+        return True
+
+    def make_receive(self) -> Receive:
+        orig_receive = self.orig_request.receive
+        if self.acquired or (self._content_length is not None and self._content_length <= MAX_REQUEST_BODY):
+            return orig_receive
+
+        async def guarded_receive() -> Message:
+            message = await orig_receive()
+            if message.get("type") == "http.request":
+                self._consumed += len(message.get("body", b""))
+                if self._consumed > MAX_REQUEST_BODY and not self.acquired:
+                    if not try_acquire_large_payload_slot():
+                        self.busy = True
+                        raise LargePayloadBusy()
+                    self.acquired = True
+            return message
+
+        return guarded_receive
+
+    def guarded_request(self) -> Request:
+        if self.acquired or (self._content_length is not None and self._content_length <= MAX_REQUEST_BODY):
+            return self.orig_request
+        return Request(self.orig_request.scope, self.make_receive())
+
+    def release(self) -> None:
+        if self.acquired:
+            self.acquired = False
+            release_large_payload_slot()
 _AUTH_SCOPE_KEY = "claire_auth_scope"
 _REQUEST_ID_KEY = "claire_request_id"
 # A handler puts one more CSP ``form-action`` source here for its own answer (the OAuth consent page: the ``http`` loopback redirect target of a native client).
@@ -2216,6 +2300,20 @@ class CORSPolicyMiddleware:
 class BodyLimitMiddleware:
     _MEDIA_UPLOAD_MAX_BYTES = 104 * 1024 * 1024
     _PROFILE_MEDIA_MAX_BYTES = 4 * 1024 * 1024
+    _STAGE_PATHS = frozenset({
+        "/api/client-extraction/stage",
+        "/api/v1/extraction/stage",
+    })
+    _INGEST_PATHS = frozenset({
+        "/ingest",
+        "/ingest-stream",
+        "/reingest",
+        "/reingest-stream",
+        "/api/v1/kbs/personal/ingest",
+        "/api/v1/kbs/personal/ingest/stream",
+        "/mcp",
+    })
+    _SUBMIT_PATH_RE = re.compile(r"^/api/(?:client-extraction|v1/extraction)/sources/[^/]+/submit$")
 
     def __init__(self, app: ASGIApp, max_bytes: int = MAX_REQUEST_BODY) -> None:
         self.app = app
@@ -2224,13 +2322,20 @@ class BodyLimitMiddleware:
     def _effective_max_bytes(self, scope: Scope) -> int:
         if scope.get("method") != "POST":
             return self.max_bytes
-        parsed = scope.get(PARSED_PREFIX_STATE_KEY)
-        path = parsed.normalized_path if parsed is not None else str(scope.get("path", ""))
+        path = str(scope.get("path", ""))
         # The second and third paths are the media upload of the Mastodon-compatible client API (unit FNU5), which gives the file to the first one.
         if path in ("/api/federation/media", "/api/v2/media", "/api/v1/media"):
             return max(self.max_bytes, self._MEDIA_UPLOAD_MAX_BYTES)
         if path in ("/api/account/profile/avatar", "/api/account/profile/header"):
             return max(self.max_bytes, self._PROFILE_MEDIA_MAX_BYTES)
+        if path in self._STAGE_PATHS:
+            ctypes = _raw_headers(scope, b"content-type")
+            ctype = ctypes[0].decode("latin-1").split(";", 1)[0].strip().lower() if ctypes else ""
+            if ctype == "multipart/form-data":
+                return max(self.max_bytes, STAGE_MULTIPART_MAX_BYTES)
+            return max(self.max_bytes, INGEST_REQUEST_MAX_BYTES)
+        if path in self._INGEST_PATHS or self._SUBMIT_PATH_RE.fullmatch(path):
+            return max(self.max_bytes, INGEST_REQUEST_MAX_BYTES)
         return self.max_bytes
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:

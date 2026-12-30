@@ -9,12 +9,12 @@ from typing import Any
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
 
-from ..security import read_json_body, request_id
+from ..security import MAX_REQUEST_BODY, read_json_body, request_id
 
 
-async def read_json_object(request: Request) -> dict[str, Any]:
+async def read_json_object(request: Request, *, max_bytes: int = MAX_REQUEST_BODY) -> dict[str, Any]:
     """Read and validate a JSON object request body."""
-    body = await read_json_body(request)
+    body = await read_json_body(request, max_bytes=max_bytes)
     if not isinstance(body, dict):
         raise HTTPException(status_code=400, detail="json object required")
     return body

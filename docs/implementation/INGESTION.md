@@ -161,7 +161,7 @@ Project plugins (`plugins/ingest_adapter/<id>/`, enabled at the first start of t
 A refusal of the private network guard (`BlockedAddressError`) in a step, also on a redirect hop or on the navigation of Chromium, stops the chain with that error; no later step tries the URL. Other errors of a step pass control to the next step. [code]
 6. VLM step: when no text step is usable, the page has content images, and `enable_vlm_transcription` is on, `get_vision_provider(...).transcribe_images` adds the image text. `parser_info` records `vlm_transcribed`, `vlm_images_count`, `vlm_model`, `vlm_language`.
 
-After a usable step, `fetch_web` decides `doc_type` (`odt`, `pdf`, or `web`), cuts the text to the budget (§7.1), and sets `meta` keys: `links` (at most 50), `link_anchors`, `fetch_via`, `effective_url`, `images`, `raw_truncated`, `appendix_truncated`, `references_truncated`, `orig_chars`, `raw_chars`, plus `parser_info`. The canonical URL comes from the URL after redirects. [code]
+After a usable step, `fetch_web` decides `doc_type` (`odt`, `pdf`, or `web`), keeps or slices the text according to the configured budget (§7.1, default `0` = no truncation), and sets `meta` keys: `links` (at most 500), `link_anchors`, `fetch_via`, `effective_url`, `images`, `raw_truncated`, `appendix_truncated`, `references_truncated`, `orig_chars`, `raw_chars`, plus `parser_info`. The canonical URL comes from the URL after redirects. [code]
 
 `_extract_html` removes `script`, `style`, `nav`, `header`, `footer` and some app-banner classes, collects at most 12 content images (`_collect_images`, no images inside tables), converts tables (§8.1), and returns the body text. [code]
 
@@ -207,8 +207,8 @@ Run of 2026-12-07 on stored copies of 272 pages of 107 hosts (home pages and art
 - `PinnedTransport(address_check=..., resolver=...)` is the `httpx` transport of all guarded clients: at connect time it resolves the host one time, checks all addresses (`address_policy`, or the rule of the caller), and connects only to a checked address. TLS keeps the host name for SNI and the certificate check, and the `Host` header stays. So a second DNS answer (DNS rebinding) cannot change the address. It uses no proxy and no Unix socket.
 - `read_limited(response, limit)` reads a streamed body and raises `ResponseTooLarge` when the decoded body is larger than `limit`, also without `Content-Length` (chunked). It decodes `gzip` and `deflate` in steps of `DECODE_STEP_BYTES` (64 KiB), so a compressed bomb cannot expand in one step; the guarded clients send `Accept-Encoding: gzip, deflate`, and another content coding is refused.
 - `outbound_deadline(seconds)` sets a total deadline for the requests in its block: each connect, read, and write of `PinnedTransport` gets only the time that remains, and `read_limited` checks it after each chunk. A passed deadline raises `httpx.ReadTimeout` (`the total deadline of the request passed`).
-- `guarded_client(**kwargs)` returns a `GuardedClient` (`httpx.Client`) with a `request` event hook that calls `check_url_safety` before each request (httpx calls it for each redirect hop too) and with `PinnedTransport`. A request without `stream` reads its body with `read_limited` (`max_body_bytes`, default `MAX_RESPONSE_BYTES` = 10 MiB) in a total deadline (`deadline_seconds`, default `OUTBOUND_DEADLINE_SECONDS` = 120); the body of a redirect answer has the same limit. A streamed request has the deadline until the head arrives; the caller reads the body with `read_limited`. The policy (`allow_private_networks`, `private_network_allowlist`, comma-separated) comes from the fetch settings unless the caller gives it. `proxy` and `mounts` are refused.
-- `SafeHttpClient(timeout=30.0, max_size=10 MiB, ..., deadline=120)` uses the same policy. `get(url)` checks the URL, then streams the request through `guarded_client` with `follow_redirects=True`, raises `MediaResponseDetected` for media responses before it reads the body, and raises `ResponseTooLarge` when the decoded body is larger than `max_size`. The whole `get` has the total deadline `deadline`.
+- `guarded_client(**kwargs)` returns a `GuardedClient` (`httpx.Client`) with a `request` event hook that calls `check_url_safety` before each request (httpx calls it for each redirect hop too) and with `PinnedTransport`. A request without `stream` reads its body with `read_limited` (`max_body_bytes`, default `MAX_RESPONSE_BYTES` = 100 MiB) in a total deadline (`deadline_seconds`, default `OUTBOUND_DEADLINE_SECONDS` = 120); the body of a redirect answer has the same limit (`MAX_REDIRECT_BODY_BYTES` = 64 KiB). A streamed request has the deadline until the head arrives; the caller reads the body with `read_limited`. The policy (`allow_private_networks`, `private_network_allowlist`, comma-separated) comes from the fetch settings unless the caller gives it. `proxy` and `mounts` are refused.
+- `SafeHttpClient(timeout=30.0, max_size=100 MiB, ..., deadline=120)` uses the same policy. `get(url)` checks the URL, then streams the request through `guarded_client` with `follow_redirects=True`, raises `MediaResponseDetected` for media responses before it reads the body, and raises `ResponseTooLarge` when the decoded body is larger than `max_size`. The whole `get` has the total deadline `deadline`.
 - `run_outbound(fn, ...)` runs a blocking outbound fetch of an API route in its own thread pool of `OUTBOUND_FETCH_WORKERS` (8) threads, not in the default executor of the event loop. Users: the link preview (`POST /api/syndication/link-preview`, deadline 20 seconds), the feed poll and the feed discovery of the account routes, and the media proxy.
 - Settings: `CLAIRE_ALLOW_PRIVATE_NETWORKS` (default off, boolean or 0/1) and `CLAIRE_PRIVATE_NETWORK_ALLOWLIST` (default empty) in `src/claire/core/config.py`.
 
@@ -230,7 +230,7 @@ Tests: `tests/test_http_security.py` (also the redirect hop checks) and `tests/t
 
 - There is no layout-analysis or vision tier for PDF text. Docling is removed from the dependencies. [code]
 - `ops/cb_manuscript.py` `_check_pdf_parser` stops `cb-manuscript` preflight when `CLAIRE_PDF_PARSER` (or `pdf_parser` in `ingest_limits.json`) is `pypdf` or `docling`. [code]
-- Both engines stop at 1,000 pages with text or 10,000,000 characters. Both take the title from PDF metadata, else from the first two text lines, else from `fallback_title`. Both collect at most 50 HTTP links (PDF link annotations and URLs in the text). pypdfium2 reads the link annotations of a page before the text links. `_drop_url_fragments` removes an address that text detection cut at a line wrap: a host without a dot (`https://www`) or the start of a longer address in the list. [code]
+- Both engines enforce a fail-closed extracted-character safety ceiling `MAX_PDF_EXTRACT_CHARS` (`100,000,000` characters) to block FlateDecode text bombs rather than truncating multi-thousand-page PDFs. Both take the title from PDF metadata, else from the first two text lines, else from `fallback_title`. Both collect at most 500 HTTP links (PDF link annotations and URLs in the text). pypdfium2 reads the link annotations of a page before the text links. `_drop_url_fragments` removes an address that text detection cut at a line wrap: a host without a dot (`https://www`) or the start of a longer address in the list. [code]
 - `PdfExtractResult` is a 6-tuple `(title, text, links, anchors, error, images)` with more attributes: `parser_requested`, `parser_used`, `parser_fallback`, `parser_fallback_reason`, `encoding_flaw_detected`, `encoding_flaws`, `is_scanned`, `encoding_flaw_details`, `pdf_metadata`. [code]
 - An empty text layer gives the error `empty PDF content`. `fetch_file` and the web chain then fail. There is no OCR. [code]
 
@@ -242,13 +242,13 @@ These keys go to `IngestReport` (CLI and Telegram summary), to the Telegram comp
 
 ### 5.3 Appendix and references cut
 
-`slice_pdf_text(text, limit, *, strategy, exclude_appendix, exclude_references)` finds the first heading of an appendix (`APPENDIX_PATTERNS`, English and Korean) and of references (`REFERENCES_PATTERNS`), cuts the text at the earlier one, then applies the budget with `slice_document_text`. An appendix match is not a heading when it follows a single line break after a line that ends with a lower-case letter, `,`, `;`, `(`, or a dash (`_continues_sentence`): that line is a wrapped body sentence such as "details are in / Appendix B. We want …". It returns `(text, is_truncated, appendix_truncated, references_truncated, orig_chars, raw_chars)`. `CLAIRE_PDF_EXCLUDE_APPENDIX` and `CLAIRE_PDF_EXCLUDE_REFERENCES` (both on by default) control it. With `full_content`, neither cut is applied. Presentation PDFs never get the cuts (§10.2). [code]
+`slice_pdf_text(text, limit, *, strategy, exclude_appendix, exclude_references)` finds the first heading of an appendix (`APPENDIX_PATTERNS`, English and Korean) and of references (`REFERENCES_PATTERNS`), cuts the text at the earlier one when enabled, then applies the budget with `slice_document_text`. An appendix match is not a heading when it follows a single line break after a line that ends with a lower-case letter, `,`, `;`, `(`, or a dash (`_continues_sentence`): that line is a wrapped body sentence such as "details are in / Appendix B. We want …". It returns `(text, is_truncated, appendix_truncated, references_truncated, orig_chars, raw_chars)`. `CLAIRE_PDF_EXCLUDE_APPENDIX` and `CLAIRE_PDF_EXCLUDE_REFERENCES` (both `False` by default, so full paper text is preserved unless enabled) control it. With `full_content`, neither cut is applied. Presentation PDFs never get the cuts (§10.2). [code]
 
 ### 5.4 ODT preference and local files
 
-`fetch_file(path, *, full_content)` in `src/claire/ingest/fetchers/textfile.py` reads `.pdf`, `.odt`, `.md`, `.txt`, `.markdown`, `.rst`, files with no suffix, and ODT bytes with another suffix. Other suffixes raise `FetchError("unsupported file type (M1): …")`. When a `.pdf` path has an `.odt` file with the same stem, the ODT is used and `meta.format_preference="odt_over_pdf"`. Only the operator CLI calls it (§2.1); it refuses a path that is not a regular file and a file larger than `MAX_STAGE_FILE_BYTES` (20 MiB) before it reads. [code]
+`fetch_file(path, *, full_content)` in `src/claire/ingest/fetchers/textfile.py` reads `.pdf`, `.odt`, `.docx`, `.html`, `.htm`, `.md`, `.txt`, `.markdown`, `.rst`, `.adoc`, `.asciidoc`, files with no suffix, and ODT bytes with another suffix. Other suffixes raise `FetchError("unsupported file type (M1): …")`. When a `.pdf` path has an `.odt` file with the same stem, the ODT is used and `meta.format_preference="odt_over_pdf"`. Only the operator CLI calls it (§2.1); it refuses a path that is not a regular file and a file larger than `MAX_STAGE_FILE_BYTES` (100 MiB) before it reads. [code]
 
-ODT and DOCX members: `src/claire/ingest/fetchers/zip_limits.py::read_zip_member_limited` reads each ZIP member (`mimetype` up to 1 KiB, `meta.xml`, `content.xml`, and the DOCX XML parts up to 25 MiB each) and stops at the limit also when the member header gives a false size (zip bomb). [code]
+ODT and DOCX members: `src/claire/ingest/fetchers/zip_limits.py::read_zip_member_limited` reads each ZIP member (`mimetype` up to 1 KiB, `meta.xml`, `content.xml`, and the DOCX XML parts up to `MAX_ZIP_XML_MEMBER_BYTES` = 128 MiB each) and aborts with `ValueError` when decompressed bytes exceed the limit or when compressed entries exceed `MAX_ZIP_COMPRESSION_RATIO` (`500:1`) past `10 MiB` (`_ZIP_RATIO_CHECK_MIN_BYTES`), also when the member header gives a false size (zip bomb). [code]
 
 ## 6. PDF metadata reconciliation and paper classification
 
@@ -270,24 +270,24 @@ ODT and DOCX members: `src/claire/ingest/fetchers/zip_limits.py::read_zip_member
 
 | Source | Budget for `raw_text` | Cut function |
 |---|---|---|
-| web page, x.com, YouTube | `raw_char_budget` (20,000) | `slice_document_text` |
-| PDF, ODT | `pdf_max_extract_chars` (50,000) | `slice_pdf_text` (PDF), `slice_document_text` (ODT) |
-| generic video, Naver Clip | `video_max_extract_chars` (200,000) | `slice_document_text` |
+| web page, x.com, YouTube | `raw_char_budget` (`0` = unlimited) | `slice_document_text` |
+| PDF, ODT | `pdf_max_extract_chars` (`0` = unlimited) | `slice_pdf_text` (PDF), `slice_document_text` (ODT) |
+| generic video, Naver Clip | `video_max_extract_chars` (`0` = unlimited) | `slice_document_text` |
 | presentation PDF in a bundle | `pdf_max_extract_chars`, no appendix or references cut | `slice_pdf_text` |
 | free text (`fetch_text`) | no cut | — |
 
-With `full_content=True` (the default for ingestion), the budget is 0 (no cut) in `fetch_web`, `fetch_file`, `fetch_video`, and the presentation extract; the table above applies when `full_content=False` is explicitly requested (such as `--standard` in the CLI or `full_content: false` in the HTTP API). [code] The values above are the defaults. `data/ingest_limits.json` holds the current values and has priority over environment variables ([`ENVIRONMENT_VARIABLES.md`](ENVIRONMENT_VARIABLES.md)). [code]
+With `full_content=True` (the default for ingestion), the budget is 0 (no cut) in `fetch_web`, `fetch_file`, `fetch_video`, and the presentation extract; when `full_content=False` is explicitly requested (such as `--standard` in the CLI or `full_content: false` in the HTTP API), the table above applies, and `0` (the default) still preserves the full source text without truncation unless an operator configures a positive budget. [code] The values above are the defaults. `data/ingest_limits.json` holds the current values and has priority over environment variables ([`ENVIRONMENT_VARIABLES.md`](ENVIRONMENT_VARIABLES.md)). [code]
 
 ### 7.2 Prompt budget (extraction time)
 
 `doc_to_prompt(doc, *, full_content=False)` in `src/claire/extract/prompts.py` selects the limit: [code]
 
-1. full content (`full_content` argument or `meta.full_content`): `max(100000, pdf_max_extract_chars * 2)`;
+1. full content (`full_content` argument or `meta.full_content`): `0` (no truncation; full `doc.raw_text` is preserved);
 2. merged document (`meta.extra_sources` present): `effective_merged_extract_char_budget` (`merged_extract_char_budget`, or `extract_char_budget * 2` when it is 0);
-3. `pdf` or `odt`: `pdf_max_extract_chars`;
-4. else `extract_char_budget` (20,000).
+3. `pdf` or `odt`: `pdf_max_extract_chars` (`0` = unlimited);
+4. else `extract_char_budget` (`0` = unlimited).
 
-When `meta.content_components` has two or more parts, `_slice_component_content` first gives each part a reserve of `limit // max(3, number of parts)`, gives the rest to the longer parts, and keeps the original order. Else `slice_text` cuts the whole text. [code] `GeminiProvider.compose_presentation` also builds the prompt body through `doc_to_prompt` so the prompt Safety Cap applies. [code]
+When `meta.content_components` has two or more parts and `limit > 0`, `_slice_component_content` first gives each part a reserve of `limit // max(3, number of parts)`, gives the rest to the longer parts, and keeps the original order; when `limit <= 0`, full content is kept. Else `slice_text` cuts the whole text when `limit > 0`. [code] `GeminiProvider.compose_presentation` also builds the prompt body through `doc_to_prompt`. [code]
 
 ### 7.3 Full-content default and prompt-based text-type filtering
 
@@ -297,7 +297,7 @@ When `meta.content_components` has two or more parts, `_slice_component_content`
   - HTTP API: `POST /ingest`, `POST /ingest-stream`, `POST /reingest`, `POST /reingest-stream`, and `/api/v1/kbs/personal/ingest` (`IngestRequest`) default `full_content` to `True` when omitted and forward an explicit `full_content: false` (or `no_truncate: false`) unconditionally so service defaults never override it. `POST /regenerate` and `POST /regenerate-stream` default `refetch_full` to `True` when `refetch` is true unless `refetch_full` is explicitly supplied in the body; `IngestService.regenerate_components` retains explicit `(refetch, refetch_full)` parameter semantics. [code]
   - Telegram: `_execute_ingest`, `on_document`, and `on_ingest` pass `full_content=True` for new ingests, while `parse_regenerate_flags` keeps `--refetch` and `--refetch-full` (`--full`, `--no-truncate`, `-R`) distinct for document regeneration. [code]
 - `pipeline.ingest` passes `full_content` to the fetch function and sets `meta.full_content=True` (when `full_content` is true) and `meta.applied_effort`. [code]
-- Prompt-based text-type filtering: because full-content ingestion preserves appendices, reference lists, and surrounding page text up to the Safety Cap, extraction prompts (`extract_system_prompt`, `summarize_document_prompt` in `src/claire/extract/prompts.py`) and rendition templates (`non_body` and `appendix` slots with `no_raw_appendix` in `src/claire/extract/rendition_templates.py`) filter out non-body noise (bibliography/reference lists, acknowledgements/funding notices, author biographies, comment/navigation/boilerplate blocks, raw timestamp/log dumps, and raw appendix dumps) while retaining substantive findings. The detail prompt also tells the model not to write sections whose text a cut removed (rule 13 of the detail prompt in `prompts.py`). [code]
+- Prompt-based text-type filtering: because full-content ingestion preserves appendices, reference lists, and surrounding page text without Python-side truncation, extraction prompts (`extract_system_prompt`, `summarize_document_prompt` in `src/claire/extract/prompts.py`) and rendition templates (`non_body` and `appendix` slots with `no_raw_appendix` in `src/claire/extract/rendition_templates.py`) filter out non-body noise (bibliography/reference lists, acknowledgements/funding notices, author biographies, comment/navigation/boilerplate blocks, raw timestamp/log dumps, and raw appendix dumps) while retaining substantive findings. The detail prompt also tells the model not to write sections whose text a cut removed when a positive budget is configured (rule 13 of the detail prompt in `prompts.py`). [code]
 
 ### 7.4 Effort selection
 
@@ -358,7 +358,7 @@ YouTube has its own fetcher in the project plugin `claire.youtube` (`fetch_youtu
 
 - The order of a video: publisher (manual) captions, then automatic captions, each in the order of `effective_preferred_languages` (the preferred languages of the account of the job, [EXTRACTION.md](EXTRACTION.md) §2.3); a caption in another language is not a candidate; STT only when no valid caption exists. `accounts/provider_view.media_language_order` gives this order to `/admin/providers`, `/account/providers`, and `/support/pipeline`.
 - `select_caption_candidates` normalizes language tags, matches the preferred languages exactly first and then by primary subtag, prefers manual captions to automatic captions, and prefers inline data, then HTTPS VTT, then HTTP VTT, then other tracks.
-- `_read_caption` reads inline data or downloads the track with the `yt-dlp` session. `MAX_CAPTION_BYTES` is 8 MiB.
+- `_read_caption` reads inline data or downloads the track with the `yt-dlp` session. `MAX_CAPTION_BYTES` is 32 MiB.
 - `is_valid_speech_vtt` needs a `WEBVTT` header, timed cues, and text, and refuses thumbnail sprite tracks (`xywh`).
 - If a preferred caption is advertised but every download fails, `acquire_caption` returns `download_failed` and `fetch_video` raises `FetchError`. Caption URLs are not stored in meta or errors.
 
@@ -386,7 +386,7 @@ The project plugin `claire.vmware_explore` (`plugins/ingest_adapter/claire.vmwar
 ### 10.1 Discovery
 
 - `vmware_explore_video_id(url)` accepts only `https://www.vmware.com/explore/video/<digits>` (also without `www`).
-- `discover_presentations(url)` reads the static HTML first. `select_presentation_candidates` takes only HTTPS links inside a `.presentation-details` element that has a heading `Presentation PDF`, at most three (`_MAX_PRESENTATIONS`).
+- `discover_presentations(url)` reads the static HTML first. `select_presentation_candidates` takes only HTTPS links inside a `.presentation-details` element that has a heading `Presentation PDF`, at most ten (`_MAX_PRESENTATIONS`).
 - With no static candidate, it calls `render_html_cdp(url, click_tab_label="Presentation")`. Empty HTML gives `discovery_failed` / `render_failed`. With no candidate, `rendered_session_is_ready` decides between `absent` (the session detail rendered: the video ID, at least 100 characters, a heading, and two of `Details`, `Speakers`, `Share`) and `discovery_failed` / `session_not_ready`.
 - `fetch_vmware_explore` raises `FetchError("presentation_pdf.discovery_failed: …")` for `discovery_failed`, before the media part. It downloads and extracts each candidate, then calls `fetch_media(url, media_url=<Brightcove player URL>)`, then `compose_video_presentations`. For `absent` it sets `meta.presentation_pdf={"status": "absent"}`.
 
@@ -396,7 +396,7 @@ The project plugin `claire.vmware_explore` (`plugins/ingest_adapter/claire.vmwar
 
 - HTTPS only, no user information in the URL, host in `_ALLOWED_PRESENTATION_HOSTS` (`static.rainfocus.com`).
 - The network client of the plugin (`ctx.http_client()`) applies the private network guard and the host list of the plugin to each request; redirects are followed by hand, at most five, and each hop must pass the host rule again.
-- The media type must be a PDF type, `Content-Length` and the streamed size must not exceed `presentation_pdf_max_bytes` (64 MiB), and the body must start with `%PDF-`.
+- The media type must be a PDF type, `Content-Length` and the streamed size must not exceed `presentation_pdf_max_bytes` (100 MiB), and the body must start with `%PDF-`.
 - The stored public URL has no query and no fragment (`_redact_url`).
 - Errors are `PresentationFetchError` with the status `invalid`, `download_failed`, `extract_failed`, or `bundle_incomplete_media`.
 
@@ -410,7 +410,7 @@ Network boundary of Chromium: [code]
 
 - The URL gets `check_url_safety` before Chromium starts.
 - Chromium has no network of its own: it sends every request to `_NO_NETWORK_PROXY` (`127.0.0.1:1`, nothing answers; `--proxy-bypass-list=<-loopback>`), with service workers blocked, WebRTC limited to the proxy, and DNS prefetch off.
-- The route handler `_BrowserRequestGuard` (`context.route("**/*")` and `page.route("**/*")`) fetches each request of the page (navigation, frames, scripts, XHR, images) with `guarded_client` (§4) and gives the answer to Chromium with `route.fulfill`. It follows redirects itself, because Chromium does not give the request of a redirect hop to the route handler. Each answer has the limit `MAX_RESPONSE_BYTES`, all answers together `BROWSER_MAX_TOTAL_BYTES` (50 MiB), and all requests share the timeout of the rendering.
+- The route handler `_BrowserRequestGuard` (`context.route("**/*")` and `page.route("**/*")`) fetches each request of the page (navigation, frames, scripts, XHR, images) with `guarded_client` (§4) and gives the answer to Chromium with `route.fulfill`. It follows redirects itself, because Chromium does not give the request of a redirect hop to the route handler. Each answer has the limit `MAX_RESPONSE_BYTES`, all answers together `BROWSER_MAX_TOTAL_BYTES` (100 MiB), and all requests share the timeout of the rendering.
 - A refused subresource or frame is aborted. A refused navigation of the main frame raises `BlockedAddressError` after the rendering.
 - TLS is checked by the guarded client, so Chromium has no certificate flags. `--no-sandbox` stays: the `api` container runs with the default seccomp profile of Docker, which refuses the user namespaces of the Chromium sandbox (Playwright also adds this flag by default).
  With `click_tab_label`, after the first wait it looks for the `role=tab` element with that exact name. If the tab is not there yet, it waits for `state="attached"` for at most 4 seconds, then clicks it and waits `post_click_wait_seconds`. If the tab does not appear, it returns the DOM without a click, so that the caller can decide `absent`. A failed click or a render error returns an empty string. [code]

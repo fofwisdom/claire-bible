@@ -471,7 +471,7 @@ def follows_on_domain(conn: sqlite3.Connection, domain: str) -> list[Following]:
 # --- Timeline items (Sections 6 and 7.1, unit FP4-4) -----------------------
 
 # Section 6.3: the limits of one object. A larger event is refused (``too_large``).
-TIMELINE_CONTENT_MAX_BYTES = 64 * 1024
+TIMELINE_CONTENT_MAX_BYTES = 256 * 1024
 TIMELINE_MAX_ATTACHMENTS = 8
 TIMELINE_KINDS: tuple[str, ...] = ("all", "note", "article", "poll", "media", "reply", "boost", "quote")
 _TIMELINE_MAX_TAGS = 64

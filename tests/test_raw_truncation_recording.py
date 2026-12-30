@@ -61,6 +61,9 @@ def test_fetch_text_meta_truncation():
 
 
 def test_fetch_file_meta_truncation(tmp_path):
+    from claire.core import ingest_limit_manager
+    from claire.core.config import get_settings
+
     # Short file
     f_short = tmp_path / "short.txt"
     f_short.write_text("Hello world", encoding="utf-8")
@@ -69,18 +72,33 @@ def test_fetch_file_meta_truncation(tmp_path):
     assert doc_short.meta.get("orig_chars") == 11
     assert doc_short.meta.get("raw_chars") == 11
 
-    # Long file (>20,000 chars)
+    # Long file (>20,000 chars): default raw_char_budget=0 preserves full content.
     f_long = tmp_path / "long.txt"
     long_content = "X" * 25000
     f_long.write_text(long_content, encoding="utf-8")
-    doc_long = fetch_file(str(f_long))
-    assert doc_long.meta.get("raw_truncated") is True
-    assert doc_long.meta.get("orig_chars") == 25000
-    assert doc_long.meta.get("raw_chars") == 20000
-    assert len(doc_long.raw_text) == 20000
+    get_settings.cache_clear()
+    doc_uncapped = fetch_file(str(f_long))
+    assert doc_uncapped.meta.get("raw_truncated") is False
+    assert doc_uncapped.meta.get("orig_chars") == 25000
+    assert doc_uncapped.meta.get("raw_chars") == 25000
+    assert len(doc_uncapped.raw_text) == 25000
+
+    # Explicit positive budget truncates and records metadata.
+    ingest_limit_manager.get_ingest_limit_manager().update_config({"limits": {"raw_char_budget": 20000}})
+    get_settings.cache_clear()
+    try:
+        doc_long = fetch_file(str(f_long))
+        assert doc_long.meta.get("raw_truncated") is True
+        assert doc_long.meta.get("orig_chars") == 25000
+        assert doc_long.meta.get("raw_chars") == 20000
+        assert len(doc_long.raw_text) == 20000
+    finally:
+        get_settings.cache_clear()
 
 
 def test_fetch_web_meta_truncation(monkeypatch):
+    from claire.core import ingest_limit_manager
+    from claire.core.config import get_settings
     from claire.ingest.fetchers import web
 
     # Mock _fetch_static to return >20,000 chars
@@ -92,11 +110,25 @@ def test_fetch_web_meta_truncation(monkeypatch):
     )
     monkeypatch.setattr(web, "_is_usable", lambda title, text: (True, None))
 
-    doc = fetch_web("https://example.com/long-article")
-    assert doc.meta.get("raw_truncated") is True
-    assert doc.meta.get("orig_chars") == len(long_body)
-    assert doc.meta.get("raw_chars") == len(doc.raw_text)
-    assert len(doc.raw_text) == 20000
+    # Default raw_char_budget=0 preserves full text.
+    get_settings.cache_clear()
+    doc_uncapped = fetch_web("https://example.com/long-article")
+    assert doc_uncapped.meta.get("raw_truncated") is False
+    assert doc_uncapped.meta.get("orig_chars") == len(long_body)
+    assert doc_uncapped.meta.get("raw_chars") == len(long_body)
+    assert len(doc_uncapped.raw_text) == len(long_body)
+
+    # Explicit positive budget truncates and records metadata.
+    ingest_limit_manager.get_ingest_limit_manager().update_config({"limits": {"raw_char_budget": 20000}})
+    get_settings.cache_clear()
+    try:
+        doc = fetch_web("https://example.com/long-article")
+        assert doc.meta.get("raw_truncated") is True
+        assert doc.meta.get("orig_chars") == len(long_body)
+        assert doc.meta.get("raw_chars") == len(doc.raw_text)
+        assert len(doc.raw_text) == 20000
+    finally:
+        get_settings.cache_clear()
 
 
 def test_document_detail_returns_truncation_meta():

@@ -30,17 +30,17 @@ DEFAULT_INGEST_LIMITS_CONFIG: dict[str, Any] = {
     "version": 1,
     "limits": {
         # 1. 일반 웹 / 텍스트 수집 상황
-        "raw_char_budget": 20000,
+        "raw_char_budget": 0,
         # 2. PDF 수집 및 학술 논문 처리 상황
-        "pdf_max_extract_chars": 50000,
+        "pdf_max_extract_chars": 0,
         "pdf_paper_threshold_chars": 15000,
-        "pdf_exclude_appendix": True,
-        "pdf_exclude_references": True,
+        "pdf_exclude_appendix": False,
+        "pdf_exclude_references": False,
         "pdf_paper_effort": "high",
         "pdf_default_effort": "",
         "pdf_classifier_effort": "low",
         # 3. 프롬프트 KG 추출 및 슬라이싱 상황
-        "extract_char_budget": 20000,
+        "extract_char_budget": 0,
         "merged_extract_char_budget": 0,
         "slicing_strategy": "table-exemption",
         # 4. 임베딩 벡터 생성 상황
@@ -51,10 +51,10 @@ DEFAULT_INGEST_LIMITS_CONFIG: dict[str, Any] = {
         "same_subject_merge": "off",
         "watch_interval_days": 1.0,
         # 6. 미디어 / 프레젠테이션 / 비디오 수집 상황
-        "presentation_pdf_max_bytes": 67108864,
-        "video_max_extract_chars": 200000,
+        "presentation_pdf_max_bytes": 100 * 1024 * 1024,
+        "video_max_extract_chars": 0,
         "video_chunk_duration_sec": 240,
-        "vlm_max_images": 20,
+        "vlm_max_images": 50,
     },
     "updated_at": 0.0,
 }

@@ -31,6 +31,9 @@ from ...store.queries import DOCUMENTS_MAX_IDS, DOCUMENTS_MAX_LIMIT, document_de
 from ...telegram.bot import parse_message_focus
 from ..extraction_rate_limit import check_extraction_rate
 from ._context import (
+    INGEST_REQUEST_MAX_BYTES,
+    LargePayloadBusy,
+    LargePayloadGuard,
     V1Context,
     apply_source_rule,
     enforce_v1_auth_policy,
@@ -133,7 +136,15 @@ def _validate_effort(kb_svc: Any, kb_settings: Any, effort: str | None) -> str |
 
 async def _parse_ingest_request(ctx: V1Context, request: Request) -> tuple[IngestRequest, str, str | None]:
     await refuse_server_api_for_agent_client(ctx, request)
-    raw = await read_v1_json_dict(request)
+    guard = LargePayloadGuard(request)
+    if not guard.check_initial():
+        raise V1Error(429, "server_busy", "Server is busy; retry later", headers={"Retry-After": "1"})
+    try:
+        raw = await read_v1_json_dict(guard.guarded_request(), max_bytes=INGEST_REQUEST_MAX_BYTES)
+    except LargePayloadBusy as exc:
+        raise V1Error(429, "server_busy", "Server is busy; retry later", headers={"Retry-After": "1"}) from exc
+    finally:
+        guard.release()
     if "extraction_mode" not in raw:
         raise V1Error(400, "invalid_extraction_mode", "extraction_mode is required ('provider' or 'client')")
     try:

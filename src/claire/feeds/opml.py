@@ -23,7 +23,7 @@ from lxml import etree
 
 from ..store import feeds as feeds_store
 
-MAX_OPML_BYTES = 1024 * 1024
+MAX_OPML_BYTES = 5 * 1024 * 1024
 MAX_OUTLINES = 5000
 REPORT_LIST_MAX = 500
 

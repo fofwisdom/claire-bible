@@ -198,9 +198,14 @@ def _odt(content_xml: bytes, *, mimetype: bytes = b"application/vnd.oasis.opendo
 
 def test_odt_member_read_stops_at_the_limit() -> None:
     bomb = _odt(b"<a>" + b" " * (MAX_ZIP_XML_MEMBER_BYTES + 1) + b"</a>")
-    assert len(bomb) < 200_000  # a small archive that expands past the limit
+    assert len(bomb) < 200_000  # a small archive that expands past the 128 MiB limit
     result = extract_odt_bytes(bomb)
     assert result[4] is not None and "exceeds" in result[4] and str(MAX_ZIP_XML_MEMBER_BYTES) in result[4]
+
+    ratio_bomb = _odt(b"<a>" + b" " * (20 * 1024 * 1024) + b"</a>")
+    assert len(ratio_bomb) < 100_000  # < 128 MiB decompressed, but > 500:1 compression ratio past 10 MiB
+    ratio_result = extract_odt_bytes(ratio_bomb)
+    assert ratio_result[4] is not None and "compression ratio limit" in ratio_result[4]
 
     small = _odt(b"<a>" + b" " * 4096 + b"</a>")
     limited = extract_odt_bytes(small, max_xml_bytes=1024)

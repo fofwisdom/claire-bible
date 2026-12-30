@@ -52,7 +52,7 @@ def test_doc_to_prompt_dynamic_budget(monkeypatch):
         raw_text=f"{prose}{table}",
     )
 
-    # 1. 기본 설정 (extract_char_budget = 20,000)
+    # 1. 기본 설정 (extract_char_budget = 0, unlimited)
     monkeypatch.delenv("CLAIRE_EXTRACT_CHAR_BUDGET", raising=False)
     get_settings.cache_clear()
     prompt_default = doc_to_prompt(doc)

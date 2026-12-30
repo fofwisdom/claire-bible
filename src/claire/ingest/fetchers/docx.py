@@ -272,14 +272,14 @@ def extract_docx_stream(stream: BinaryIO, url: str | None = None, fallback_title
             elif fallback_title:
                 title = fallback_title
             else:
-                title = full_text.splitlines()[0][:80]
+                title = full_text.splitlines()[0][:200]
 
         for matched_url in _URL_RE.findall(full_text):
             cleaned = matched_url.rstrip(".,;)")
             if cleaned not in links:
                 links.append(cleaned)
 
-        return DocxExtractResult(title=title, text=full_text, links=links[:50], anchors=anchors, error=None, images=[], biblio=biblio, parser_used="docx")
+        return DocxExtractResult(title=title, text=full_text, links=links[:500], anchors=anchors, error=None, images=[], biblio=biblio, parser_used="docx")
 
 
 def extract_docx_bytes(data: bytes, url: str | None = None, fallback_title: str | None = None, *, max_xml_bytes: int = MAX_DOCX_XML_BYTES) -> DocxExtractResult:

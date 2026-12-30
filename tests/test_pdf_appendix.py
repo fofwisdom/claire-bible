@@ -170,7 +170,12 @@ def test_slice_pdf_text_no_appendix():
 
 
 def test_fetch_file_pdf_appendix_exclusion(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """fetch_file()로 PDF 파일 수집 시 Appendix가 제외되고 메타데이터가 기록되는지 검증."""
+    """fetch_file()로 PDF 파일 수집 시 pdf_exclude_appendix=True 설정에서 Appendix가 제외되고 메타데이터가 기록되는지 검증."""
+    from claire.core import ingest_limit_manager
+
+    ingest_limit_manager.get_ingest_limit_manager().update_config({"limits": {"pdf_exclude_appendix": True}})
+    get_settings.cache_clear()
+
     pdf_path = tmp_path / "paper_with_appendix.pdf"
     pdf_path.write_bytes(b"%PDF-1.4 dummy")
 
@@ -190,17 +195,25 @@ def test_fetch_file_pdf_appendix_exclusion(tmp_path: Path, monkeypatch: pytest.M
         ),
     )
 
-    doc = fetch_file(str(pdf_path))
-    assert doc.source_type == "pdf"
-    assert doc.raw_text == main_content
-    assert doc.meta["raw_truncated"] is True
-    assert doc.meta["appendix_truncated"] is True
-    assert doc.meta["orig_chars"] == len(full_content)
-    assert doc.meta["raw_chars"] == len(main_content)
+    try:
+        doc = fetch_file(str(pdf_path))
+        assert doc.source_type == "pdf"
+        assert doc.raw_text == main_content
+        assert doc.meta["raw_truncated"] is True
+        assert doc.meta["appendix_truncated"] is True
+        assert doc.meta["orig_chars"] == len(full_content)
+        assert doc.meta["raw_chars"] == len(main_content)
+    finally:
+        get_settings.cache_clear()
 
 
 def test_fetch_web_pdf_appendix_exclusion(monkeypatch: pytest.MonkeyPatch):
-    """fetch_web()로 웹 PDF 수집 시 Appendix가 제외되고 메타데이터가 기록되는지 검증."""
+    """fetch_web()로 웹 PDF 수집 시 pdf_exclude_appendix=True 설정에서 Appendix가 제외되고 메타데이터가 기록되는지 검증."""
+    from claire.core import ingest_limit_manager
+
+    ingest_limit_manager.get_ingest_limit_manager().update_config({"limits": {"pdf_exclude_appendix": True}})
+    get_settings.cache_clear()
+
     main_content = "Web downloaded research paper body with substantial content. " * 30
     appendix_content = "\n\nSupplementary Information\n" + ("Supplementary tables and extra data. " * 20)
     full_content = main_content + appendix_content
@@ -219,13 +232,16 @@ def test_fetch_web_pdf_appendix_exclusion(monkeypatch: pytest.MonkeyPatch):
         ),
     )
 
-    doc = fetch_web("https://example.com/paper.pdf")
-    assert doc.source_type == "pdf"
-    assert doc.raw_text == main_content.rstrip()
-    assert doc.meta["raw_truncated"] is True
-    assert doc.meta["appendix_truncated"] is True
-    assert doc.meta["orig_chars"] == len(full_content)
-    assert doc.meta["raw_chars"] == len(main_content.rstrip())
+    try:
+        doc = fetch_web("https://example.com/paper.pdf")
+        assert doc.source_type == "pdf"
+        assert doc.raw_text == main_content.rstrip()
+        assert doc.meta["raw_truncated"] is True
+        assert doc.meta["appendix_truncated"] is True
+        assert doc.meta["orig_chars"] == len(full_content)
+        assert doc.meta["raw_chars"] == len(main_content.rstrip())
+    finally:
+        get_settings.cache_clear()
 
 
 def test_pdf_full_content_bypasses_appendix_exclusion(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

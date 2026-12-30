@@ -337,7 +337,7 @@ def fetch_naver_clip(
         sections.append(f"[영상 설명]\n{description}")
 
     full_text_blob = "\n\n".join(sections).strip()
-    video_budget = getattr(settings, "video_max_extract_chars", 200000)
+    video_budget = getattr(settings, "video_max_extract_chars", 0)
     budget = 0 if full_content else video_budget
     raw_text, is_truncated, orig_chars, raw_chars = slice_document_text(
         full_text_blob, budget, strategy=settings.slicing_strategy

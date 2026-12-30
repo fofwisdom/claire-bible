@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
 
-MAX_CAPTION_BYTES = 8 * 1024 * 1024
+MAX_CAPTION_BYTES = 32 * 1024 * 1024
 _VTT_TIMING_RE = re.compile(
     r"(?m)^(?:\d{2}:)?\d{2}:\d{2}[.,]\d{3}\s+-->\s+"
     r"(?:\d{2}:)?\d{2}:\d{2}[.,]\d{3}(?:[ \t]+.*)?$"

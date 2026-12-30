@@ -65,7 +65,7 @@ LOOPBACK_NETWORKS = (
 )
 
 # Limits of the shared outbound client (docs/implementation/INGESTION.md, "Outbound HTTP guard").
-MAX_RESPONSE_BYTES = 10 * 1024 * 1024  # decoded body of one answer of ``guarded_client`` and ``SafeHttpClient``, when the caller gives no other limit
+MAX_RESPONSE_BYTES = 100 * 1024 * 1024  # decoded body of one answer of ``guarded_client`` and ``SafeHttpClient``, when the caller gives no other limit
 OUTBOUND_DEADLINE_SECONDS = 120.0  # total time of one request with its redirects and its body, when the caller gives no other deadline
 DECODE_STEP_BYTES = 64 * 1024  # largest output of one decompression step
 OUTBOUND_FETCH_WORKERS = 8  # threads of the API for blocking outbound fetches (``run_outbound``)

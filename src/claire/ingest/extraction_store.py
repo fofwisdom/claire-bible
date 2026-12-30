@@ -953,7 +953,7 @@ def apply_extraction(conn: sqlite3.Connection, plan: StorePlan, judgements: Judg
                 on_progress("전역 지식 관계(Cross-link) 판정", f"후보 {len(eval_candidates)}쌍 평가")
             emit_progress(f"전역 지식 관계(Cross-link) 판정 ({len(eval_candidates)}쌍)")
 
-            relation_context = f"문서: {plan.document.title or doc_id}\n초록: {plan.summary[:300]}"
+            relation_context = f"문서: {plan.document.title or doc_id}\n초록: {plan.summary}"
             eval_items: list[tuple[Entity, Entity, float, RelationJudgementRequest]] = []
             for e_node, cand_id, score in eval_candidates:
                 cand = dbm.get_entity(conn, cand_id, kb_id=kb_id)

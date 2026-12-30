@@ -505,7 +505,7 @@ def format_entry_to_adoc(
                 v_list = parsed_data.get("list", []) if isinstance(parsed_data, dict) else []
                 if v_list:
                     v_lines = [f"== {mod_name or '음성 대사'}\n"]
-                    for it in v_list[:15]:
+                    for it in v_list[:100]:
                         v_title = it.get("title") or it.get("name") or "대사"
                         v_desc = it.get("desc") or it.get("text") or ""
                         v_clean, _, _ = clean_html_to_adoc(v_desc, base_game=game)
@@ -564,7 +564,7 @@ def format_entry_to_adoc(
             seen_imgs.add(u)
             dedup_imgs.append(im)
 
-    return title, resolved_text, dedup_links[:50], anchors, dedup_imgs[:20]
+    return title, resolved_text, dedup_links[:500], anchors, dedup_imgs[:100]
 
 
 def fetch_hoyowiki(url: str, *, full_content: bool = False, lang: str | None = None) -> Document:
@@ -590,7 +590,7 @@ def fetch_hoyowiki(url: str, *, full_content: bool = False, lang: str | None = N
     )
 
     canonical = f"https://wiki.hoyolab.com/pc/{game}/entry/{entry_id}"
-    anchor_pairs = [{"url": u, "anchor": anchors.get(u, "")} for u in links[:50]]
+    anchor_pairs = [{"url": u, "anchor": anchors.get(u, "")} for u in links[:500]]
 
     meta: dict[str, Any] = {
         "game": game,
@@ -599,7 +599,7 @@ def fetch_hoyowiki(url: str, *, full_content: bool = False, lang: str | None = N
         "lang": effective_lang,
         "fetch_via": "hoyowiki",
         "effective_url": canonical,
-        "links": links[:50],
+        "links": links[:500],
         "link_anchors": anchor_pairs,
         "images": images,
         "raw_truncated": is_truncated,

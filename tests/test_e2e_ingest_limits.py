@@ -54,11 +54,11 @@ def test_e2e_ingest_limits_lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyP
     client = TestClient(app, base_url="http://127.0.0.1:8765")
     headers = bearer_headers(db_file, scope="owner")
 
-    # Step 1: Verify initial default limit (raw_char_budget = 20,000)
+    # Step 1: Verify initial default limit (raw_char_budget = 0, unlimited)
     resp = client.get("/limits", headers=headers)
     assert resp.status_code == 200
     cfg = resp.json()
-    assert cfg["limits"]["raw_char_budget"] == 20000
+    assert cfg["limits"]["raw_char_budget"] == 0
 
     # Step 2: Ingest a 10,000 character file under default 20,000 budget
 

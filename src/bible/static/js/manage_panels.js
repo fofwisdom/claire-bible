@@ -1122,25 +1122,25 @@
 
     const payload = {
       limits: {
-        raw_char_budget: isNaN(rawBudget) ? 20000 : rawBudget,
-        pdf_max_extract_chars: isNaN(pdfMax) ? 50000 : pdfMax,
+        raw_char_budget: isNaN(rawBudget) ? 0 : rawBudget,
+        pdf_max_extract_chars: isNaN(pdfMax) ? 0 : pdfMax,
         pdf_paper_threshold_chars: isNaN(pdfPaper) ? 15000 : pdfPaper,
         pdf_exclude_appendix: pdfExApp,
         pdf_exclude_references: pdfExRef,
         pdf_paper_effort: pdfPaperEff,
         pdf_default_effort: pdfDefEff,
         pdf_classifier_effort: pdfClassEff,
-        extract_char_budget: isNaN(extBudget) ? 20000 : extBudget,
+        extract_char_budget: isNaN(extBudget) ? 0 : extBudget,
         merged_extract_char_budget: isNaN(mergedExtBudget) ? 0 : mergedExtBudget,
         slicing_strategy: slicingStrat,
         embed_char_budget: isNaN(embedBudget) ? 8000 : embedBudget,
         expand_max: isNaN(expandMax) ? 5 : expandMax,
         auto_expand: autoExpand,
         watch_interval_days: watchIntervalDays,
-        presentation_pdf_max_bytes: isNaN(presPdfBytes) ? 67108864 : presPdfBytes,
-        video_max_extract_chars: isNaN(videoMax) ? 200000 : videoMax,
+        presentation_pdf_max_bytes: isNaN(presPdfBytes) ? 104857600 : presPdfBytes,
+        video_max_extract_chars: isNaN(videoMax) ? 0 : videoMax,
         video_chunk_duration_sec: isNaN(videoChunk) ? 240 : videoChunk,
-        vlm_max_images: isNaN(vlmMax) ? 20 : vlmMax
+        vlm_max_images: isNaN(vlmMax) ? 50 : vlmMax
       }
     };
 
@@ -1167,25 +1167,25 @@
     if (!confirm(trKey("console.js.panels.limits.reset_confirm"))) return;
     const defaults = {
       limits: {
-        raw_char_budget: 20000,
-        pdf_max_extract_chars: 50000,
+        raw_char_budget: 0,
+        pdf_max_extract_chars: 0,
         pdf_paper_threshold_chars: 15000,
-        pdf_exclude_appendix: true,
-        pdf_exclude_references: true,
+        pdf_exclude_appendix: false,
+        pdf_exclude_references: false,
         pdf_paper_effort: 'high',
         pdf_default_effort: '',
         pdf_classifier_effort: 'low',
-        extract_char_budget: 20000,
+        extract_char_budget: 0,
         merged_extract_char_budget: 0,
         slicing_strategy: 'table-exemption',
         embed_char_budget: 8000,
         expand_max: 5,
         auto_expand: true,
         watch_interval_days: 1,
-        presentation_pdf_max_bytes: 67108864,
-        video_max_extract_chars: 200000,
+        presentation_pdf_max_bytes: 104857600,
+        video_max_extract_chars: 0,
         video_chunk_duration_sec: 240,
-        vlm_max_images: 20
+        vlm_max_images: 50
       }
     };
     try {
@@ -1230,17 +1230,17 @@
       bodyHtml: uiField({
         id: 'limit-raw-char-budget',
         label: trKey("console.js.panels.limits.raw_budget"),
-        hint: trKey("console.js.panels.limits.raw_budget_hint"),
-        controlHtml: `<input id="limit-raw-char-budget" type="number" min="0" class="pref-input" value="${esc(lims.raw_char_budget ?? 20000)}"/>`
+        hint: trKey("console.js.panels.limits.raw_budget_hint") + ' (0 = no truncation)',
+        controlHtml: `<input id="limit-raw-char-budget" type="number" min="0" placeholder="0" class="pref-input" value="${esc(lims.raw_char_budget ?? 0)}"/>`
       })
     });
 
     const pdfBody = '<div class="console-form-grid">'
-      + uiField({ id: 'limit-pdf-max-extract', label: trKey("console.js.panels.limits.pdf_max_extract"), controlHtml: `<input id="limit-pdf-max-extract" type="number" min="0" class="pref-input" value="${esc(lims.pdf_max_extract_chars ?? 50000)}"/>` })
+      + uiField({ id: 'limit-pdf-max-extract', label: trKey("console.js.panels.limits.pdf_max_extract"), hint: '0 = no truncation', controlHtml: `<input id="limit-pdf-max-extract" type="number" min="0" placeholder="0" class="pref-input" value="${esc(lims.pdf_max_extract_chars ?? 0)}"/>` })
       + uiField({ id: 'limit-pdf-paper-threshold', label: trKey("console.js.panels.limits.pdf_paper_threshold"), controlHtml: `<input id="limit-pdf-paper-threshold" type="number" min="0" class="pref-input" value="${esc(lims.pdf_paper_threshold_chars ?? 15000)}"/>` })
       + '</div>'
-      + uiToggleRow({ id: 'limit-pdf-exclude-appendix', label: trKey("console.js.panels.limits.pdf_exclude_appendix"), checked: lims.pdf_exclude_appendix !== false })
-      + uiToggleRow({ id: 'limit-pdf-exclude-references', label: trKey("console.js.panels.limits.pdf_exclude_references"), checked: lims.pdf_exclude_references !== false })
+      + uiToggleRow({ id: 'limit-pdf-exclude-appendix', label: trKey("console.js.panels.limits.pdf_exclude_appendix"), checked: Boolean(lims.pdf_exclude_appendix) })
+      + uiToggleRow({ id: 'limit-pdf-exclude-references', label: trKey("console.js.panels.limits.pdf_exclude_references"), checked: Boolean(lims.pdf_exclude_references) })
       + '<div class="console-form-grid">'
       + uiField({ id: 'limit-pdf-paper-effort', label: trKey("console.js.panels.limits.pdf_paper_effort"), controlHtml: `<select id="limit-pdf-paper-effort" class="pref-select">${effortOptions(lims.pdf_paper_effort || 'high', false)}</select>` })
       + uiField({ id: 'limit-pdf-default-effort', label: trKey("console.js.panels.limits.pdf_default_effort"), controlHtml: `<select id="limit-pdf-default-effort" class="pref-select">${effortOptions(lims.pdf_default_effort || '', true)}</select>` })
@@ -1255,7 +1255,7 @@
 
     const slicingOpts = `<option value="table-exemption" ${(lims.slicing_strategy || 'table-exemption') === 'table-exemption' ? 'selected' : ''}>${esc(trKey("console.js.panels.limits.slicing_table"))}</option><option value="strict" ${lims.slicing_strategy === 'strict' ? 'selected' : ''}>${esc(trKey("console.js.panels.limits.slicing_strict"))}</option>`;
     const kgBody = '<div class="console-form-grid">'
-      + uiField({ id: 'limit-extract-char-budget', label: trKey("console.js.panels.limits.extract_budget"), controlHtml: `<input id="limit-extract-char-budget" type="number" min="0" class="pref-input" value="${esc(lims.extract_char_budget ?? 20000)}"/>` })
+      + uiField({ id: 'limit-extract-char-budget', label: trKey("console.js.panels.limits.extract_budget"), hint: '0 = no truncation', controlHtml: `<input id="limit-extract-char-budget" type="number" min="0" placeholder="0" class="pref-input" value="${esc(lims.extract_char_budget ?? 0)}"/>` })
       + uiField({ id: 'limit-merged-extract-budget', label: trKey("console.js.panels.limits.merged_budget"), controlHtml: `<input id="limit-merged-extract-budget" type="number" min="0" class="pref-input" value="${esc(lims.merged_extract_char_budget ?? 0)}"/>` })
       + '</div>'
       + uiField({ id: 'limit-slicing-strategy', label: trKey("console.js.panels.limits.slicing"), controlHtml: `<select id="limit-slicing-strategy" class="pref-select">${slicingOpts}</select>` });
@@ -1288,12 +1288,12 @@
       bodyHtml: expandBody
     });
 
-    const mediaBody = uiField({ id: 'limit-presentation-pdf-bytes', label: trKey("console.js.panels.limits.presentation_pdf_max"), controlHtml: `<input id="limit-presentation-pdf-bytes" type="number" min="1" class="pref-input" value="${esc(lims.presentation_pdf_max_bytes ?? 67108864)}"/>` })
+    const mediaBody = uiField({ id: 'limit-presentation-pdf-bytes', label: trKey("console.js.panels.limits.presentation_pdf_max"), controlHtml: `<input id="limit-presentation-pdf-bytes" type="number" min="1" class="pref-input" value="${esc(lims.presentation_pdf_max_bytes ?? 104857600)}"/>` })
       + '<div class="console-form-grid">'
-      + uiField({ id: 'limit-video-max-extract', label: trKey("console.js.panels.limits.video_max_extract"), controlHtml: `<input id="limit-video-max-extract" type="number" min="0" class="pref-input" value="${esc(lims.video_max_extract_chars ?? 200000)}"/>` })
+      + uiField({ id: 'limit-video-max-extract', label: trKey("console.js.panels.limits.video_max_extract"), hint: '0 = no truncation', controlHtml: `<input id="limit-video-max-extract" type="number" min="0" placeholder="0" class="pref-input" value="${esc(lims.video_max_extract_chars ?? 0)}"/>` })
       + uiField({ id: 'limit-video-chunk-sec', label: trKey("console.js.panels.limits.video_chunk"), controlHtml: `<input id="limit-video-chunk-sec" type="number" min="1" class="pref-input" value="${esc(lims.video_chunk_duration_sec ?? 240)}"/>` })
       + '</div>'
-      + uiField({ id: 'limit-vlm-max-images', label: trKey("console.js.panels.limits.vlm_max_images"), controlHtml: `<input id="limit-vlm-max-images" type="number" min="0" class="pref-input" value="${esc(lims.vlm_max_images ?? 20)}"/>` });
+      + uiField({ id: 'limit-vlm-max-images', label: trKey("console.js.panels.limits.vlm_max_images"), hint: '0 = no truncation', controlHtml: `<input id="limit-vlm-max-images" type="number" min="0" class="pref-input" value="${esc(lims.vlm_max_images ?? 50)}"/>` });
     h += uiCard({
       id: 'limit-media-card',
       icon: 'film',

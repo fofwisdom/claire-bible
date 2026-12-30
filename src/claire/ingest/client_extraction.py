@@ -56,9 +56,10 @@ logger = logging.getLogger(__name__)
 CLIENT_EXTRACTION_SCHEMA_VERSION = "agent-extract-v4"
 DEFAULT_STAGED_CHUNK_LIMIT = 32000
 EMBED_BATCH_CHUNK_SIZE = 64
+MAX_STAGE_BASE64_FILE_BYTES = 20 * 1024 * 1024
 MAX_ENTITY_NAME_LEN = 200
-MAX_OBSERVATION_LEN = 1000
-MAX_CLAIM_LEN = 1000
+MAX_OBSERVATION_LEN = 4000
+MAX_CLAIM_LEN = 4000
 MAX_MODEL_NAME_LEN = 128
 
 
@@ -358,7 +359,7 @@ def get_extraction_spec() -> dict[str, Any]:
 
     The body prompt is the prompt of the 대표 정리본 (rendition template ``standard``, DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.2 rules 5 and 6): ``prompt_template`` is the template identifier and ``template_version`` its version. One extraction prompt serves each personal knowledge base: the agent judges the worldview of each entity and each relation in the payload (`agent-extract-v4`, KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 5).
     """
-    from ..api.security import MAX_REQUEST_BODY
+    from ..api.security import INGEST_REQUEST_MAX_BYTES, STAGE_MULTIPART_MAX_BYTES
 
     ontology_spec = export_ontology_spec()
     prompt_bundle = build_extraction_prompt_bundle(str(ontology_spec["prompt_block"]), template=PRIMARY_RENDITION_TEMPLATE)
@@ -430,7 +431,9 @@ def get_extraction_spec() -> dict[str, Any]:
             "supported_file_extensions": [".pdf", ".docx", ".odt", ".html", ".htm", ".md", ".markdown", ".txt", ".rst", ".adoc", ".asciidoc"],
             "plain_text_supported": True,
             "max_stage_file_bytes": MAX_STAGE_FILE_BYTES,
-            "max_request_body_bytes": MAX_REQUEST_BODY,
+            "max_stage_base64_file_bytes": MAX_STAGE_BASE64_FILE_BYTES,
+            "max_request_body_bytes": INGEST_REQUEST_MAX_BYTES,
+            "max_multipart_request_body_bytes": STAGE_MULTIPART_MAX_BYTES,
             "recommended_inline_mcp_file_bytes": 204800,
             "default_chunk_limit": DEFAULT_STAGED_CHUNK_LIMIT,
             "default_full_content": True,
@@ -695,13 +698,23 @@ def stage_file_base64(
     encoded = "".join(str(content_base64 or "").split())
     if not encoded:
         raise ClientExtractionError(400, "invalid_base64", "content_base64 must not be empty.")
-    max_encoded_len = ((MAX_STAGE_FILE_BYTES + 2) // 3) * 4
+    max_encoded_len = ((MAX_STAGE_BASE64_FILE_BYTES + 2) // 3) * 4
     if len(encoded) > max_encoded_len:
-        raise ClientExtractionError(413, "file_too_large", f"Encoded file payload exceeds maximum allowed size for {MAX_STAGE_FILE_BYTES} bytes.")
+        raise ClientExtractionError(
+            413,
+            "file_too_large",
+            f"Encoded base64 file payload exceeds limit of {MAX_STAGE_BASE64_FILE_BYTES} bytes; use multipart/form-data on /stage for files up to {MAX_STAGE_FILE_BYTES} bytes.",
+        )
     try:
         decoded = base64.b64decode(encoded, validate=True)
     except (binascii.Error, ValueError) as exc:
         raise ClientExtractionError(400, "invalid_base64", f"content_base64 is not valid base64: {exc}") from exc
+    if len(decoded) > MAX_STAGE_BASE64_FILE_BYTES:
+        raise ClientExtractionError(
+            413,
+            "file_too_large",
+            f"Decoded base64 file size {len(decoded)} bytes exceeds limit of {MAX_STAGE_BASE64_FILE_BYTES} bytes; use multipart/form-data on /stage for files up to {MAX_STAGE_FILE_BYTES} bytes.",
+        )
     return stage_file_bytes(
         conn,
         kb_id=kb_id,

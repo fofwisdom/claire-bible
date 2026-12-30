@@ -22,6 +22,18 @@ def _plain(html_text: str) -> str:
 
     return _html.unescape(_re.sub(r"<[^>]+>", "", html_text))
 
+
+def _safe_telegram_filename(raw_name: str | None, *, fallback: str = "document") -> str:
+    """Extract a safe single-component basename for Telegram temporary file storage."""
+    raw = str(raw_name or "").replace("\x00", "").strip()
+    if raw:
+        base = raw.replace("\\", "/").rsplit("/", 1)[-1].strip()
+        if base and base not in {".", ".."}:
+            safe = "".join(c for c in base if c.isalnum() or c in "._- ").strip(" .")
+            if safe and safe not in {".", ".."}:
+                return safe
+    return fallback
+
 from ..core.config import Settings, get_settings
 from ..i18n import SUPPORTED_LOCALES, resolve_bot_locale, use_locale
 from ..i18n import t as _t
@@ -1713,22 +1725,24 @@ def build_app(settings: Settings | None = None, *, profile: Any | None = None) -
 
     async def on_document(update: Update, _ctx: ContextTypes.DEFAULT_TYPE) -> None:
         user = update.effective_user
-        if not _is_allowed(user.id if user else None):
-            await update.message.reply_text(_t("bot.error.not_allowed"))
+        msg = update.message
+        if msg is None:
             return
-        doc = update.message.document or update.message.video or update.message.audio
+        if not _is_allowed(user.id if user else None):
+            await msg.reply_text(_t("bot.error.not_allowed"))
+            return
+        doc = msg.document or msg.video or msg.audio
         if not doc:
             return
-        name = getattr(doc, "file_name", None)
-        if not name:
-            if update.message.video:
-                name = f"video_{doc.file_unique_id}.mp4"
-            elif update.message.audio:
-                name = f"audio_{doc.file_unique_id}.mp3"
-            else:
-                name = "document"
-        msg = update.message
-        caption = update.message.caption
+        safe_uid = "".join(c for c in str(getattr(doc, "file_unique_id", "") or "") if c.isalnum() or c in "_-") or "tg"
+        if msg.video:
+            fallback_name = f"video_{safe_uid}.mp4"
+        elif msg.audio:
+            fallback_name = f"audio_{safe_uid}.mp3"
+        else:
+            fallback_name = "document"
+        name = _safe_telegram_filename(getattr(doc, "file_name", None), fallback=fallback_name)
+        caption = msg.caption
         theme_mgr.reload()
 
         try:
@@ -1752,7 +1766,10 @@ def build_app(settings: Settings | None = None, *, profile: Any | None = None) -
 
         async def _download() -> str:
             tg_file = await doc.get_file()
-            tmp = Path(tempfile.gettempdir()) / f"claire_{doc.file_unique_id}_{name}"
+            tmp_dir = Path(tempfile.gettempdir()).resolve()
+            tmp = (tmp_dir / f"claire_{safe_uid}_{name}").resolve()
+            if not tmp.is_relative_to(tmp_dir) or tmp == tmp_dir:
+                tmp = tmp_dir / f"claire_{safe_uid}_{fallback_name}"
             await tg_file.download_to_drive(str(tmp))
             return str(tmp)
 

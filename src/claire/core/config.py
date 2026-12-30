@@ -383,7 +383,7 @@ class Settings(BaseSettings):
         default=240, alias="CLAIRE_VIDEO_CHUNK_DURATION_SEC"
     )
     video_max_extract_chars: int = Field(
-        default=200000, alias="CLAIRE_VIDEO_MAX_EXTRACT_CHARS"
+        default=0, alias="CLAIRE_VIDEO_MAX_EXTRACT_CHARS"
     )
     stt_custom_vocabulary: list[str] = Field(
         default_factory=list, alias="CLAIRE_STT_CUSTOM_VOCABULARY"
@@ -409,9 +409,9 @@ class Settings(BaseSettings):
     )
     vlm_provider: str = Field(default="gemini", alias="CLAIRE_VLM_PROVIDER")
     vlm_model: str = Field(default="", alias="CLAIRE_VLM_MODEL")
-    vlm_max_images: int = Field(default=20, alias="CLAIRE_VLM_MAX_IMAGES")
+    vlm_max_images: int = Field(default=50, alias="CLAIRE_VLM_MAX_IMAGES")
     presentation_pdf_max_bytes: int = Field(
-        default=64 * 1024 * 1024,
+        default=100 * 1024 * 1024,
         alias="CLAIRE_PRESENTATION_PDF_MAX_BYTES",
         gt=0,
     )
@@ -439,24 +439,24 @@ class Settings(BaseSettings):
     watch_interval_days: float = Field(default=1.0, alias="CLAIRE_WATCH_INTERVAL_DAYS")
 
     # --- text slicing & char budgets ---
-    # 원문 수집 시 기본 보관 본문 상한 (web, text, xcom, youtube)
-    raw_char_budget: int = Field(default=20000, alias="CLAIRE_RAW_CHAR_BUDGET")
-    # PDF 스트림에서 추출할 최대 텍스트 분량
-    pdf_max_extract_chars: int = Field(default=50000, alias="CLAIRE_PDF_MAX_EXTRACT_CHARS")
+    # 원문 수집 시 기본 보관 본문 상한 (0 = 무제한; web, text, xcom, youtube)
+    raw_char_budget: int = Field(default=0, alias="CLAIRE_RAW_CHAR_BUDGET")
+    # PDF 스트림에서 추출할 최대 텍스트 분량 (0 = 무제한)
+    pdf_max_extract_chars: int = Field(default=0, alias="CLAIRE_PDF_MAX_EXTRACT_CHARS")
     # PDF 논문 판단 시 high effort 적용 기준 글자 수
     pdf_paper_threshold_chars: int = Field(default=15000, alias="CLAIRE_PDF_PAPER_THRESHOLD_CHARS")
     # PDF 논문 적재 시 부록(Appendix) 제외 정책
-    pdf_exclude_appendix: bool = Field(default=True, alias="CLAIRE_PDF_EXCLUDE_APPENDIX")
+    pdf_exclude_appendix: bool = Field(default=False, alias="CLAIRE_PDF_EXCLUDE_APPENDIX")
     # PDF 논문 적재 시 참고문헌(References) 제외 정책
-    pdf_exclude_references: bool = Field(default=True, alias="CLAIRE_PDF_EXCLUDE_REFERENCES")
+    pdf_exclude_references: bool = Field(default=False, alias="CLAIRE_PDF_EXCLUDE_REFERENCES")
     # 15,000자 이상 논문 PDF 적재 시 사고/추론 레벨
     pdf_paper_effort: str = Field(default="high", alias="CLAIRE_PDF_PAPER_EFFORT")
     # 15,000자 미만 또는 비논문 PDF 적재 시 기본 레벨 (빈 문자열이면 프로바이더 기본 env 사용)
     pdf_default_effort: str = Field(default="", alias="CLAIRE_PDF_DEFAULT_EFFORT")
     # 무료 어댑터 우선 1차 논문 판정 시 사용할 최저 effort
     pdf_classifier_effort: str = Field(default="low", alias="CLAIRE_PDF_CLASSIFIER_EFFORT")
-    # 단일 문서 KG 추출 LLM 프롬프트 투입 본문 상한
-    extract_char_budget: int = Field(default=20000, alias="CLAIRE_EXTRACT_CHAR_BUDGET")
+    # 단일 문서 KG 추출 LLM 프롬프트 투입 본문 상한 (0 = 무제한)
+    extract_char_budget: int = Field(default=0, alias="CLAIRE_EXTRACT_CHAR_BUDGET")
     # 병합 문서 KG 추출 투입 본문 상한 (0 지정 시 extract_char_budget * 2 자동 계산)
     merged_extract_char_budget: int = Field(default=0, alias="CLAIRE_MERGED_EXTRACT_CHAR_BUDGET")
     # 슬라이싱 전략 (table-exemption: 표 보존형, strict: 단순 절단형)

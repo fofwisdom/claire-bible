@@ -13,6 +13,9 @@ from starlette.responses import JSONResponse
 from ...ingest import client_extraction as ce
 from ...store import db as dbm
 from ._context import (
+    INGEST_REQUEST_MAX_BYTES,
+    LargePayloadBusy,
+    LargePayloadGuard,
     V1Context,
     enforce_v1_auth_policy,
     kb_number_str,
@@ -112,103 +115,113 @@ def build_extraction_handlers(ctx: V1Context) -> dict[str, Any]:
         force = False
         refetch = False
 
-        if ctype == "multipart/form-data":
-            form = await request.form()
-            kb_val = form.get("kb") or form.get("kb_id") or form.get("theme")
-            reject_foreign_kb_input(
-                ctx,
-                request,
-                kb,
-                {"kb": kb_val, **({"theme": form.get("theme")} if form.get("theme") is not None else {})}
-                if kb_val is not None
-                else None,
-            )
-            uploaded = form.get("file")
-            if not isinstance(uploaded, UploadFile):
-                raise V1Error(400, "file_required", "Multipart form field 'file' is required")
-            chunks: list[bytes] = []
-            total = 0
-            while True:
-                chunk = await uploaded.read(65536)
-                if not chunk:
-                    break
-                total += len(chunk)
-                if total > ce.MAX_STAGE_FILE_BYTES:
-                    raise V1Error(413, "file_too_large", f"File size exceeds limit of {ce.MAX_STAGE_FILE_BYTES} bytes")
-                chunks.append(chunk)
-            raw_bytes = b"".join(chunks)
-            filename = str(getattr(uploaded, "filename", None) or form.get("filename") or "").strip()
-            raw_title = form.get("title")
-            raw_stype = form.get("source_type")
-            title = str(raw_title) if raw_title is not None else None
-            source_type = str(raw_stype) if raw_stype is not None else None
-            full_content = _parse_bool_flag(form.get("full_content"), default=True, name="full_content")
-            force = _parse_bool_flag(form.get("force"), default=False, name="force")
-        else:
-            raw_body = await read_v1_json_dict(request)
-            reject_foreign_kb_input(ctx, request, kb, raw_body)
-            req = ExtractionStageRequest.model_validate(raw_body)
-            title = req.title
-            source_type = req.source_type
-            full_content = req.full_content
-            force = req.force
-            refetch = req.refetch
-            raw_doc_id = (req.document_id or "").strip()
-            if raw_doc_id:
-                document_id = raw_doc_id
-            elif req.content_base64 is not None or req.filename is not None:
-                filename = (req.filename or "").strip()
-                content_base64 = req.content_base64 or ""
-            else:
-                url_or_text = (req.url_or_text or req.url or req.text or "").strip()
-            if refetch and not document_id:
-                raise V1Error(400, "invalid_refetch", "refetch=True requires document_id")
+        guard = LargePayloadGuard(request)
+        if not guard.check_initial():
+            raise V1Error(429, "server_busy", "Server is busy; retry later", headers={"Retry-After": "1"})
 
-        account_id = int(principal.account_id)
-        data_dir = Path(ctx.settings.data_dir) if getattr(ctx.settings, "data_dir", None) else None
-
-        def _work() -> ExtractionStageResponse:
-            conn = dbm.connect_existing(kb_settings.db_file)
-            try:
-                common_kwargs: dict[str, Any] = {
-                    "kb_id": kb.id,
-                    "account_id": account_id,
-                    "title": title,
-                    "source_type": source_type,
-                    "full_content": full_content,
-                    "settings": kb_settings,
-                    "data_dir": data_dir,
-                }
-                if document_id is not None:
-                    res = ce.restage_existing_source(conn, document_id=document_id, refetch=refetch, **common_kwargs)
-                elif raw_bytes is not None:
-                    res = ce.stage_file_bytes(conn, raw_bytes=raw_bytes, filename=filename or "", force=force, **common_kwargs)
-                elif content_base64 is not None:
-                    res = ce.stage_file_base64(conn, filename=filename or "", content_base64=content_base64, force=force, **common_kwargs)
-                else:
-                    res = ce.stage_source(conn, url_or_text=url_or_text, force=force, **common_kwargs)
-                return ExtractionStageResponse(
-                    ok=bool(res.get("ok", True)),
-                    document_id=str(res["document_id"]),
-                    kb_number=kb_number_str(kb),
-                    title=res.get("title"),
-                    source_type=res.get("source_type"),
-                    extraction_status=str(res.get("extraction_status") or "pending"),
-                    content_hash=res.get("content_hash"),
-                    raw_chars=int(res.get("raw_chars") or 0),
-                    full_content=bool(res.get("full_content", True)),
-                    staged=bool(res.get("staged", True)),
-                    duplicate=bool(res.get("duplicate", False)),
-                    restaged=bool(res.get("restaged", False)),
-                    message=res.get("message"),
+        try:
+            guarded_req = guard.guarded_request()
+            if ctype == "multipart/form-data":
+                form = await guarded_req.form()
+                kb_val = form.get("kb") or form.get("kb_id") or form.get("theme")
+                reject_foreign_kb_input(
+                    ctx,
+                    request,
+                    kb,
+                    {"kb": kb_val, **({"theme": form.get("theme")} if form.get("theme") is not None else {})}
+                    if kb_val is not None
+                    else None,
                 )
-            except ce.ClientExtractionError as exc:
-                raise _extraction_v1_error(exc) from exc
-            finally:
-                conn.close()
+                uploaded = form.get("file")
+                if not isinstance(uploaded, UploadFile):
+                    raise V1Error(400, "file_required", "Multipart form field 'file' is required")
+                chunks: list[bytes] = []
+                total = 0
+                while True:
+                    chunk = await uploaded.read(65536)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > ce.MAX_STAGE_FILE_BYTES:
+                        raise V1Error(413, "file_too_large", f"File size exceeds limit of {ce.MAX_STAGE_FILE_BYTES} bytes")
+                    chunks.append(chunk)
+                raw_bytes = b"".join(chunks)
+                filename = str(getattr(uploaded, "filename", None) or form.get("filename") or "").strip()
+                raw_title = form.get("title")
+                raw_stype = form.get("source_type")
+                title = str(raw_title) if raw_title is not None else None
+                source_type = str(raw_stype) if raw_stype is not None else None
+                full_content = _parse_bool_flag(form.get("full_content"), default=True, name="full_content")
+                force = _parse_bool_flag(form.get("force"), default=False, name="force")
+            else:
+                raw_body = await read_v1_json_dict(guarded_req, max_bytes=INGEST_REQUEST_MAX_BYTES)
+                reject_foreign_kb_input(ctx, request, kb, raw_body)
+                req = ExtractionStageRequest.model_validate(raw_body)
+                title = req.title
+                source_type = req.source_type
+                full_content = req.full_content
+                force = req.force
+                refetch = req.refetch
+                raw_doc_id = (req.document_id or "").strip()
+                if raw_doc_id:
+                    document_id = raw_doc_id
+                elif req.content_base64 is not None or req.filename is not None:
+                    filename = (req.filename or "").strip()
+                    content_base64 = req.content_base64 or ""
+                else:
+                    url_or_text = (req.url_or_text or req.url or req.text or "").strip()
+                if refetch and not document_id:
+                    raise V1Error(400, "invalid_refetch", "refetch=True requires document_id")
 
-        payload = await asyncio.to_thread(_work)
-        return JSONResponse(payload.model_dump(exclude_none=True), status_code=200)
+            account_id = int(principal.account_id)
+            data_dir = Path(ctx.settings.data_dir) if getattr(ctx.settings, "data_dir", None) else None
+
+            def _work() -> ExtractionStageResponse:
+                conn = dbm.connect_existing(kb_settings.db_file)
+                try:
+                    common_kwargs: dict[str, Any] = {
+                        "kb_id": kb.id,
+                        "account_id": account_id,
+                        "title": title,
+                        "source_type": source_type,
+                        "full_content": full_content,
+                        "settings": kb_settings,
+                        "data_dir": data_dir,
+                    }
+                    if document_id is not None:
+                        res = ce.restage_existing_source(conn, document_id=document_id, refetch=refetch, **common_kwargs)
+                    elif raw_bytes is not None:
+                        res = ce.stage_file_bytes(conn, raw_bytes=raw_bytes, filename=filename or "", force=force, **common_kwargs)
+                    elif content_base64 is not None:
+                        res = ce.stage_file_base64(conn, filename=filename or "", content_base64=content_base64, force=force, **common_kwargs)
+                    else:
+                        res = ce.stage_source(conn, url_or_text=url_or_text, force=force, **common_kwargs)
+                    return ExtractionStageResponse(
+                        ok=bool(res.get("ok", True)),
+                        document_id=str(res["document_id"]),
+                        kb_number=kb_number_str(kb),
+                        title=res.get("title"),
+                        source_type=res.get("source_type"),
+                        extraction_status=str(res.get("extraction_status") or "pending"),
+                        content_hash=res.get("content_hash"),
+                        raw_chars=int(res.get("raw_chars") or 0),
+                        full_content=bool(res.get("full_content", True)),
+                        staged=bool(res.get("staged", True)),
+                        duplicate=bool(res.get("duplicate", False)),
+                        restaged=bool(res.get("restaged", False)),
+                        message=res.get("message"),
+                    )
+                except ce.ClientExtractionError as exc:
+                    raise _extraction_v1_error(exc) from exc
+                finally:
+                    conn.close()
+
+            payload = await asyncio.to_thread(_work)
+            return JSONResponse(payload.model_dump(exclude_none=True), status_code=200)
+        except LargePayloadBusy as exc:
+            raise V1Error(429, "server_busy", "Server is busy; retry later", headers={"Retry-After": "1"}) from exc
+        finally:
+            guard.release()
 
     @v1_endpoint
     async def list_sources(request: Request) -> JSONResponse:
@@ -462,69 +475,79 @@ def build_extraction_handlers(ctx: V1Context) -> dict[str, Any]:
     @v1_endpoint
     async def submit_extraction(request: Request) -> JSONResponse:
         kb, kb_settings, kb_svc = resolve_personal_kb_context(ctx, request)
-        raw_body = await read_v1_json_dict(request)
-        reject_foreign_kb_input(ctx, request, kb, raw_body)
-        req = ExtractionSubmitRequest.model_validate(raw_body)
         principal = request.state.claire_principal
         assert principal.account_id is not None
         _enforce_extraction_rate(ctx, "submit", principal)
-        doc_id = str(request.path_params.get("document_id") or "")
-        expected_hash = (req.expected_content_hash or req.content_hash or "").strip()
-        account_id = int(principal.account_id)
 
-        def _work() -> ExtractionSubmitResponse:
-            try:
-                res = ce.submit_client_extraction(
-                    kb_settings.db_file,
-                    kb_id=kb.id,
-                    account_id=account_id,
-                    document_id=doc_id,
-                    claim_token=req.claim_token,
-                    expected_content_hash=expected_hash,
-                    payload=req.payload,
-                    dry_run=req.dry_run,
-                    theme_svc=kb_svc,
-                    kb_settings=kb_settings,
-                    root_settings=ctx.settings,
-                    root_provider=getattr(ctx.service, "embed_provider", None) or getattr(ctx.service, "provider", None),
-                    credential_id=principal.credential_id,
-                    credential_kind=principal.channel,
-                    oauth_client_id=principal.client_id,
+        guard = LargePayloadGuard(request)
+        if not guard.check_initial():
+            raise V1Error(429, "server_busy", "Server is busy; retry later", headers={"Retry-After": "1"})
+
+        try:
+            raw_body = await read_v1_json_dict(guard.guarded_request(), max_bytes=INGEST_REQUEST_MAX_BYTES)
+            reject_foreign_kb_input(ctx, request, kb, raw_body)
+            req = ExtractionSubmitRequest.model_validate(raw_body)
+            doc_id = str(request.path_params.get("document_id") or "")
+            expected_hash = (req.expected_content_hash or req.content_hash or "").strip()
+            account_id = int(principal.account_id)
+
+            def _work() -> ExtractionSubmitResponse:
+                try:
+                    res = ce.submit_client_extraction(
+                        kb_settings.db_file,
+                        kb_id=kb.id,
+                        account_id=account_id,
+                        document_id=doc_id,
+                        claim_token=req.claim_token,
+                        expected_content_hash=expected_hash,
+                        payload=req.payload,
+                        dry_run=req.dry_run,
+                        theme_svc=kb_svc,
+                        kb_settings=kb_settings,
+                        root_settings=ctx.settings,
+                        root_provider=getattr(ctx.service, "embed_provider", None) or getattr(ctx.service, "provider", None),
+                        credential_id=principal.credential_id,
+                        credential_kind=principal.channel,
+                        oauth_client_id=principal.client_id,
+                    )
+                except ce.ClientExtractionError as exc:
+                    raise _extraction_v1_error(exc) from exc
+                return ExtractionSubmitResponse(
+                    ok=bool(res.get("ok", False)),
+                    dry_run=bool(res.get("dry_run", False)),
+                    committed=bool(res.get("committed", False)),
+                    document_id=str(res.get("document_id") or doc_id),
+                    kb_number=kb_number_str(kb),
+                    extraction_status=res.get("extraction_status"),
+                    extraction_origin=res.get("extraction_origin"),
+                    client_id=res.get("client_id"),
+                    oauth_client_id=res.get("oauth_client_id"),
+                    model=res.get("model"),
+                    schema_version=res.get("schema_version"),
+                    expected_content_hash=res.get("expected_content_hash"),
+                    summary=res.get("summary"),
+                    entities_count=res.get("entities_count"),
+                    relations_count=res.get("relations_count"),
+                    detail_chars=res.get("detail_chars"),
+                    entities_created=res.get("entities_created"),
+                    entities_linked=res.get("entities_linked"),
+                    relations_added=res.get("relations_added"),
+                    proposals_logged=res.get("proposals_logged"),
+                    permalink_url=res.get("permalink_url"),
+                    relations_dropped=[dict(item) for item in res["relations_dropped"]] if res.get("relations_dropped") is not None else None,
+                    judgement_requests=[dict(item) for item in res["judgement_requests"]] if res.get("judgement_requests") is not None else None,
+                    judgements=dict(res["judgements"]) if res.get("judgements") is not None else None,
+                    lease_expires_at=float(res["lease_expires_at"]) if res.get("lease_expires_at") is not None else None,
+                    warnings=[ExtractionSubmitWarning.model_validate(w) for w in (res.get("warnings") or [])],
+                    errors=[dict(e) for e in (res.get("errors") or [])],
                 )
-            except ce.ClientExtractionError as exc:
-                raise _extraction_v1_error(exc) from exc
-            return ExtractionSubmitResponse(
-                ok=bool(res.get("ok", False)),
-                dry_run=bool(res.get("dry_run", False)),
-                committed=bool(res.get("committed", False)),
-                document_id=str(res.get("document_id") or doc_id),
-                kb_number=kb_number_str(kb),
-                extraction_status=res.get("extraction_status"),
-                extraction_origin=res.get("extraction_origin"),
-                client_id=res.get("client_id"),
-                oauth_client_id=res.get("oauth_client_id"),
-                model=res.get("model"),
-                schema_version=res.get("schema_version"),
-                expected_content_hash=res.get("expected_content_hash"),
-                summary=res.get("summary"),
-                entities_count=res.get("entities_count"),
-                relations_count=res.get("relations_count"),
-                detail_chars=res.get("detail_chars"),
-                entities_created=res.get("entities_created"),
-                entities_linked=res.get("entities_linked"),
-                relations_added=res.get("relations_added"),
-                proposals_logged=res.get("proposals_logged"),
-                permalink_url=res.get("permalink_url"),
-                relations_dropped=[dict(item) for item in res["relations_dropped"]] if res.get("relations_dropped") is not None else None,
-                judgement_requests=[dict(item) for item in res["judgement_requests"]] if res.get("judgement_requests") is not None else None,
-                judgements=dict(res["judgements"]) if res.get("judgements") is not None else None,
-                lease_expires_at=float(res["lease_expires_at"]) if res.get("lease_expires_at") is not None else None,
-                warnings=[ExtractionSubmitWarning.model_validate(w) for w in (res.get("warnings") or [])],
-                errors=[dict(e) for e in (res.get("errors") or [])],
-            )
 
-        payload = await asyncio.to_thread(_work)
-        return JSONResponse(payload.model_dump(exclude_none=True), status_code=200 if payload.ok else 422)
+            payload = await asyncio.to_thread(_work)
+            return JSONResponse(payload.model_dump(exclude_none=True), status_code=200 if payload.ok else 422)
+        except LargePayloadBusy as exc:
+            raise V1Error(429, "server_busy", "Server is busy; retry later", headers={"Retry-After": "1"}) from exc
+        finally:
+            guard.release()
 
     return {
         "get_extraction_spec": get_extraction_spec,

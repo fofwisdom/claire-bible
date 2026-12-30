@@ -409,7 +409,7 @@ _EXT_BY_CTYPE = {
     "image/jpeg": ".jpg", "image/jpg": ".jpg", "image/png": ".png",
     "image/webp": ".webp", "image/gif": ".gif",
 }
-_MAX_IMAGE_BYTES = 8 * 1024 * 1024  # 8MB — 비정상적으로 큰 파일(오탐/공격성 URL) 방어
+_MAX_IMAGE_BYTES = 20 * 1024 * 1024  # 20MB — 비정상적으로 큰 파일(오탐/공격성 URL) 방어
 def download_images(data_dir: Path, doc_id: str, images: list[dict]) -> list[dict]:
     """본문 이미지 후보를 로컬로 내려받아 보존(사용자 요구 — 원본 사이트/링크가 나중에 사라지면 외부링크뿐인 이미지는 다 깨진다).
 

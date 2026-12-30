@@ -113,12 +113,12 @@ def test_ingest_limit_manager_validation(tmp_path: Path):
         "limits": {
             "raw_char_budget": 12345,
             "slicing_strategy": "strict",
-            "pdf_exclude_appendix": False,
+            "pdf_exclude_appendix": True,
         }
     })
     assert updated["limits"]["raw_char_budget"] == 12345
     assert updated["limits"]["slicing_strategy"] == "strict"
-    assert updated["limits"]["pdf_exclude_appendix"] is False
+    assert updated["limits"]["pdf_exclude_appendix"] is True
 
 
 def test_settings_loads_from_ingest_limits_json(tmp_path: Path):
@@ -169,7 +169,14 @@ def test_api_limits_endpoints(tmp_path: Path):
     assert resp.status_code == 200
     data = resp.json()
     assert "limits" in data
-    assert data["limits"]["raw_char_budget"] == 20000
+    assert data["limits"]["raw_char_budget"] == 0
+    assert data["limits"]["pdf_max_extract_chars"] == 0
+    assert data["limits"]["pdf_exclude_appendix"] is False
+    assert data["limits"]["pdf_exclude_references"] is False
+    assert data["limits"]["extract_char_budget"] == 0
+    assert data["limits"]["presentation_pdf_max_bytes"] == 100 * 1024 * 1024
+    assert data["limits"]["video_max_extract_chars"] == 0
+    assert data["limits"]["vlm_max_images"] == 50
 
     # 3. Authenticated PATCH with invalid data -> 400
     resp = client.patch(

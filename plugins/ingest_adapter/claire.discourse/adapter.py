@@ -76,7 +76,7 @@ def try_discourse(url: str) -> tuple[str | None, str, list[str]] | None:
     full = _trim_boilerplate("\n\n".join(bodies).strip())
     if not full:
         return None
-    return (title.strip() if title else None), full, links[:50]
+    return (title.strip() if title else None), full, links[:500]
 
 
 class DiscourseAdapter(BaseWebAdapter):

@@ -105,7 +105,7 @@ def test_e2e_thread_fetch_stores_the_replies_and_makes_no_second_task(env):
         _object(f"{CAROL}/notes/2", CAROL, context=CONTEXT, in_reply_to=ROOT, content_html="<p>other text</p>"),
         # No link to the thread, a body above the limit, and an address of this server: not stored.
         _object(f"{ERIN}/notes/7", ERIN),
-        _object(f"{ERIN}/notes/8", ERIN, context=CONTEXT, content_html="x" * (64 * 1024 + 1)),
+        _object(f"{ERIN}/notes/8", ERIN, context=CONTEXT, content_html="x" * (client_store.TIMELINE_CONTENT_MAX_BYTES + 1)),
         _object(f"{PUBLIC_URL}/ap/objects/1", ERIN, context=CONTEXT),
     ]
     res = env.sidecar.call("POST", "/context-objects", {"task_id": task_id, "objects": objects})

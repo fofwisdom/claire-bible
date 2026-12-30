@@ -884,7 +884,7 @@ class UttuAdapter(BaseWebAdapter):
             text=clean_text,
             links=links,
             anchors=anchors,
-            images=images[:12],
+            images=images[:50],
             doc_type="web",
             parser_info={
                 "adapter": "uttu",

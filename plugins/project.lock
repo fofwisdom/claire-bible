@@ -8,18 +8,18 @@ digest = "sha256:4a8abf2e09547a560a7c3c935e0d63214d73330f29a5fb2fdfc9cd01bec4cad
 
 [[plugin]]
 id = "claire.discourse"
-revision = 2
-digest = "sha256:bc962392017d9321d27f5753219bc0de2c57f8de194a73361d9c708b9461f5d8"
+revision = 3
+digest = "sha256:b69476861bea8f89e2c5107b73a398e3e93ad1aade7a7cf1493287ba002c15a0"
 
 [[plugin]]
 id = "claire.hoyolab"
-revision = 10
-digest = "sha256:4f75c72de964f1bd3675d40d34d553ae275b2a9b654b827a7b01abc9f8ed6705"
+revision = 11
+digest = "sha256:29e79ac0f750c91b08fd974993973de1c86b750ed1f2ed182b72729eff8dd24b"
 
 [[plugin]]
 id = "claire.kotra"
-revision = 2
-digest = "sha256:40247440ba2566f61544b39a095f2761263d73834cf6908025b21c7b7beacca5"
+revision = 3
+digest = "sha256:0e563a9dcc9d850b46f33cc5adfe8e371d2c5ac6ad9240a04d424f4ce3f45e16"
 
 [[plugin]]
 id = "claire.law_go_kr"
@@ -28,8 +28,8 @@ digest = "sha256:087db1cf2fc48521f48a6c5c67b135b0c6261bf2df0c5b0a99e59b0b9afc9c1
 
 [[plugin]]
 id = "claire.naver_clip"
-revision = 4
-digest = "sha256:5736f650a3eab41364fcacc6ea4db5c743c2304e73c162fcc8be94a6ead0476b"
+revision = 5
+digest = "sha256:824448bd0170efa648eddcada012b203f02c9df20bf876e14dac0e6322fe6381"
 
 [[plugin]]
 id = "claire.share_link"
@@ -38,18 +38,18 @@ digest = "sha256:dd539589ba72a783ccd6e8738cff05527b3a4f1391574401df9de5253613b7d
 
 [[plugin]]
 id = "claire.uttu"
-revision = 5
-digest = "sha256:e30ba3de242197a57655fb1bedc0d2b1ad90e0872ff8c076688dc1624c91f505"
+revision = 6
+digest = "sha256:6acee72a5021c527faccaa9fb313280fe413406211db392fa8bbd730cc5b4297"
 
 [[plugin]]
 id = "claire.vmware_explore"
-revision = 4
-digest = "sha256:3f2896338940695c37e16d0ae247d9a0a6a05c2642a77f8ae34e96a57845922e"
+revision = 5
+digest = "sha256:32d23d6dfc0eddfdf3f2234ec1b8124da7c1883147e5bbe1f4bb8ce54d9f92bb"
 
 [[plugin]]
 id = "claire.xcom"
-revision = 3
-digest = "sha256:02b9ba2707d2338dff3c31b0d324a8a8a17b95ff695993185ef9625b04806cf4"
+revision = 4
+digest = "sha256:a9496c54e331f91ffa44742f95bfad8bb6067c340b982effb94eccf7f6f63565"
 
 [[plugin]]
 id = "claire.youtube"

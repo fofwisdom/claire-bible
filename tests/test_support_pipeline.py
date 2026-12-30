@@ -328,3 +328,25 @@ def test_effective_providers_card_renders_embed_source_states() -> None:
         assert 'data-effective-row="embed"' in rejected_html
         assert "키 확인 필요" in rejected_html
         assert "적용 안 됨 (내 키는 서버 예산을 쓰지 않음)" in rejected_html
+
+
+def test_vlm_card_displays_unlimited_when_zero_and_defaults_to_50() -> None:
+    from claire.api.accounts_routes.pipeline import _vlm_card
+    from claire.i18n import use_locale
+
+    view: dict[str, Any] = {
+        "vlm": {"available": True, "reason": None, "model": "gemini-3-flash"},
+        "stt": {"order": {"vlm_language": "ko"}},
+    }
+    with use_locale("en"):
+        html_zero = _vlm_card(SimpleNamespace(vlm_max_images=0), view)
+        assert "unlimited images" in html_zero
+        assert "up to 0 images" not in html_zero
+
+        html_default = _vlm_card(SimpleNamespace(), view)
+        assert "up to 50 images" in html_default
+
+    with use_locale("ko"):
+        html_zero_ko = _vlm_card(SimpleNamespace(vlm_max_images=0), view)
+        assert "이미지 수 제한 없이 전사합니다" in html_zero_ko
+        assert "최대 0장" not in html_zero_ko

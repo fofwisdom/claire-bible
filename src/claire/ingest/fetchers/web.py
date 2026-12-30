@@ -256,7 +256,7 @@ def fetch_web(url: str, *, full_content: bool = False) -> Document:
     effective = effective_url or url
 
     # link_anchors: 자동 확장 LLM 선별용 신호(url→앵커 텍스트). links 와 같은 상한.
-    anchor_pairs = [{"url": u, "anchor": anchors.get(u, "")} for u in links[:50]]
+    anchor_pairs = [{"url": u, "anchor": anchors.get(u, "")} for u in links[:500]]
     if doc_type == "odt" or url.lower().split("?", 1)[0].endswith(".odt") or (effective_url and effective_url.lower().split("?", 1)[0].endswith(".odt")):
         doc_type = "odt"
         is_pdf = False
@@ -293,7 +293,7 @@ def fetch_web(url: str, *, full_content: bool = False) -> Document:
             text or "", budget, strategy=settings.slicing_strategy
         )
     meta: dict[str, Any] = {
-        "links": links[:50],
+        "links": links[:500],
         "link_anchors": anchor_pairs,
         "fetch_via": via,
         "effective_url": effective,
@@ -773,7 +773,7 @@ def _fetch_scrapling(
 # Chromium has no network of its own: every request goes to this proxy address, where nothing answers. Only requests that ``_BrowserRequestGuard`` fulfills reach the page.
 _NO_NETWORK_PROXY = "http://127.0.0.1:1"
 # Limits of one rendering: the decoded bytes of all requests of the page together.
-BROWSER_MAX_TOTAL_BYTES = 50 * 1024 * 1024
+BROWSER_MAX_TOTAL_BYTES = 100 * 1024 * 1024
 # Request headers that the guard does not copy from Chromium (the guarded client sets them, or they belong to one connection).
 _BROWSER_DROP_REQUEST_HEADERS = frozenset({"host", "content-length", "connection", "accept-encoding", "transfer-encoding", "keep-alive", "upgrade", "proxy-connection", "proxy-authorization"})
 # Answer headers that the guard does not give to Chromium (the body is decoded and complete).

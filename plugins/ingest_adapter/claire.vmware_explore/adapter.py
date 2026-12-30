@@ -63,7 +63,7 @@ _PDF_CONTENT_TYPES = frozenset(
     }
 )
 _MAX_REDIRECTS = 5
-_MAX_PRESENTATIONS = 3
+_MAX_PRESENTATIONS = 10
 
 
 @dataclass(frozen=True)

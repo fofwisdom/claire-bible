@@ -38,7 +38,7 @@
 | `GET` | `/openapi/account.json` | `owner` | 계정 BFF 명세 JSON (HTML·폐기 경로 제외, 비owner·익명은 404, `Cache-Control: private, no-store`) |
 | `GET` | `/openapi/admin.json` | `admin` | 관리자 BFF 명세 JSON (HTML 페이지 제외, 비관리자·익명은 404, `Cache-Control: private, no-store`) |
 | `POST` | `/mcp` | `read` | Model Context Protocol Streamable / Stateless JSON-RPC 2.0 엔드포인트 (서버 `"claire"` v0.2.0, 20종 `<domain>_<action>` 도구 + `ToolAnnotations`; 쓰기 도구는 `write` 스코프 필요) |
-| `POST` | `/api/client-extraction/stage` | `write` (`CT4` 개인 KB) | 서버 LLM 없이 개인 KB에 원문 스테이징 (`url_or_text`/`url`/`text`, JSON `content_base64`+`filename`, 또는 `multipart/form-data` `file` 업로드 — PDF·DOCX·ODT·HTML·MD·TXT·RST·ADOC 최대 20 MiB, `full_content=True` 기본) |
+| `POST` | `/api/client-extraction/stage` | `write` (`CT4` 개인 KB) | 서버 LLM 없이 개인 KB에 원문 스테이징 (`url_or_text`/`url`/`text`, JSON `content_base64`+`filename` 디코딩 최대 20 MiB `MAX_STAGE_BASE64_FILE_BYTES` / 본문 32 MiB, 또는 `multipart/form-data` `file` 업로드 — PDF·DOCX·ODT·HTML·MD·TXT·RST·ADOC 최대 100 MiB `MAX_STAGE_FILE_BYTES` / 본문 104 MiB, `full_content=True` 기본) |
 | `GET`/`HEAD` | `/api/client-extraction/sources` | `write` (`CT4` 개인 KB) | 스테이징된 문서 목록 조회 (`status=pending\|all`, `limit`) |
 | `POST` | `/api/client-extraction/sources/{document_id}/claim` | `write` (`CT4` 개인 KB) | 임베딩 사전 점검(fail-fast) 및 추출 임대 획득 (`lease_seconds` 기본 600초, 일회용 `claim_token` 발급; `force=false` 활성 임대는 `409 claim_conflict`, `force=true`는 동일 계정의 활성 임대를 `claim_token` 없이 원자적 인수하고 발급된 `client_judgement_requests` 정리) |
 | `POST` | `/api/client-extraction/sources/{document_id}/renew` | `write` (`CT4` 개인 KB) | 활성 추출 임대 연장 (`claim_token`, `lease_seconds`) |

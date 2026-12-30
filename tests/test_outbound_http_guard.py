@@ -25,7 +25,7 @@ from claire.ingest.fetchers.base import FetchError
 from claire.ingest.fetchers.http import BlockedAddressError, ResponseTooLarge, SafeHttpClient, guarded_client
 
 _REAL_GETADDRINFO = socket.getaddrinfo
-BOMB = gzip.compress(b"\0" * (40 * 1024 * 1024))
+BOMB = gzip.compress(b"\0" * (105 * 1024 * 1024))
 PAGE = ("<html><head><title>Local page</title></head><body><p>" + "word " * 200 + "</p></body></html>").encode()
 
 
@@ -73,7 +73,7 @@ class _Server:
                 if self.path == "/page":
                     self._send(200, {"Content-Type": "text/html; charset=utf-8"}, PAGE)
                 elif self.path == "/bomb":
-                    # A gzip body without Content-Length (chunked): 40 MB when decoded.
+                    # A gzip body without Content-Length (chunked): 105 MB when decoded (> MAX_RESPONSE_BYTES = 100 MiB).
                     self._chunked({"Content-Type": "text/html", "Content-Encoding": "gzip"}, iter([BOMB[i:i + 8192] for i in range(0, len(BOMB), 8192)]))
                 elif self.path == "/chunked":
                     self._chunked({"Content-Type": "text/plain"}, iter([b"x" * 65536] * 64))
@@ -199,7 +199,7 @@ def test_safe_http_client_stops_a_gzip_bomb_at_the_decoded_limit(srv: _Server) -
         _current, peak = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
-    # 40 MB of decoded data, but the read stopped near the limit of 1 MiB.
+    # 105 MB of decoded data, but the read stopped near the limit of 1 MiB.
     assert peak < 8 * 1024 * 1024, peak
 
 

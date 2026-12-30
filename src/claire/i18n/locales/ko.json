@@ -5774,6 +5774,7 @@
   "console.support.pipeline.vlm.status_label": "VLM API 모델",
   "console.support.pipeline.vlm.escalation_label": "호출 조건",
   "console.support.pipeline.vlm.escalation_value": "도메인 어댑터 · 정적 HTTP · 일반 웹 어댑터 · Scrapling · CDP 이후에도 본문이 300자 미만이거나 내용 가드를 통과하지 못했고 본문 이미지가 있을 때 최대 {max_images}장을 전사합니다.",
+  "console.support.pipeline.vlm.escalation_value_unlimited": "도메인 어댑터 · 정적 HTTP · 일반 웹 어댑터 · Scrapling · CDP 이후에도 본문이 300자 미만이거나 내용 가드를 통과하지 못했고 본문 이미지가 있을 때 이미지 수 제한 없이 전사합니다.",
   "console.support.pipeline.vlm.language_label": "전사 출력 언어",
   "console.support.pipeline.vlm.staging_label": "에이전트 클라이언트 스테이징",
   "console.support.pipeline.vlm.staging_value": "stage_raw는 enable_vlm_transcription을 꺼서 서버 VLM을 호출하지 않습니다.",

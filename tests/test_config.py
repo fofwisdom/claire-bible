@@ -166,21 +166,29 @@ def test_settings_source_priority_without_exact_dotenv(monkeypatch, tmp_path: Pa
 def test_slicing_config_defaults(monkeypatch, tmp_path):
     monkeypatch.delenv("CLAIRE_RAW_CHAR_BUDGET", raising=False)
     monkeypatch.delenv("CLAIRE_PDF_MAX_EXTRACT_CHARS", raising=False)
+    monkeypatch.delenv("CLAIRE_PDF_EXCLUDE_APPENDIX", raising=False)
+    monkeypatch.delenv("CLAIRE_PDF_EXCLUDE_REFERENCES", raising=False)
     monkeypatch.delenv("CLAIRE_PRESENTATION_PDF_MAX_BYTES", raising=False)
     monkeypatch.delenv("CLAIRE_EXTRACT_CHAR_BUDGET", raising=False)
     monkeypatch.delenv("CLAIRE_MERGED_EXTRACT_CHAR_BUDGET", raising=False)
     monkeypatch.delenv("CLAIRE_SLICING_STRATEGY", raising=False)
     monkeypatch.delenv("CLAIRE_EMBED_CHAR_BUDGET", raising=False)
+    monkeypatch.delenv("CLAIRE_VIDEO_MAX_EXTRACT_CHARS", raising=False)
+    monkeypatch.delenv("CLAIRE_VLM_MAX_IMAGES", raising=False)
     monkeypatch.setenv("CB_DATA_DIR", str(tmp_path))
 
     settings = Settings(_env_file=None)
 
-    assert settings.raw_char_budget == 20000
-    assert settings.pdf_max_extract_chars == 50000
-    assert settings.presentation_pdf_max_bytes == 64 * 1024 * 1024
-    assert settings.extract_char_budget == 20000
+    assert settings.raw_char_budget == 0
+    assert settings.pdf_max_extract_chars == 0
+    assert settings.pdf_exclude_appendix is False
+    assert settings.pdf_exclude_references is False
+    assert settings.presentation_pdf_max_bytes == 100 * 1024 * 1024
+    assert settings.extract_char_budget == 0
     assert settings.merged_extract_char_budget == 0
-    assert settings.effective_merged_extract_char_budget == 40000
+    assert settings.effective_merged_extract_char_budget == 0
+    assert settings.video_max_extract_chars == 0
+    assert settings.vlm_max_images == 50
     assert settings.slicing_strategy == "table-exemption"
     assert settings.embed_char_budget == 8000
 

@@ -181,7 +181,12 @@ def test_doc_to_prompt_no_biblio_header_injection(monkeypatch: pytest.MonkeyPatc
 
 
 def test_fetch_file_with_references_and_no_biblio(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """fetch_file()로 PDF 수집 시 참고문헌 제외가 동작하고 doc.meta에 biblio가 소각되었음을 검증."""
+    """fetch_file()로 PDF 수집 시 pdf_exclude_references=True 설정에서 참고문헌 제외가 동작하고 doc.meta에 biblio가 소각되었음을 검증."""
+    from claire.core import ingest_limit_manager
+
+    ingest_limit_manager.get_ingest_limit_manager().update_config({"limits": {"pdf_exclude_references": True}})
+    get_settings.cache_clear()
+
     pdf_path = tmp_path / "paper_with_refs.pdf"
     pdf_path.write_bytes(b"%PDF-1.4 dummy")
 
@@ -203,14 +208,17 @@ def test_fetch_file_with_references_and_no_biblio(tmp_path: Path, monkeypatch: p
         lambda data, url=None, fallback_title=None, engine=None: fake_result,
     )
 
-    doc = fetch_file(str(pdf_path))
-    assert doc.source_type == "pdf"
-    assert doc.raw_text == main_text
-    assert doc.author is None
-    assert doc.published_at is None
-    assert doc.meta["references_truncated"] is True
-    assert doc.meta["appendix_truncated"] is False
-    assert "biblio" not in doc.meta
+    try:
+        doc = fetch_file(str(pdf_path))
+        assert doc.source_type == "pdf"
+        assert doc.raw_text == main_text
+        assert doc.author is None
+        assert doc.published_at is None
+        assert doc.meta["references_truncated"] is True
+        assert doc.meta["appendix_truncated"] is False
+        assert "biblio" not in doc.meta
+    finally:
+        get_settings.cache_clear()
 
 
 def test_pdf_parser_fallback_metadata_and_ingest_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

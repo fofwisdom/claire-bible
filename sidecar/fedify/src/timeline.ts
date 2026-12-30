@@ -16,7 +16,7 @@ import { isPubliclyFetchableVisibility, type MediaKind, type PollData, type Poll
 import { haveSameAuthority, httpHostOf, isSupportedApUrl, parseGatewayPath, samePortableOrHttpId } from "./portable.ts";
 import { verifyQuoteAuthorization } from "./quotes.ts";
 
-export const CONTENT_MAX_BYTES = 64 * 1024;
+export const CONTENT_MAX_BYTES = 256 * 1024;
 export const MAX_ATTACHMENTS = 8;
 // The largest number of actors of this server in `mentioned` of one event. Claire refuses a longer list.
 export const MAX_MENTIONED = 16;

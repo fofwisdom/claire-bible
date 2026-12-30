@@ -235,20 +235,34 @@ def _nginx_size_bytes(value: str) -> int:
 
 
 def test_edge_body_limits_and_request_buffering_follow_the_limits_of_claire():
-    """Security review EDGE-1: the edge reads the whole body before Claire gets the request, except on the upload paths, and its body limit on each path of Claire is the limit of Claire."""
+    """Security review EDGE-1: the edge reads the whole body before Claire gets the request, except on the upload/ingest paths, and its body limit on each path of Claire is the limit of Claire."""
     import re
 
     from claire.api import security
 
     routes = (ROOT / "ops" / "edge" / "claire" / "routes.conf").read_text(encoding="utf-8")
-    blocks = dict(re.findall(r"location (?:= )?(\S+) \{\n(.*?)\n\}", routes, re.S))
+    blocks = {
+        (q_path or u_path): body
+        for q_path, u_path, body in re.findall(r'location (?:=\s*|~\s*)?(?:"([^"]+)"|([^\s{]+))\s*\{\n(.*?)\n\}', routes, re.S)
+    }
     api_blocks = {path: body for path, body in blocks.items() if "include claire/api_location.conf;" in body}
+    ingest_prefix_re = r"^/(?:(?:@[A-Za-z0-9._-]+(?:/themes/[1-9][0-9]{0,18})?|themes/[1-9][0-9]{0,18}|kb/[1-9][0-9]{0,18})/)?(?:ingest|ingest-stream|reingest|reingest-stream)$"
+    submit_client_re = r"^/api/client-extraction/sources/[^/]+/submit$"
+    submit_v1_re = r"^/api/v1/extraction/sources/[^/]+/submit$"
     upload_limits = {
         "/api/federation/media": security.BodyLimitMiddleware._MEDIA_UPLOAD_MAX_BYTES,
         "/api/v1/media": security.BodyLimitMiddleware._MEDIA_UPLOAD_MAX_BYTES,
         "/api/v2/media": security.BodyLimitMiddleware._MEDIA_UPLOAD_MAX_BYTES,
         "/api/account/profile/avatar": security.BodyLimitMiddleware._PROFILE_MEDIA_MAX_BYTES,
         "/api/account/profile/header": security.BodyLimitMiddleware._PROFILE_MEDIA_MAX_BYTES,
+        "/api/client-extraction/stage": security.STAGE_MULTIPART_MAX_BYTES,
+        "/api/v1/extraction/stage": security.STAGE_MULTIPART_MAX_BYTES,
+        ingest_prefix_re: security.INGEST_REQUEST_MAX_BYTES,
+        "/api/v1/kbs/personal/ingest": security.INGEST_REQUEST_MAX_BYTES,
+        "/api/v1/kbs/personal/ingest/stream": security.INGEST_REQUEST_MAX_BYTES,
+        "/mcp": security.INGEST_REQUEST_MAX_BYTES,
+        submit_client_re: security.INGEST_REQUEST_MAX_BYTES,
+        submit_v1_re: security.INGEST_REQUEST_MAX_BYTES,
     }
     assert set(api_blocks) == {*upload_limits, "/"}
     for path, body in api_blocks.items():
@@ -260,6 +274,12 @@ def test_edge_body_limits_and_request_buffering_follow_the_limits_of_claire():
         else:
             assert _nginx_size_bytes(size.group(1)) == upload_limits[path], path
             assert "proxy_request_buffering off;" in body, path
+
+    compiled_ingest_re = re.compile(ingest_prefix_re)
+    for sample in ("/ingest", "/ingest-stream", "/reingest", "/reingest-stream", "/@alice/ingest-stream", "/themes/1/ingest", "/kb/1/reingest-stream", "/@alice/themes/2/ingest"):
+        assert compiled_ingest_re.fullmatch(sample), sample
+    assert re.compile(submit_client_re).fullmatch("/api/client-extraction/sources/doc_1/submit")
+    assert re.compile(submit_v1_re).fullmatch("/api/v1/extraction/sources/doc_1/submit")
 
     edge_tmpl = (ROOT / "ops" / "edge" / "templates" / "edge.conf.template").read_text(encoding="utf-8")
     for line in (

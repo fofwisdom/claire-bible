@@ -2,7 +2,7 @@
 manifest = 1
 id = "claire.kotra"
 type = "ingest_adapter"
-revision = 2
+revision = 3
 core_commit = "652e54335d0dcf3fc441515fd0a15d5ebd79e67a"
 api = 1
 entry = "adapter:register"

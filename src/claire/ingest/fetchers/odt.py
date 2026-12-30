@@ -298,7 +298,7 @@ def extract_odt_stream(
             elif fallback_title:
                 title = fallback_title
             else:
-                title = full_text.splitlines()[0][:80]
+                title = full_text.splitlines()[0][:200]
 
         # 본문 텍스트 내 URL 정규식 스캔 추가 (인라인 링크 누락 보완)
         for u in _URL_RE.findall(full_text):
@@ -309,7 +309,7 @@ def extract_odt_stream(
         return OdtExtractResult(
             title=title,
             text=full_text,
-            links=links[:50],
+            links=links[:500],
             anchors=anchors,
             error=None,
             images=[],

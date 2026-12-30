@@ -7268,7 +7268,7 @@ def build_parser() -> argparse.ArgumentParser:
         "truncation-status",
         aliases=["truncation-scan"],
         help="inspect raw text truncation status and missing metadata across documents",
-        description="Inspect documents for 20k character slicing and missing raw_truncated metadata.",
+        description="Inspect documents for legacy character slicing and missing raw_truncated metadata.",
     )
     pts.add_argument("target", nargs="?", default=None, help="target document ID, URL, or share link")
     pts.add_argument("--doc-id", default=None, help="specific document ID")

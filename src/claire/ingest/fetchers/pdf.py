@@ -15,6 +15,7 @@ import pypdfium2.raw as pdfium_c
 logger = logging.getLogger("claire.ingest.pdf")
 
 _URL_RE = re.compile(r"https?://[^\s)\]\}<>\"']+")
+MAX_PDF_EXTRACT_CHARS = 100_000_000
 _MOJIBAKE_RE = re.compile(r"[\xc2-\xc3][\x80-\xbf]{2,}|Ã[^\x00-\x7f]|â[^\x00-\x7f]")
 _CID_RE = re.compile(r"\(cid:\d+\)")
 _HANGUL_JAMO_RE = re.compile(r"[ㄱ-ㅎㅏ-ㅣ]")
@@ -422,7 +423,7 @@ def extract_pdf_stream_pypdfium2(
                 try:
                     pos = ctypes.c_int(0)
                     link_obj = pdfium_c.FPDF_LINK()
-                    while len(links) < 50 and pdfium_c.FPDFLink_Enumerate(page.raw, ctypes.byref(pos), ctypes.byref(link_obj)):
+                    while len(links) < 500 and pdfium_c.FPDFLink_Enumerate(page.raw, ctypes.byref(pos), ctypes.byref(link_obj)):
                         action = pdfium_c.FPDFLink_GetAction(link_obj)
                         if not action or pdfium_c.FPDFAction_GetType(action) != pdfium_c.PDFACTION_URI:
                             continue
@@ -453,16 +454,26 @@ def extract_pdf_stream_pypdfium2(
                                     if u.startswith(("http://", "https://")) and u not in seen_links:
                                         seen_links.add(u)
                                         links.append(u)
-                                        if len(links) >= 50:
+                                        if len(links) >= 500:
                                             break
                         finally:
                             pdfium_c.FPDFLink_CloseWebLinks(weblinks)
                 except Exception:
                     pass
 
-                # 대용량 DoS 방어 안전 상한 (1,000페이지 또는 1,000만 자)
-                if len(pages_text) >= 1000 or total_len >= 10_000_000:
-                    break
+                # Fail closed on FlateDecode text bombs rather than silently truncating legitimate multi-thousand-page PDFs.
+                if total_len > MAX_PDF_EXTRACT_CHARS:
+                    return PdfExtractResult(
+                        None,
+                        "",
+                        [],
+                        {},
+                        f"PDF extracted text exceeds safety limit ({MAX_PDF_EXTRACT_CHARS} chars)",
+                        [],
+                        {},
+                        parser_requested="pypdfium2",
+                        parser_used="pypdfium2",
+                    )
 
             full_text = "\n\n".join(pages_text).replace("\x00", "")
             if not full_text.strip():
@@ -495,7 +506,7 @@ def extract_pdf_stream_pypdfium2(
                 if link not in seen_links:
                     seen_links.add(link)
                     links.append(link)
-                    if len(links) >= 50:
+                    if len(links) >= 500:
                         break
 
             # 인코딩 결함 감지
@@ -508,7 +519,7 @@ def extract_pdf_stream_pypdfium2(
             return PdfExtractResult(
                 title,
                 full_text,
-                _drop_url_fragments(links)[:50],
+                _drop_url_fragments(links)[:500],
                 anchors,
                 None,
                 [],
@@ -583,9 +594,19 @@ def extract_pdf_stream_pypdf(
             except Exception:
                 pass
 
-            # 대용량 DoS 방어 안전 상한 (1,000페이지 또는 1,000만 자)
-            if len(pages_text) >= 1000 or total_len >= 10_000_000:
-                break
+            # Fail closed on FlateDecode text bombs rather than silently truncating legitimate multi-thousand-page PDFs.
+            if total_len > MAX_PDF_EXTRACT_CHARS:
+                return PdfExtractResult(
+                    None,
+                    "",
+                    [],
+                    {},
+                    f"PDF extracted text exceeds safety limit ({MAX_PDF_EXTRACT_CHARS} chars)",
+                    [],
+                    {},
+                    parser_requested="pypdf",
+                    parser_used="pypdf",
+                )
 
         full_text = "\n\n".join(pages_text).replace("\x00", "")
         if not full_text.strip():
@@ -606,7 +627,7 @@ def extract_pdf_stream_pypdf(
             if link not in seen_links:
                 seen_links.add(link)
                 links.append(link)
-                if len(links) >= 50:
+                if len(links) >= 500:
                     break
 
         flaw_info = detect_pdf_encoding_flaws(full_text, page_count=len(pages_text), image_count=0)
@@ -614,7 +635,7 @@ def extract_pdf_stream_pypdf(
         return PdfExtractResult(
             title,
             full_text,
-            _drop_url_fragments(links)[:50],
+            _drop_url_fragments(links)[:500],
             anchors,
             None,
             [],
@@ -665,8 +686,8 @@ def extract_pdf_stream(
     # 2. pypdfium2 (기본 'default' 모드)
     res = extract_pdf_stream_pypdfium2(io.BytesIO(data), url=url, fallback_title=fallback_title)
 
-    # 런타임 오류 시 pypdf 폴백
-    if res.error and not res.error.startswith("encrypted"):
+    # 런타임 오류 시 pypdf 폴백 (안전 상한 초과 시에는 재파싱 없이 즉시 실패)
+    if res.error and not res.error.startswith(("encrypted", "PDF extracted text exceeds safety limit")):
         logger.warning("pypdfium2 extraction failed: %s. Falling back to pypdf.", res.error)
         pypdf_res = extract_pdf_stream_pypdf(io.BytesIO(data), url=url, fallback_title=fallback_title)
         pypdf_res.parser_requested = selected_engine

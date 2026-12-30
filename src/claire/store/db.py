@@ -12483,7 +12483,7 @@ def backfill_truncation_metadata(
 
             settings = get_settings()
             budget = settings.pdf_max_extract_chars if src_type == "pdf" else settings.raw_char_budget
-            is_limit = (prose_len == budget) or (len(raw_text) == budget)
+            is_limit = budget > 0 and ((prose_len == budget) or (len(raw_text) == budget))
             is_trunc = hash_mismatch or is_limit
             targets.append({
                 "id": r["id"],

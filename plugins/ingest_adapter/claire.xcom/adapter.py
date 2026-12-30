@@ -90,7 +90,7 @@ def _fetch_thread(screen: str | None, sid: str) -> tuple[list[dict] | None, str 
     if not single_tweet:
         return None, None
 
-    # 만약 동일 작성자에게 보내는 답글이면 부모 트윗을 상향 역추적 시도 (최대 10회)
+    # 만약 동일 작성자에게 보내는 답글이면 부모 트윗을 상향 역추적 시도 (최대 30회)
     chain = _trace_upward_chain(single_tweet, screen)
     return chain, via
 
@@ -175,7 +175,7 @@ def _try_fetch_v2_thread(sid: str) -> list[dict] | None:
     return matched
 
 
-def _trace_upward_chain(initial_tweet: dict, screen: str | None, max_depth: int = 10) -> list[dict]:
+def _trace_upward_chain(initial_tweet: dict, screen: str | None, max_depth: int = 30) -> list[dict]:
     """v1 API 환경에서 replying_to_status 를 역추적하여 부모 트윗 체인을 복원한다."""
     chain = [initial_tweet]
     author = ((initial_tweet.get("author") or {}).get("screen_name") or screen or "").strip().lower()

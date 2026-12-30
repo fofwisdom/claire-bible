@@ -18,6 +18,7 @@ from ...store import db as dbm
 from ...store.knowledge_base import KnowledgeBaseInfo, KnowledgeBaseManager
 from ..extraction_rate_limit import ExtractionBucket, check_extraction_rate
 from ..principal import Principal, request_principal
+from ..security import INGEST_REQUEST_MAX_BYTES, LargePayloadBusy, LargePayloadGuard
 from . import read_json_object
 
 
@@ -121,91 +122,101 @@ def build_client_extraction_routes(
         force = False
         refetch = False
 
-        if ctype == "multipart/form-data":
-            form = await request.form()
-            kb_val = form.get("kb") or form.get("kb_id") or form.get("theme")
-            _reject_foreign_kb_param(request, theme, {"kb": kb_val} if kb_val is not None else None)
-            uploaded = form.get("file")
-            if uploaded is None or not hasattr(uploaded, "read"):
-                return JSONResponse({"ok": False, "error": "file_required", "message": "multipart form field 'file' is required."}, status_code=400)
-            uploaded_file = cast(Any, uploaded)
-            chunks: list[bytes] = []
-            total = 0
-            while True:
-                chunk = await uploaded_file.read(65536)
-                if not chunk:
-                    break
-                total += len(chunk)
-                if total > ce.MAX_STAGE_FILE_BYTES:
-                    return JSONResponse({"ok": False, "error": "file_too_large", "message": f"File size exceeds limit of {ce.MAX_STAGE_FILE_BYTES} bytes."}, status_code=413)
-                chunks.append(chunk)
-            raw_bytes = b"".join(chunks)
-            filename = str(getattr(uploaded, "filename", None) or form.get("filename") or "").strip()
-            title = form.get("title")
-            source_type = form.get("source_type")
-            parsed_fc = _parse_bool_flag(form.get("full_content"), default=True)
-            if parsed_fc is None:
-                return JSONResponse({"ok": False, "error": "invalid_full_content", "message": "full_content must be a boolean."}, status_code=400)
-            full_content = parsed_fc
-            parsed_force = _parse_bool_flag(form.get("force"), default=False)
-            if parsed_force is None:
-                return JSONResponse({"ok": False, "error": "invalid_force", "message": "force must be a boolean."}, status_code=400)
-            force = parsed_force
-        else:
-            body = await read_json_object(request)
-            _reject_foreign_kb_param(request, theme, body)
-            title = body.get("title")
-            source_type = body.get("source_type")
-            full_content_raw = body.get("full_content", True)
-            if not isinstance(full_content_raw, bool):
-                return JSONResponse({"ok": False, "error": "invalid_full_content", "message": "full_content must be a boolean."}, status_code=400)
-            full_content = full_content_raw
-            force_raw = body.get("force", False)
-            if not isinstance(force_raw, bool):
-                return JSONResponse({"ok": False, "error": "invalid_force", "message": "force must be a boolean."}, status_code=400)
-            force = force_raw
-            refetch_raw = body.get("refetch", False)
-            if not isinstance(refetch_raw, bool):
-                return JSONResponse({"ok": False, "error": "invalid_refetch", "message": "refetch must be a boolean."}, status_code=400)
-            refetch = refetch_raw
-            raw_doc_id = str(body.get("document_id") or "").strip()
-            if raw_doc_id:
-                document_id = raw_doc_id
-            elif "content_base64" in body or "filename" in body:
-                filename = str(body.get("filename") or "").strip()
-                content_base64 = str(body.get("content_base64") or "")
-            else:
-                url_or_text = str(body.get("url_or_text") or body.get("url") or body.get("text") or "").strip()
-            if refetch and not document_id:
-                return JSONResponse({"ok": False, "error": "invalid_refetch", "message": "refetch=True requires document_id."}, status_code=400)
-
-        def _work() -> dict[str, Any]:
-            conn = dbm.connect_existing(theme_settings.db_file)
-            try:
-                common_kwargs: dict[str, Any] = {
-                    "kb_id": theme.id,
-                    "account_id": account_id,
-                    "title": str(title) if title is not None else None,
-                    "source_type": str(source_type) if source_type is not None else None,
-                    "full_content": full_content,
-                    "settings": theme_settings,
-                    "data_dir": Path(root_settings.data_dir) if getattr(root_settings, "data_dir", None) else None,
-                }
-                if document_id is not None:
-                    return ce.restage_existing_source(conn, document_id=document_id, refetch=refetch, **common_kwargs)
-                if raw_bytes is not None:
-                    return ce.stage_file_bytes(conn, raw_bytes=raw_bytes, filename=filename or "", force=force, **common_kwargs)
-                if content_base64 is not None:
-                    return ce.stage_file_base64(conn, filename=filename or "", content_base64=content_base64, force=force, **common_kwargs)
-                return ce.stage_source(conn, url_or_text=url_or_text, force=force, **common_kwargs)
-            finally:
-                conn.close()
+        guard = LargePayloadGuard(request)
+        if not guard.check_initial():
+            return JSONResponse({"ok": False, "error": "server_busy", "message": "Server is busy; retry later"}, status_code=429, headers={"Retry-After": "1"})
 
         try:
-            res = await asyncio.to_thread(_work)
-            return JSONResponse(res, status_code=200)
-        except ce.ClientExtractionError as exc:
-            return JSONResponse(exc.to_response_dict(), status_code=exc.status_code)
+            guarded_req = guard.guarded_request()
+            if ctype == "multipart/form-data":
+                form = await guarded_req.form()
+                kb_val = form.get("kb") or form.get("kb_id") or form.get("theme")
+                _reject_foreign_kb_param(request, theme, {"kb": kb_val} if kb_val is not None else None)
+                uploaded = form.get("file")
+                if uploaded is None or not hasattr(uploaded, "read"):
+                    return JSONResponse({"ok": False, "error": "file_required", "message": "multipart form field 'file' is required."}, status_code=400)
+                uploaded_file = cast(Any, uploaded)
+                chunks: list[bytes] = []
+                total = 0
+                while True:
+                    chunk = await uploaded_file.read(65536)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > ce.MAX_STAGE_FILE_BYTES:
+                        return JSONResponse({"ok": False, "error": "file_too_large", "message": f"File size exceeds limit of {ce.MAX_STAGE_FILE_BYTES} bytes."}, status_code=413)
+                    chunks.append(chunk)
+                raw_bytes = b"".join(chunks)
+                filename = str(getattr(uploaded, "filename", None) or form.get("filename") or "").strip()
+                title = form.get("title")
+                source_type = form.get("source_type")
+                parsed_fc = _parse_bool_flag(form.get("full_content"), default=True)
+                if parsed_fc is None:
+                    return JSONResponse({"ok": False, "error": "invalid_full_content", "message": "full_content must be a boolean."}, status_code=400)
+                full_content = parsed_fc
+                parsed_force = _parse_bool_flag(form.get("force"), default=False)
+                if parsed_force is None:
+                    return JSONResponse({"ok": False, "error": "invalid_force", "message": "force must be a boolean."}, status_code=400)
+                force = parsed_force
+            else:
+                body = await read_json_object(guarded_req, max_bytes=INGEST_REQUEST_MAX_BYTES)
+                _reject_foreign_kb_param(request, theme, body)
+                title = body.get("title")
+                source_type = body.get("source_type")
+                full_content_raw = body.get("full_content", True)
+                if not isinstance(full_content_raw, bool):
+                    return JSONResponse({"ok": False, "error": "invalid_full_content", "message": "full_content must be a boolean."}, status_code=400)
+                full_content = full_content_raw
+                force_raw = body.get("force", False)
+                if not isinstance(force_raw, bool):
+                    return JSONResponse({"ok": False, "error": "invalid_force", "message": "force must be a boolean."}, status_code=400)
+                force = force_raw
+                refetch_raw = body.get("refetch", False)
+                if not isinstance(refetch_raw, bool):
+                    return JSONResponse({"ok": False, "error": "invalid_refetch", "message": "refetch must be a boolean."}, status_code=400)
+                refetch = refetch_raw
+                raw_doc_id = str(body.get("document_id") or "").strip()
+                if raw_doc_id:
+                    document_id = raw_doc_id
+                elif "content_base64" in body or "filename" in body:
+                    filename = str(body.get("filename") or "").strip()
+                    content_base64 = str(body.get("content_base64") or "")
+                else:
+                    url_or_text = str(body.get("url_or_text") or body.get("url") or body.get("text") or "").strip()
+                if refetch and not document_id:
+                    return JSONResponse({"ok": False, "error": "invalid_refetch", "message": "refetch=True requires document_id."}, status_code=400)
+
+            def _work() -> dict[str, Any]:
+                conn = dbm.connect_existing(theme_settings.db_file)
+                try:
+                    common_kwargs: dict[str, Any] = {
+                        "kb_id": theme.id,
+                        "account_id": account_id,
+                        "title": str(title) if title is not None else None,
+                        "source_type": str(source_type) if source_type is not None else None,
+                        "full_content": full_content,
+                        "settings": theme_settings,
+                        "data_dir": Path(root_settings.data_dir) if getattr(root_settings, "data_dir", None) else None,
+                    }
+                    if document_id is not None:
+                        return ce.restage_existing_source(conn, document_id=document_id, refetch=refetch, **common_kwargs)
+                    if raw_bytes is not None:
+                        return ce.stage_file_bytes(conn, raw_bytes=raw_bytes, filename=filename or "", force=force, **common_kwargs)
+                    if content_base64 is not None:
+                        return ce.stage_file_base64(conn, filename=filename or "", content_base64=content_base64, force=force, **common_kwargs)
+                    return ce.stage_source(conn, url_or_text=url_or_text, force=force, **common_kwargs)
+                finally:
+                    conn.close()
+
+            try:
+                res = await asyncio.to_thread(_work)
+                return JSONResponse(res, status_code=200)
+            except ce.ClientExtractionError as exc:
+                return JSONResponse(exc.to_response_dict(), status_code=exc.status_code)
+        except LargePayloadBusy:
+            return JSONResponse({"ok": False, "error": "server_busy", "message": "Server is busy; retry later"}, status_code=429, headers={"Retry-After": "1"})
+        finally:
+            guard.release()
 
     async def client_extraction_list_route(request: Request) -> JSONResponse:
         from ...ingest import client_extraction as ce
@@ -381,53 +392,63 @@ def build_client_extraction_routes(
         from ...ingest import client_extraction as ce
 
         theme, theme_settings, theme_svc = get_personal_kb_ctx(request)
-        body = await read_json_object(request)
-        _reject_foreign_kb_param(request, theme, body)
         principal = request_principal(request)
         assert principal.account_id is not None
         account_id = int(principal.account_id)
         limited = _extraction_rate_response("submit", principal, db_file=get_settings_fn().db_file)
         if limited is not None:
             return limited
-        doc_id = request.path_params.get("document_id", "")
-        claim_token = str(body.get("claim_token") or "")
-        expected_hash = str(body.get("expected_content_hash") or body.get("content_hash") or "")
-        dry_run_raw = body.get("dry_run", False)
-        if not isinstance(dry_run_raw, bool):
-            return JSONResponse({"ok": False, "error": "invalid_dry_run", "message": "dry_run must be a boolean."}, status_code=400)
-        if "payload" in body:
-            raw_payload = body["payload"]
-        else:
-            raw_payload = {k: v for k, v in body.items() if k not in ("claim_token", "expected_content_hash", "content_hash", "dry_run", "kb", "kb_id", "theme")}
-        if not isinstance(raw_payload, dict):
-            return JSONResponse({"ok": False, "error": "schema_validation_error", "message": "payload must be a JSON object."}, status_code=422)
-        root_settings = get_settings_fn()
 
-        def _work() -> dict[str, Any]:
-            return ce.submit_client_extraction(
-                theme_settings.db_file,
-                kb_id=theme.id,
-                account_id=account_id,
-                document_id=doc_id,
-                claim_token=claim_token,
-                expected_content_hash=expected_hash,
-                payload=raw_payload,
-                dry_run=dry_run_raw,
-                theme_svc=theme_svc,
-                kb_settings=theme_settings,
-                root_settings=root_settings,
-                root_provider=getattr(svc, "embed_provider", None) or getattr(svc, "provider", None),
-                credential_id=principal.credential_id,
-                credential_kind=principal.channel,
-                oauth_client_id=principal.client_id,
-            )
+        guard = LargePayloadGuard(request)
+        if not guard.check_initial():
+            return JSONResponse({"ok": False, "error": "server_busy", "message": "Server is busy; retry later"}, status_code=429, headers={"Retry-After": "1"})
 
         try:
-            res = await asyncio.to_thread(_work)
-            status = 200 if res.get("ok") else 422
-            return JSONResponse(res, status_code=status)
-        except ce.ClientExtractionError as exc:
-            return JSONResponse(exc.to_response_dict(), status_code=exc.status_code)
+            body = await read_json_object(guard.guarded_request(), max_bytes=INGEST_REQUEST_MAX_BYTES)
+            _reject_foreign_kb_param(request, theme, body)
+            doc_id = request.path_params.get("document_id", "")
+            claim_token = str(body.get("claim_token") or "")
+            expected_hash = str(body.get("expected_content_hash") or body.get("content_hash") or "")
+            dry_run_raw = body.get("dry_run", False)
+            if not isinstance(dry_run_raw, bool):
+                return JSONResponse({"ok": False, "error": "invalid_dry_run", "message": "dry_run must be a boolean."}, status_code=400)
+            if "payload" in body:
+                raw_payload = body["payload"]
+            else:
+                raw_payload = {k: v for k, v in body.items() if k not in ("claim_token", "expected_content_hash", "content_hash", "dry_run", "kb", "kb_id", "theme")}
+            if not isinstance(raw_payload, dict):
+                return JSONResponse({"ok": False, "error": "schema_validation_error", "message": "payload must be a JSON object."}, status_code=422)
+            root_settings = get_settings_fn()
+
+            def _work() -> dict[str, Any]:
+                return ce.submit_client_extraction(
+                    theme_settings.db_file,
+                    kb_id=theme.id,
+                    account_id=account_id,
+                    document_id=doc_id,
+                    claim_token=claim_token,
+                    expected_content_hash=expected_hash,
+                    payload=raw_payload,
+                    dry_run=dry_run_raw,
+                    theme_svc=theme_svc,
+                    kb_settings=theme_settings,
+                    root_settings=root_settings,
+                    root_provider=getattr(svc, "embed_provider", None) or getattr(svc, "provider", None),
+                    credential_id=principal.credential_id,
+                    credential_kind=principal.channel,
+                    oauth_client_id=principal.client_id,
+                )
+
+            try:
+                res = await asyncio.to_thread(_work)
+                status = 200 if res.get("ok") else 422
+                return JSONResponse(res, status_code=status)
+            except ce.ClientExtractionError as exc:
+                return JSONResponse(exc.to_response_dict(), status_code=exc.status_code)
+        except LargePayloadBusy:
+            return JSONResponse({"ok": False, "error": "server_busy", "message": "Server is busy; retry later"}, status_code=429, headers={"Retry-After": "1"})
+        finally:
+            guard.release()
 
     return [
         Route("/api/client-extraction/stage", client_extraction_stage_route, methods=["POST"]),
