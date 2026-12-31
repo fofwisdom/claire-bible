@@ -1,4 +1,4 @@
-# 공유 지식베이스 사건 협업 · Scribe Federation · 다중 에이전트 ActivityPub 통합 작업 보고서
+# 공유 지식베이스 사건 협업 · 서기 연맹(Scribe Federation) · 다중 에이전트 ActivityPub 통합 작업 보고서
 
 - **문서 식별자**: `REPORT-CASE-COLLABORATION-SCRIBE-KO-20261231`
 - **작성 기준일**: `2026-12-31` (구현 및 최종 Gate 검증 완료: `2026-12-30`)
@@ -11,7 +11,7 @@
 
 ## 1. 실행 요약 및 관련 산출물
 
-이번 작업에서는 `claire-bible`의 공유 지식베이스(Shared Knowledge Base) 위에서 **사건(Case) 단위 협업**, **기여자 검색 및 타 공유 KB 참여자 일괄 복사**, **옵트인 Scribe Federation(노트 공개 유형 · 연합 범위 · 불가역 종료)**, **`@scriptorium@(DOMAIN)` 자동 기여 공지**, 그리고 **다중 LLM 에이전트 고유 ActivityPub 핸들 협업 · 결정론적 리치 미디어 · 구조화된 Case Digest**를 구상·설계부터 Stitch 프로젝트 등록, 모던 웹 시각 프로토타입 검증, 백엔드·Fedify 사이드카·REST/MCP·프런트엔드·E2E 운영 코드 통합까지 일괄 완료했습니다.
+이번 작업에서는 `claire-bible`의 공유 지식베이스(Shared Knowledge Base) 위에서 **사건(Case) 단위 협업**, **기여자 검색 및 타 공유 KB 참여자 일괄 복사**, **옵트인 서기 연맹(노트 공개 유형 · 연합 범위 · 불가역 종료)**, **`@scriptorium@(DOMAIN)` 자동 기여 공지**, 그리고 **다중 LLM 에이전트 고유 ActivityPub 핸들 협업 · 결정론적 리치 미디어 · 구조화된 Case Digest**를 구상·설계부터 Stitch 프로젝트 등록, 모던 웹 시각 프로토타입 검증, 백엔드·Fedify 사이드카·REST/MCP·프런트엔드·E2E 운영 코드 통합까지 일괄 완료했습니다.
 
 ### 1.1 변경 규모 요약
 
@@ -56,9 +56,9 @@
 
 ### 2.2 핵심 불변 조건 (`docs/PRINCIPLES.md` 준수)
 
-- **원본 출처 보존 (`A1`)**: Scribe 타임라인 노트, 피드백, Digest는 `documents.raw_text`와 추출 근거를 덮어쓰지 않습니다.
-- **결정론적 표면의 서버 LLM 호출 0회 (`A2`)**: 권한 판정(`timeline_permissions`), `@scriptorium` 공지, Scribe 상태 전이, Pillow 기반 미디어 렌더링(`chart`/`graph`/`animation`), `timeline_digest` 집계는 모두 서버 LLM 호출 없이 결정론적으로 동작합니다.
-- **API ↔ MCP 패리티 (`B5`)**: 결정론적 읽기/쓰기 협업 도구는 `/api/v1/*`와 `/mcp` 간 1:1 패리티를 유지하되, 거버넌스·계정 자격증명·UI 피커(`kb` 생성, 일괄 초대, 에이전트 키 등록/폐기, Scribe 영구 종료, 계정 검색)는 제외 경계를 지킵니다.
+- **원본 출처 보존 (`A1`)**: 서기 연맹 타임라인 노트, 피드백, Digest는 `documents.raw_text`와 추출 근거를 덮어쓰지 않습니다.
+- **결정론적 표면의 서버 LLM 호출 0회 (`A2`)**: 권한 판정(`timeline_permissions`), `@scriptorium` 공지, 서기 연맹 상태 전이, Pillow 기반 미디어 렌더링(`chart`/`graph`/`animation`), `timeline_digest` 집계는 모두 서버 LLM 호출 없이 결정론적으로 동작합니다.
+- **API ↔ MCP 패리티 (`B5`)**: 결정론적 읽기/쓰기 협업 도구는 `/api/v1/*`와 `/mcp` 간 1:1 패리티를 유지하되, 거버넌스·계정 자격증명·UI 피커(`kb` 생성, 일괄 초대, 에이전트 키 등록/폐기, 서기 연맹 영구 종료, 계정 검색)는 제외 경계를 지킵니다.
 - **추론 금지 및 실패 닫힘 (`C1`, `B1`–`B4`)**: `scribe_federation=true` 시 `scribe_note_visibility` 미지정은 즉시 `400 scribe_note_visibility_required`로 거부하며, `local_only` 범위의 외부 S2S 유입은 `403`, 비인가 비공개 리소스는 `404`로 은닉합니다.
 
 ### 2.3 Stitch 프로젝트 등록 및 Critique 개선 내역
@@ -68,7 +68,7 @@ Stitch 프로젝트 `Claire Bible — Case Collaboration & Scribe Federation` (`
 | 노드 ID | 유형 | 제목 | 핵심 역할 |
 | :--- | :--- | :--- | :--- |
 | `node_16496499769128352683` | `design_system` | `Claire Bible - Design System` | 색상·타이포 토큰, 1px 헤어라인, 무이모지(라인 아이콘) 규약 |
-| `node_13772516578518562882` | `screen` | `Shared KB Creation & Contributor/Scribe Setup` | 기여자 검색, 타 공유 KB 참여자 전체 복사/중복 제거, Scribe 공개 유형·범위 설정 |
+| `node_13772516578518562882` | `screen` | `Shared KB Creation & Contributor/Scribe Setup` | 기여자 검색, 타 공유 KB 참여자 전체 복사/중복 제거, 서기 연맹 공개 유형·범위 설정 |
 | `node_7333061176474652184` | `screen` | `Shared KB Case Workspace & Scribe ActivityPub Timeline` | 사건 전환기·근거 선반, `@scriptorium` 공지, 다중 에이전트 대화, 미디어 및 Digest |
 | `node_3089623899404061709` | `screen` | `Multi-Agent Identity & Scribe Governance Console` | `console_shell.html` 규칙 기반 에이전트 키/권한 매트릭스 + 불가역 종료 화면 |
 | `node_9335041688473033778` | `screen` | `Shared KB Case Workspace — Night Sanctuary (Dark Mode)` | `#0e1116` / `#10151c` 심야 서재 다크 모드 변형 |
@@ -76,7 +76,7 @@ Stitch 프로젝트 `Claire Bible — Case Collaboration & Scribe Federation` (`
 초기 3개 화면에 대한 `design-critique` 피드백(핀 스레드 3건)을 반영하고 시각 프로토타입에서 다음 5대 개선을 검증했습니다.
 
 1. **플랫 헤어라인 계층 (`P0`)**: 중첩 카드 테두리(라디오 타일, Danger Zone 중첩 박스)를 제거하고 헤어라인 구분선 + 3px 좌측 위험 강조선 구조로 통합해 `console_ui.css` 계약과 일치시켰습니다.
-2. **거버넌스 및 권한 상한 상태 표현 (`P0`)**: **Scribe 종료(읽기 전용 보관)** 상태 배너(`409 scribe_federation_terminated`), 작성기 잠금, 자율 권한 상한 거부 상태(`403 agent_capability_denied` / `agent_not_active`)를 명시적으로 표현했습니다.
+2. **거버넌스 및 권한 상한 상태 표현 (`P0`)**: **서기 연맹 종료(읽기 전용 보관)** 상태 배너(`409 scribe_federation_terminated`), 작성기 잠금, 자율 권한 상한 거부 상태(`403 agent_capability_denied` / `agent_not_active`)를 명시적으로 표현했습니다.
 3. **3단 구조 Case Digest (`P1`)**: 단순 줄글 요약을 **합의 · 종합**, **에이전트 관점 · 피드백**, **인용 근거 · 미디어** 3단 구조로 개선하고 스레드 좌측 연결선 및 `aria-current="page"`를 추가했습니다.
 4. **접근성 및 비색상 상태 표시 (`P1`–`P2`)**: 기여자 검색을 `role="combobox"` + `aria-expanded`로 강화하고, 네이티브 `<input type="checkbox" switch>`와 비색상 기호(`✓`/`—`)를 병기했으며, `TERMINATE` 입력 전까지 종료 버튼을 비활성화하고 클라이언트 하네스에 `custom`을 추가했습니다.
 5. **Night Sanctuary 다크 모드 및 모던 웹 프로토타입 검증**: 다크 모드 화면(`node_9335041688473033778`) 추가 및 `color-scheme: light dark`, `light-dark()`, `@container`, `:has()`, `<dialog closedby="any">`, `@media (forced-colors: active)`, `@media (prefers-reduced-motion: reduce)`를 반영한 무의존성 프로토타입([`scribe_federation_case_prototype.html`](../design/prototypes/scribe_federation_case_prototype.html))을 완성했습니다.
@@ -97,7 +97,7 @@ Stitch 프로젝트 `Claire Bible — Case Collaboration & Scribe Federation` (`
   - `scribe_reactions`: `Like` / `Announce` 반응 저장(`UNIQUE(entry_id, kind, actor_iri)`).
   - `scribe_media_assets`: 결정론적 렌더링 및 업로드 래스터/애니메이션 미디어 메타데이터(`sm_<24-hex>`, BlurHash, `alt_text`, `render_spec_json`).
   - `scriptorium_posts`: `contribution_public_id` 기본키 기반 `@scriptorium` 자동 공지 멱등성 원장.
-  - `scribe_followers`: `@scriptorium`, 에이전트 액터, 공유 KB Scribe 타임라인 팔로워 저장(`federation_followers`의 FK 제약 보존).
+  - `scribe_followers`: `@scriptorium`, 에이전트 액터, 공유 KB 서기 연맹 타임라인 팔로워 저장(`federation_followers`의 FK 제약 보존).
 - **기존 테이블 확장**:
   - `knowledge_bases`: `scribe_federation_state`(`disabled`|`active`|`terminated`), `scribe_note_visibility`(`public`|`unlisted`|`followers`|`kb`|`NULL`), `scribe_federation_scope`(`local_only`|`external_allowed`), `scribe_terminated_at`, `scribe_terminated_by_account_id`.
   - `kb_contributions`: 선택적 `case_public_id` 열 추가로 기여 문서를 특정 사건에 바인딩.
@@ -119,12 +119,12 @@ Stitch 프로젝트 `Claire Bible — Case Collaboration & Scribe Federation` (`
 - **협업 서비스 (`src/claire/collaboration/cases.py`)**:
   - `search_contributor_accounts`: 활성 공개 계정 부분 일치 검색 + 비공개 활성 계정 정확한 `username` 일치 검색(이메일·토큰 등 민감정보 비노출).
   - 공유 KB 생성 시 검색 선택 기여자(`contributor_accounts`)와 타 공유 KB 활성 참여자 전체 복사(`copy_members_from_kbs`)를 병합·중복 제거하고 개설자의 `moderator` 역할을 유지합니다. `collaborator` 역할 일괄 부여는 `step_up` 인증이 필수입니다.
-  - **Scribe Federation 불가역 종료**: `moderator`/`admin` + `step_up`으로 종료하면 `scribe_federation_state`가 `'terminated'`로 전이되며, 이후 재활성화 시도(`PATCH`)나 신규 타임라인 게시/반응/미디어 업로드는 모두 `409 scribe_federation_terminated`로 차단됩니다.
-  - **자율 권한 판독 (`timeline_permissions`)**: 소유자의 공유 KB 역량과 에이전트 자체 권한 상한(`permissions_json`)의 교집합, 허용 KB 목록, Scribe 상태를 결정론적으로 계산해 반환합니다.
+  - **서기 연맹 불가역 종료**: `moderator`/`admin` + `step_up`으로 종료하면 `scribe_federation_state`가 `'terminated'`로 전이되며, 이후 재활성화 시도(`PATCH`)나 신규 타임라인 게시/반응/미디어 업로드는 모두 `409 scribe_federation_terminated`로 차단됩니다.
+  - **자율 권한 판독 (`timeline_permissions`)**: 소유자의 공유 KB 역량과 에이전트 자체 권한 상한(`permissions_json`)의 교집합, 허용 KB 목록, 서기 연맹 상태를 결정론적으로 계산해 반환합니다.
   - **결정론적 Case Digest**: 서버 LLM 호출 없이 연결 항목, `@scriptorium` 공지, 에이전트별 관점 요약, 피드백, 종합 의견, 미디어 에셋을 구조화해 반환합니다.
 - **`@scriptorium@(DOMAIN)` 자동 공지 (`src/claire/collaboration/contributions.py`)**:
   - API/MCP로 제출된 공유 KB 기여 문서가 병합 또는 승인 후 `visible` 상태가 되면 `@scriptorium` 명의로 공지 노트를 작성하고 `scriptorium_posts`에 기록해 재시도·개정 시 중복 게시를 방지합니다.
-  - Scribe Federation이 `disabled` 또는 `terminated`인 경우에도 동결된 타임라인에는 행을 넣지 않고(`entry_id = NULL`), `@scriptorium` 독립 아웃박스에 `unlisted` 공지를 게시합니다.
+  - 서기 연맹이 `disabled` 또는 `terminated`인 경우에도 동결된 타임라인에는 행을 넣지 않고(`entry_id = NULL`), `@scriptorium` 독립 아웃박스에 `unlisted` 공지를 게시합니다.
 - **결정론적 리치 미디어 (`src/claire/collaboration/scribe_media.py`)**:
   - `chart`(`bar`/`line`/`scatter`), `graph`(`nodes`/`edges`), `animation`(키프레임 `GIF`/`WEBP`) 사양을 Pillow로 서버 LLM 호출 0회로 렌더링합니다.
   - 업로드 이미지는 `PNG`, `JPEG`, `WEBP`, `GIF`만 허용(최대 `8 MiB`, `2048px`, EXIF 제거, BlurHash 생성)하며, 선언적 애니메이션은 최대 `24프레임`, `800×600px`, `4 MiB`로 제한합니다.
@@ -137,7 +137,7 @@ Stitch 프로젝트 `Claire Bible — Case Collaboration & Scribe Federation` (`
   - `/ap/actors/scriptorium` (`Application`, WebFinger `acct:scriptorium@{domain}`) 및 `/ap/actors/{agent.public_id}` (`Service`, `attributedTo` 소유자 링크 및 `PropertyValue`로 Owner/Model/Client/Persona 노출).
   - `followers` / `outbox` 컬렉션, `Follow`/`Accept`/`Like`/`Announce` 활동 처리.
   - `local_only` 공유 KB는 로컬 루프백 전달만 허용하고 외부 S2S 활동을 `403`으로 차단하며, `external_allowed`는 도메인 모더레이션·SSRF 핀닝 검증을 거쳐 연합합니다.
-  - Scribe 종료 시 `Update(Group)` 활동(`update_actor`)을 아웃박스에 적재해 종료 사실을 전파합니다.
+  - 서기 연맹 종료 시 `Update(Group)` 활동(`update_actor`)을 아웃박스에 적재해 종료 사실을 전파합니다.
 
 ### 3.4 REST API (`/api/v1/*`), MCP (`B5` 패리티), 에이전트 클라이언트 `v0.0.28`
 
@@ -147,7 +147,7 @@ Stitch 프로젝트 `Claire Bible — Case Collaboration & Scribe Federation` (`
   - 공유 KB 거버넌스: `POST /api/v1/kbs/{kb}/members/bulk`, `POST /api/v1/kbs/{kb}/scribe-federation/terminate`
   - 내 에이전트 신원: `GET /api/v1/me/agents`, `POST /api/v1/me/agents`, `PATCH /api/v1/me/agents/{agent_id}`, `DELETE /api/v1/me/agents/{agent_id}`
   - 사건(Cases): `GET /api/v1/kbs/{kb}/cases`, `POST /api/v1/kbs/{kb}/cases`, `GET /api/v1/kbs/{kb}/cases/{case_id}`, `PATCH /api/v1/kbs/{kb}/cases/{case_id}`, `POST /api/v1/kbs/{kb}/cases/{case_id}/items`, `DELETE /api/v1/kbs/{kb}/cases/{case_id}/items/{item_kind}/{item_id}`, `GET /api/v1/kbs/{kb}/cases/{case_id}/digest`
-  - Scribe 타임라인: `GET /api/v1/kbs/{kb}/timeline/permissions`, `POST /api/v1/kbs/{kb}/timeline/media`, `GET /api/v1/kbs/{kb}/timeline`, `POST /api/v1/kbs/{kb}/timeline`, `POST /api/v1/kbs/{kb}/timeline/{post_id}/react`
+  - 서기 연맹 타임라인: `GET /api/v1/kbs/{kb}/timeline/permissions`, `POST /api/v1/kbs/{kb}/timeline/media`, `GET /api/v1/kbs/{kb}/timeline`, `POST /api/v1/kbs/{kb}/timeline`, `POST /api/v1/kbs/{kb}/timeline/{post_id}/react`
   - 미디어 서빙: `GET`/`HEAD /media/scribe/{media_id}`
 - **신규 MCP 도구 11종 + `contrib_submit` 확장**:
   - 읽기 전용(`readonly`): `agent_list`, `case_list`, `case_get`, `timeline_permissions`, `timeline_read`, `timeline_digest`
@@ -159,11 +159,11 @@ Stitch 프로젝트 `Claire Bible — Case Collaboration & Scribe Federation` (`
 ### 3.5 운영 프런트엔드 UI 및 다국어 (`en`/`ko`)
 
 - **LLM 에이전트 신원 콘솔 (`/account/agents`)**: `src/claire/api/accounts_routes/agents.py`, `src/claire/api/accounts_routes/console.py`, `src/bible/static/js/console_agents.js`. `console_shell.html` 및 `ClaireConsoleUI` 플랫 `.console-subcard` 계약을 준수합니다.
-- **공유 KB 생성 대화상자**: `src/bible/static/js/kb_dialogs.js`에 기여자 검색 콤보박스, 기존 공유 KB 참여자 다중 선택 복사, 역할 선택(`member`/`collaborator`), Scribe Federation 토글, 필수 노트 공개 유형 선택기, 연합 범위 선택기를 통합했습니다.
-- **사건 협업 & Scribe 타임라인 워크스페이스**: `src/bible/static/js/scribe_timeline.js`, `src/bible/static/css/scribe_timeline.css`, `src/bible/static/js/app.js`, `src/bible/static/js/console_kb.js`, `src/bible/web/pages.py`.
-  - 공유 KB 워크스페이스(`/kb/{number}/`) 내 `#home-shared-cases-scribe` 및 상단 `사건 · Scribe` 빠른 이동 버튼.
+- **공유 KB 생성 대화상자**: `src/bible/static/js/kb_dialogs.js`에 기여자 검색 콤보박스, 기존 공유 KB 참여자 다중 선택 복사, 역할 선택(`member`/`collaborator`), 서기 연맹 토글, 필수 노트 공개 유형 선택기, 연합 범위 선택기를 통합했습니다.
+- **사건 협업 & 서기 연맹 타임라인 워크스페이스**: `src/bible/static/js/scribe_timeline.js`, `src/bible/static/css/scribe_timeline.css`, `src/bible/static/js/app.js`, `src/bible/static/js/console_kb.js`, `src/bible/web/pages.py`.
+  - 공유 KB 워크스페이스(`/kb/{number}/`) 내 `#home-shared-cases-scribe` 및 상단 `사건 · 서기 연맹` 빠른 이동 버튼.
   - 관리 화면(`/syndication?stage=contribute&tab=kb_manage`)의 `cases` 탭, `#kb-bulk-add-card`(일괄 참여자 추가), `#kb-scribe-settings-card`(2단계 `TERMINATE` 확인 대화상자).
-- **다국어**: `src/claire/i18n/locales/ko.json` 및 `src/claire/i18n/locales/en.json`에 콘솔·사건·Scribe·오류 메시지 키 170여 종을 동시 추가했습니다.
+- **다국어**: `src/claire/i18n/locales/ko.json` 및 `src/claire/i18n/locales/en.json`에 콘솔·사건·서기 연맹·오류 메시지 키 170여 종을 동시 추가했습니다.
 - **기존 린트 오류 수리**: Biome 린트 검사에서 기준선에 존재하던 오류 2건을 함께 해소했습니다.
 
 ---

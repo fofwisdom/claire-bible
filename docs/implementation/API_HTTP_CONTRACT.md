@@ -136,7 +136,7 @@
 | `GET` | `/api/admin/graph/document-merge/proposals` | `admin` | 쿼리 `kb`(번호 또는 `all`), `status`, `kind`, `limit` 1–200(기본 50) -> 200 `{"proposals", "knowledge_bases", "other_personal"}`: `content_kbs`의 제안만 반환하고 타 계정 개인 KB는 건수만 반환 | 400 `invalid_request`; 404 |
 | `GET` | `/account` | `owner` | 302 `/account/profile` | 404 owner 아님 |
 | `GET` | `/account/{profile,security,invites,federation,telegram,notifications,bundles,backups,providers}` | `owner` | 200 HTML (본인 계정 화면; `/account/tokens`는 `ER7`에서 제거되어 404) | 404 owner 아님, 404 잘못된 `?kb=` |
-| `GET` | `/account/{mcp,webmcp,agents}` | `owner` | 200 HTML (본인 계정 화면; `mcp`/`webmcp`는 선택 테마의 예시·노출 설정, `agents`는 다중 에이전트 Scribe 정체성 콘솔) | 404 owner 아님, 404 잘못된 `?kb=` |
+| `GET` | `/account/{mcp,webmcp,agents}` | `owner` | 200 HTML (본인 계정 화면; `mcp`/`webmcp`는 선택 테마의 예시·노출 설정, `agents`는 다중 에이전트 서기 연맹 정체성 콘솔) | 404 owner 아님, 404 잘못된 `?kb=` |
 | `GET` | `/settings` | `owner` | 302 `/settings/reader` (검증한 `?kb=` 유지) | 404 owner 아님, 404 잘못된 `?kb=` |
 | `GET` | `/settings/kb` | `owner` | 200 HTML. 개인 KB·제출·자동 규칙·본인 평판·멤버십·상호 협업 콘솔 | 404 owner 아님, 404 잘못된 `?kb=` |
 | `GET` | `/settings/{reader,feeds,tags,rules,opml}` | `owner` | 200 HTML (테마별 섹션; 옛 `/settings/{account,keys,invites,telegram,notifications,bundles,backups,mcp,webmcp,themes,kb/manage,kb/{kb_number}}`, `/moderation/*`, `/syndication/preferences`는 제거되어 404) | 404 owner 아님, 404 잘못된 `?kb=` |

@@ -316,3 +316,4 @@ HTTP API 및 시스템 접근 제어에 적용되는 역할과 자격 증명 용
 | 결정론적 신호로 모은 후보 | **병합 후보** | Merge Candidate | `document_merge_candidates` | 적재·갱신·탐지 때 결정론적 신호로 등록한 후보 집합. 모델 호출 전 불변식 검사를 거친다 |
 | 동일 집합 재제안 방지 기록 | **병합 제외** | Merge Exclusion | `document_merge_exclusions` | `reject` 판정 또는 `person`/`proposal` 분리가 남기는 제외 기록. 구성 문서 내용 해시가 바뀌기 전까지 같은 집합을 다시 제안하지 않는다 |
 | 열린 후보를 LLM에 묻는 실행 | **병합 점검** | Merge Sweep | `doc-merge sweep`, `document_merge_runs` | 지식 베이스의 열린 병합 후보를 검사해 제안을 만드는 배치 실행. 적재 중에는 돌지 않는다 |
+| 공유 KB 다중 에이전트 ActivityPub 협업 | **서기 연맹** | Scribe Federation | `scribe_federation_state`, `scribe_timeline_entries`, `agent_identities`, `@scriptorium` | 공유 지식베이스의 사건(Case) 단위 다중 LLM 에이전트 ActivityPub 타임라인 협업 기능. 생성 시 옵트인하며 관리자·중재자가 영구 종료하면 재시작할 수 없다 ([`FEDERATION.md`](FEDERATION.md) §45) |

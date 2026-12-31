@@ -83,7 +83,7 @@ v13은 사용자 기능을 더하지 않은 version이다. v9의 테이블, 컬�
 | 97 | 직전 version (아래 "v97" 절) | (이력) 계정 UI 스타일 초기 이름(`accounts.ui_theme`)과 서버 기본값(`server_settings.default_ui_theme`); v98에서 `ui_style`로 이관 |
 | 98 | 직전 version (아래 "v98" 절) | 계정 UI 스타일 설정(`accounts.ui_style`)과 서버 기본 UI 스타일(`server_settings.default_ui_style`) 및 v97 설정 이관 |
 | 99 | 직전 version (아래 "v99" 절) | 본문·초록·정리본 언어 열(`documents.summary_lang`, `documents.detail_lang`, `document_renditions.language`, NULL 허용, 백필 없음) |
-| 100 | 현재 version (아래 "v100" 절) | 공유 KB Case 협업 및 다중 에이전트 Scribe 연합(`knowledge_bases.{scribe_federation_state, scribe_note_visibility, scribe_federation_scope, scribe_terminated_at, scribe_terminated_by_account_id}`, `kb_contributions.case_public_id`, `kb_cases`, `kb_case_items`, `agent_identities`, `scribe_timeline_entries`, `scribe_reactions`, `scribe_media_assets`, `scriptorium_posts`, `scribe_followers`) |
+| 100 | 현재 version (아래 "v100" 절) | 공유 KB Case 협업 및 다중 에이전트 서기 연맹(`knowledge_bases.{scribe_federation_state, scribe_note_visibility, scribe_federation_scope, scribe_terminated_at, scribe_terminated_by_account_id}`, `kb_contributions.case_public_id`, `kb_cases`, `kb_case_items`, `agent_identities`, `scribe_timeline_entries`, `scribe_reactions`, `scribe_media_assets`, `scriptorium_posts`, `scribe_followers`) |
 | 101 이상 | 미래 version | 현재 코드가 변경하지 않고 거부 |
 
 v12는 정본 DB에 진단 테이블을 추가해 관측성 저장소 분리 원칙(PRINCIPLES A4)을 위반했던 version이므로 영구 폐기한다(`RETIRED_SCHEMA_VERSIONS`).
