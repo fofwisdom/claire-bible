@@ -320,10 +320,10 @@
     const sourceLabel = trFallback(sourceKey, meta.source);
     const parts = [esc(trKey('console.js.panels.providers.model.meta_source', { source: sourceLabel }))];
     if (meta.cached_at && Number.isFinite(meta.cached_at) && meta.cached_at > 0) {
-      const stamp = window.ClaireTime && typeof window.ClaireTime.clock === 'function'
-        ? window.ClaireTime.clock(meta.cached_at)
-        : new Date(meta.cached_at * 1000).toLocaleTimeString();
-      parts.push(esc(trKey('console.js.panels.providers.model.meta_updated', { time: stamp })));
+      const stamp = window.ClaireTime.clock(meta.cached_at);
+      if (stamp) {
+        parts.push(esc(trKey('console.js.panels.providers.model.meta_updated', { time: stamp })));
+      }
     }
     if (meta.stale) {
       parts.push(esc(trKey('console.js.panels.providers.model.meta_stale')));

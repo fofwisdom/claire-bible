@@ -245,6 +245,7 @@ def test_cli_tbox_reconcile_dry_run_surface_aware_and_json_contract(tmp_path: Pa
     agent_out = AgentOutput.model_validate(json.loads(res_json.stdout))
     assert agent_out.status == "success"
     assert agent_out.exit_code == 0
+    assert isinstance(agent_out.data, dict)
     assert agent_out.data["dry_run"] is True
     assert "cb-manuscript" not in res_json.stdout
     assert res_json.stderr == ""

@@ -65,8 +65,8 @@ The source of the license is the field `license` in `package.json`. The license 
 | `setimmediate` | 1.0.5 | MIT | LICENSE.txt |
 | `structured-field-values` | 2.0.4 | MIT | LICENSE |
 | `tslib` | 2.9.1 | 0BSD | LICENSE.txt |
-| `undici` | 6.29.1 | MIT | LICENSE |
-| `undici` | 7.30.2 | MIT | LICENSE |
+| `undici` | 6.29.2 | MIT | LICENSE |
+| `undici` | 7.30.5 | MIT | LICENSE |
 | `yallist` | 4.0.0 | ISC | LICENSE |
 
 ## Items for the Owner

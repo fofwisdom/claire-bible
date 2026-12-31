@@ -441,9 +441,7 @@ def test_service_regenerate_summary_applies_one_shot_condense_and_fails_open(tmp
     s = Settings(
         _env_file=None,
         CLAIRE_DB_PATH=str(db_file),
-        CLAIRE_DATA_DIR=tmp_path,
         CLAIRE_PROVIDER="mock",
-        CLAIRE_VECTOR_BACKEND="brute",
         CLAIRE_ENVIRONMENT="development",
     )
     svc = IngestService(s)

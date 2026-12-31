@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -362,13 +363,18 @@ def test_auto_enable_new_plugins_respects_state_and_overlap(env, monkeypatch, ca
     from claire.cli import main
     from claire.plugin_host.service import set_auto_enable_new, start_store, switch_plugin
 
+    def _status(snapshot: Any, plugin_id: str) -> Any:
+        st = snapshot.status(plugin_id)
+        assert st is not None
+        return st
+
     make_plugin(env.project, "claire.alpha", hosts=["alpha.test"])
     lock_project(env.project)
 
     # First deployment turns auto_enable_new on by default.
     snap = rt.runtime().current()
     assert snap.auto_enable_new is True
-    assert snap.status("claire.alpha").state == "enabled"
+    assert _status(snap, "claire.alpha").state == "enabled"
 
     # Turn auto_enable_new off to verify new non-overlapping plugins stay NEW until approved.
     off_result = set_auto_enable_new(False, actor=1, via="test")
@@ -383,15 +389,15 @@ def test_auto_enable_new_plugins_respects_state_and_overlap(env, monkeypatch, ca
 
     snap = rt.runtime().current()
     assert snap.auto_enable_new is False
-    assert snap.status("claire.alpha").state == "enabled"
-    assert snap.status("example.solo").state == "new"
-    assert snap.status("example.overlap").state == "new"
+    assert _status(snap, "claire.alpha").state == "enabled"
+    assert _status(snap, "example.solo").state == "new"
+    assert _status(snap, "example.overlap").state == "new"
 
     # Prepare one explicitly disabled plugin and one changed plugin.
-    switch_plugin("example.off", enabled=True, digest=snap.status("example.off").digest, actor=1, via="test")
+    switch_plugin("example.off", enabled=True, digest=_status(snap, "example.off").digest, actor=1, via="test")
     switch_plugin("example.off", enabled=False, actor=1, via="test")
     changed_folder = env.folder / "ingest_adapter" / "example.changed"
-    switch_plugin("example.changed", enabled=True, digest=snap.status("example.changed").digest, actor=1, via="test")
+    switch_plugin("example.changed", enabled=True, digest=_status(snap, "example.changed").digest, actor=1, via="test")
     (changed_folder / "note.txt").write_text("modified")
 
     # Enabling auto_enable_new activates only valid, non-overlapping NEW plugins.
@@ -400,10 +406,10 @@ def test_auto_enable_new_plugins_respects_state_and_overlap(env, monkeypatch, ca
     assert result.enabled_plugins == ("example.solo",)
     snap = rt.runtime().current()
     assert snap.auto_enable_new is True
-    assert snap.status("example.solo").state == "enabled"
-    assert snap.status("example.overlap").state == "new"
-    assert snap.status("example.off").state == "disabled"
-    assert snap.status("example.changed").state == "changed"
+    assert _status(snap, "example.solo").state == "enabled"
+    assert _status(snap, "example.overlap").state == "new"
+    assert _status(snap, "example.off").state == "disabled"
+    assert _status(snap, "example.changed").state == "changed"
 
     # Switching a plugin preserves auto_enable_new.
     switch_plugin("example.solo", enabled=False, actor=1, via="test")
@@ -412,12 +418,12 @@ def test_auto_enable_new_plugins_respects_state_and_overlap(env, monkeypatch, ca
     # A plugin added later is auto-enabled on runtime refresh.
     make_plugin(env.folder, "example.later", name="later", hosts=["later.test"])
     rt.runtime().invalidate()
-    assert rt.runtime().current().status("example.later").state == "enabled"
+    assert _status(rt.runtime().current(), "example.later").state == "enabled"
 
     # A plugin added later is also auto-enabled by start_store (claire migrate).
     make_plugin(env.folder, "example.migrate", name="migrate", hosts=["migrate.test"])
     assert start_store() is None
-    assert rt.runtime().current().status("example.migrate").state == "enabled"
+    assert _status(rt.runtime().current(), "example.migrate").state == "enabled"
 
     # CLI auto-enable off / on and list --json output.
     capsys.readouterr()

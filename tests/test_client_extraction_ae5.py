@@ -435,7 +435,9 @@ def test_option_b_embedding_failure_rolls_back_atomically_and_dual_embeds_aed7(t
     # Zero partial DB writes after embedding failure.
     check_conn = dbm.connect_existing(world.settings.db_file, readonly=True)
     try:
-        assert dbm.get_document_row(check_conn, doc_id, kb_id=world.alice_kb.id)["extraction_status"] == "pending"
+        doc_row = dbm.get_document_row(check_conn, doc_id, kb_id=world.alice_kb.id)
+        assert doc_row is not None
+        assert doc_row["extraction_status"] == "pending"
         assert check_conn.execute("SELECT COUNT(*) FROM entities WHERE kb_id=?", (world.alice_kb.id,)).fetchone()[0] == 0
         assert check_conn.execute("SELECT COUNT(*) FROM embeddings WHERE kb_id=?", (world.alice_kb.id,)).fetchone()[0] == 0
     finally:
@@ -1396,7 +1398,9 @@ def test_summary_max_chars_guardrail_rejects_over_limit_and_accepts_exact_limit(
     # Confirm zero partial DB writes occurred across failed submissions.
     check_conn = dbm.connect_existing(world.settings.db_file, readonly=True)
     try:
-        assert dbm.get_document_row(check_conn, doc_id, kb_id=world.alice_kb.id)["extraction_status"] == "pending"
+        doc_row = dbm.get_document_row(check_conn, doc_id, kb_id=world.alice_kb.id)
+        assert doc_row is not None
+        assert doc_row["extraction_status"] == "pending"
     finally:
         check_conn.close()
 
@@ -2017,7 +2021,9 @@ def test_case_b_doc_c4e886138cba_explicit_release_idempotency_and_cas(tmp_path: 
         with pytest.raises(ce.ClientExtractionError) as exc_mm:
             ce.release_staged_claim(conn2, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id, claim_token="wrong-token", now=t0 + 34.0)
         assert exc_mm.value.status_code == 409 and exc_mm.value.code == "claim_mismatch"
-        assert dbm.get_document_row(conn2, doc_id, kb_id=world.alice_kb.id)["claim_token"] == token2
+        doc_row = dbm.get_document_row(conn2, doc_id, kb_id=world.alice_kb.id)
+        assert doc_row is not None
+        assert doc_row["claim_token"] == token2
 
         rel_cas = ce.release_staged_claim(conn2, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id, claim_token=token2, now=t0 + 35.0)
         assert rel_cas["ok"] is True and rel_cas["released"] is True and rel_cas["was_claimed"] is True

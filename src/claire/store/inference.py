@@ -7,7 +7,7 @@ import sqlite3
 import time
 from collections import deque
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, Literal
 
 from ..core import ids
 from ..ontology.base import Relation, canonical_punct_norm, norm_lookup_variants, normalize_name
@@ -1116,7 +1116,7 @@ def _repoint_unique_entity_ref(conn: sqlite3.Connection, table: str, id_col: str
             conn.execute(f"DELETE FROM {table} WHERE {id_col} = ?", (row[0],))
 
 
-def _merge_entity_into_target(conn: sqlite3.Connection, *, kb_id: int, legacy_id: str, target_id: str, kb_type: str | None, excluded_by_ent: Mapping[str, set[str]], now_ts: float) -> None:
+def _merge_entity_into_target(conn: sqlite3.Connection, *, kb_id: int, legacy_id: str, target_id: str, kb_type: Literal["real", "fictional"] | None, excluded_by_ent: Mapping[str, set[str]], now_ts: float) -> None:
     from ..collaboration import worldview as worldview_mod
     from ..extract.resolver import _sanitize_entity_props
     from . import permalinks

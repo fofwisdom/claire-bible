@@ -159,7 +159,7 @@ def test_worker_loop_runtime_config_reload_and_fingerprint(tmp_path: Path):
 def test_api_patch_providers_updates_support_bundle_config_sanitized(tmp_path: Path, monkeypatch):
     import claire.core.provider_manager as pm_mod
 
-    monkeypatch.setattr(pm_mod, "discover_gemini_models", lambda api_key, force_refresh=False: {"source": "fallback", "models": [{"id": "gemini-4-argon-medium"}, {"id": "gemini-4-argon-high"}], "embed_models": [{"id": "gemini-embedding-2"}], "base_models": ["gemini-4-argon"]})
+    monkeypatch.setattr(pm_mod, "discover_gemini_models", lambda api_key, force_refresh=False, cache_dir=None: {"source": "fallback", "models": [{"id": "gemini-4-argon-medium"}, {"id": "gemini-4-argon-high"}], "embed_models": [{"id": "gemini-embedding-2"}], "stt_models": [], "base_models": ["gemini-4-argon"]})
 
     data_dir, db_file, settings = _setup_world(tmp_path)
     owner_headers = bearer_headers(db_file, scope="owner", account_id=dbm.ADMIN_ACCOUNT_ID)

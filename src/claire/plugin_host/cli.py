@@ -28,11 +28,11 @@ def _emit(args: Any, data: Any, human: str) -> None:
         print(human)
 
 
-def _fail(args: Any, code: int, message: str, **data: Any) -> int:
+def _fail(args: Any, exit_code: int, message: str, **data: Any) -> int:
     if _json(args):
         print(json.dumps({"error": message, **data}, ensure_ascii=False, default=str))
     print(f"[error] {message}", file=sys.stderr)
-    return code
+    return exit_code
 
 
 def _version(item: dict[str, Any]) -> str:

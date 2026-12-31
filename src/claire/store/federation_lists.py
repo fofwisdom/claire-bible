@@ -14,7 +14,7 @@ import json
 import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from ..federation import notes as note_text
 
@@ -276,7 +276,7 @@ def _list_row(row: sqlite3.Row | tuple[Any, ...]) -> FederationList:
         id=int(v[0]),
         account_id=int(v[1]),
         title=str(v[2]),
-        replies_policy=str(v[3]),  # type: ignore[arg-type]
+        replies_policy=cast(RepliesPolicy, str(v[3])),
         exclusive=bool(v[4]),
         created_at=float(v[5]),
         updated_at=float(v[6]),
@@ -298,7 +298,7 @@ def _view_row(row: sqlite3.Row | tuple[Any, ...]) -> SavedView:
         id=int(v[0]),
         account_id=int(v[1]),
         title=str(v[2]),
-        view_kind=str(v[3]),  # type: ignore[arg-type]
+        view_kind=cast(SavedViewKind, str(v[3])),
         config=parsed if isinstance(parsed, dict) else {},
         position=int(v[5]),
         created_at=float(v[6]),

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from starlette.testclient import TestClient
@@ -160,7 +161,7 @@ def test_syndication_single_mode_config_puts_personal_kb_first(syndication_env) 
     from claire.store.knowledge_base import KnowledgeBaseManager
 
     settings = SimpleNamespace(db_file=syndication_env.db_file, data_dir=syndication_env.db_file.parent)
-    mgr = KnowledgeBaseManager(settings)
+    mgr = KnowledgeBaseManager(cast(Any, settings))
     shared = mgr.define_kb("Shared Real", knowledge_type="real", is_public=True, account_id=1)
 
     with TestClient(syndication_env.app, base_url="http://127.0.0.1:8765") as client:

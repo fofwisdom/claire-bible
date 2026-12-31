@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { MemoryKvStore } from "@fedify/fedify";
 import { Announce, Collection, CollectionPage, Create, Note, type Object as ASObject, OrderedCollection, OrderedCollectionPage, Person, PUBLIC_COLLECTION } from "@fedify/fedify/vocab";
 import { fetchThread, objectBatches, OBJECTS_BATCH, requestLimit, walkAncestors, walkPosts } from "../src/context.ts";
+import { CONTENT_MAX_BYTES } from "../src/timeline.ts";
 import { processOpinionTasks } from "../src/opinions.ts";
 import { processFillTasks, readActorPosts } from "../src/fills.ts";
 import { InternalApi, type OpinionObject, type TimelineObject } from "../src/internal_api.ts";
@@ -273,7 +274,7 @@ Deno.test("only a public post from its own server with an author on that server 
     await add(real);
     await add(new Note({ id: new URL("https://remote.example/notes/51"), attribution: new URL(ERIN), content: "<p>private</p>", to: new URL(`${ERIN}/followers`), replyTarget: new URL(ROOT) }));
     await add(note("https://remote.example/notes/52", "https://other.example/users/zoe", { replyTarget: new URL(ROOT) }));
-    await add(note("https://remote.example/notes/53", ERIN, { content: `<p>${"x".repeat(70 * 1024)}</p>`, replyTarget: new URL(ROOT) }));
+    await add(note("https://remote.example/notes/53", ERIN, { content: `<p>${"x".repeat(CONTENT_MAX_BYTES + 1024)}</p>`, replyTarget: new URL(ROOT) }));
     // The collection of remote.example has a changed copy of the object of other.example, and an object whose ID is on a server that gives another document.
     const forged = note("https://other.example/notes/1", "https://other.example/users/zoe", { content: "<p>forged text</p>", replyTarget: new URL(ROOT) });
     const absent = note("https://other.example/notes/missing", "https://other.example/users/zoe", { content: "<p>forged text</p>", replyTarget: new URL(ROOT) });

@@ -5,12 +5,18 @@ from __future__ import annotations
 import pytest
 
 from pathlib import Path
+from typing import Any
 
 from claire.plugin_sdk import FetchError
 from claire.plugin_sdk.testing import load_plugin
 
 FOLDER = Path(__file__).resolve().parents[1]
 _NAMES = ("_build_document", "_make_title", "parse_status", "_build_thread_document", "_trace_upward_chain")
+_build_document: Any
+_make_title: Any
+parse_status: Any
+_build_thread_document: Any
+_trace_upward_chain: Any
 
 
 @pytest.fixture(autouse=True)

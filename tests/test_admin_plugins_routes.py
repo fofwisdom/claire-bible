@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from starlette.testclient import TestClient
@@ -137,7 +138,7 @@ def test_agent_client_plugins_catalog_fallback_without_dir(env, tmp_path, monkey
     from claire.api.accounts_routes import plugins as plugins_mod
 
     monkeypatch.setattr(plugins_mod, "ROOT", tmp_path / "empty-app-root")
-    catalog = plugins_mod._agent_client_plugins_catalog(SimpleNamespace(current_settings=lambda: env.settings, config=env.settings))
+    catalog = plugins_mod._agent_client_plugins_catalog(cast(Any, SimpleNamespace(current_settings=lambda: env.settings, config=env.settings)))
     assert catalog["version"] == ""
     assert [item["id"] for item in catalog["items"]] == ["claire-antigravity", "claire-claude", "claire-codex"]
     assert all(item["guide_url"].startswith(catalog["repo_url"]) for item in catalog["items"])

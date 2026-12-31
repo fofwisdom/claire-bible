@@ -995,6 +995,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
         denied = require_recent_auth(principal)
         if denied is not None:
             return denied
+        assert principal.account_id is not None
+        actor_account_id = int(principal.account_id)
 
         body = await read_json_body(request)
         payload = body.get("tier") if set(body) == {"tier"} else body
@@ -1026,10 +1028,10 @@ def routes(ctx: AccountsContext) -> list[Route]:
                     return 422, {"error": "invalid_server_tier", "detail": str(exc)}
                 auth_conn = open_auth_db(ctx)
                 try:
-                    server_tier.save_server_tier(conn, tier, updated_by=principal.account_id)
+                    server_tier.save_server_tier(conn, tier, updated_by=actor_account_id)
                     auth_db.record_admin_audit(
                         auth_conn,
-                        actor_account_id=principal.account_id,
+                        actor_account_id=actor_account_id,
                         action="server_tier.update",
                         detail={"tier": tier.to_dict()},
                     )

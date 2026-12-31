@@ -312,7 +312,7 @@ def _document_findings(document: dict[str, Any], extractions: list[dict[str, Any
         for c in calls
     ):
         findings.append(_finding("SCHEMA_VALIDATION_FAILED", "At least one extract_submit call failed schema validation."))
-    extraction_clients = {str(c.get("client_id")).strip() for c in calls if c.get("tool") in _EXTRACTION_TRAIL_TOOLS and isinstance(c.get("client_id"), str) and c.get("client_id").strip()}
+    extraction_clients = {cid.strip() for c in calls if c.get("tool") in _EXTRACTION_TRAIL_TOOLS and isinstance((cid := c.get("client_id")), str) and cid.strip()}
     if len(extraction_clients) > 1:
         findings.append(_finding("MULTI_CLIENT_EXTRACTION_TRAIL", "Multiple distinct MCP client IDs participated in staging or extracting this document."))
     commit_indices = [

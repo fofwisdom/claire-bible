@@ -1539,7 +1539,7 @@ def _secret_path_head(template: str) -> str:
 
 
 _SECRET_PATH_HEADS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
-    (re.compile(compile_path(head)[0].pattern.removesuffix("$") + r"(?=/|$)"), head)
+    (re.compile(compile_path(head)[0].pattern.removesuffix(r"\Z").removesuffix("$") + r"(?=/|$)"), head)
     for head in dict.fromkeys(_secret_path_head(template) for template in SECRET_PATH_TEMPLATES)
 )
 

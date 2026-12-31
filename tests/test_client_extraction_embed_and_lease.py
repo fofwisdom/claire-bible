@@ -710,7 +710,9 @@ def test_cross_account_claim_guard_fires_before_embed_preflight_and_release_skip
         with pytest.raises(ce.ClientExtractionError) as exc_cross:
             ce.claim_staged_source(conn, kb_id=world.alice_kb.id, account_id=bob.id, document_id=doc_id, force=True, theme_svc=rejected_svc, kb_settings=prod_settings, root_settings=prod_settings)
         assert exc_cross.value.status_code == 404 and exc_cross.value.code == "document_not_found"
-        assert dbm.get_document_row(conn, doc_id, kb_id=world.alice_kb.id)["claim_token"] == claim["claim_token"]
+        doc_row = dbm.get_document_row(conn, doc_id, kb_id=world.alice_kb.id)
+        assert doc_row is not None
+        assert doc_row["claim_token"] == claim["claim_token"]
 
         # Same-account release_staged_claim takes no provider and succeeds even when the provider is unavailable.
         rel = ce.release_staged_claim(conn, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_id)
