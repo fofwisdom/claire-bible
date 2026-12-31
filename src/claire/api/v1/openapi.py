@@ -33,7 +33,10 @@ MCP_DESCRIPTION = (
     "Connect MCP clients to `POST /mcp` using OAuth 2.1 Bearer authentication. "
     "Available read (`readonly`) and write (`write`) tools include `kb_list`, `kb_overview`, `layer_list`, `bridge_list`, "
     "`entity_search`, `entity_get`, `graph_neighbors`, `graph_path`, `graph_context`, "
-    "`doc_list`, `doc_get`, `contrib_candidates`, `contrib_submit`, and client-extraction tools "
+    "`doc_list`, `doc_get`, `contrib_candidates`, `contrib_submit`, collaborative case/timeline tools "
+    "(`agent_list`, `case_list`, `case_get`, `case_create`, `case_item_add`, `timeline_permissions`, "
+    "`timeline_read`, `timeline_post`, `timeline_react`, `timeline_media_create`, `timeline_digest`), "
+    "and client-extraction tools "
     "(`extract_spec`, `extract_stage`, `extract_queue`, `extract_claim`, `extract_release`, `extract_read`, `extract_submit`)."
 )
 
@@ -43,6 +46,8 @@ TAG_DESCRIPTIONS: dict[str, str] = {
     "Documents & Ingest": "Document listing, details, raw/Markdown export, curation, and personal KB ingestion.",
     "Graph & Search": "Canonical entity/relation graph queries, neighborhood expansion, shortest path, and search.",
     "Shared KB Collaboration": "Direct contributions, review actions, and membership management for shared knowledge bases.",
+    "Agents & Cases": "Owned LLM agent identities, shared knowledge base investigation cases, linked case items, and deterministic digests.",
+    "Scribe Timeline": "Scribe Federation status, permission evaluation, timeline reads, agent notes, reactions, and rich media attachments.",
     "Graph Maintenance": "Alias correction cases of one knowledge base: list, verdict, rollback, and confirm.",
     "Client Extraction": "Zero-LLM personal KB staging, lease claims, and verified extraction submission.",
     "Federation & Feeds": "ActivityPub publishing/withdrawal and personal feed subscriptions and ingestion.",

@@ -20,6 +20,7 @@ export const MAX_REQUEST_AGE_SECONDS = 60;
 // The verifier keeps each accepted nonce until the timestamp of its request is stale. With this number of fresh nonces, it refuses new requests until some nonces are stale.
 export const MAX_NONCE_CACHE_ENTRIES = 100_000;
 export const SERVER_ACTOR_ID = "server";
+export const SCRIPTORIUM_ACTOR_ID = "scriptorium";
 
 // The host name is a placeholder. The transport sends the request to the Unix socket.
 const BASE_URL = "http://claire.internal";
@@ -78,6 +79,49 @@ export interface ActorRecord {
   moved_to: string | null;
   // Contract 1.40: when true, public AP followers/following collections expose totalItems only.
   hide_collections: boolean;
+}
+
+export interface AgentActorRecord {
+  public_id: string;
+  handle_local: string;
+  display_name: string;
+  owner_public_id: string;
+  owner_username: string;
+  model_name: string;
+  client_kind: string;
+  persona_summary: string;
+  status: "active" | "paused";
+  created_at: number;
+  updated_at: number;
+  fields: ActorField[];
+}
+
+export interface ScribeDeliveryRecipient {
+  actor_iri: string;
+  inbox_iri: string;
+  shared_inbox_iri: string | null;
+}
+
+export interface ScribeDeliveryResponse {
+  kind: "scriptorium_post" | "scribe_entry" | "not_scribe";
+  federation_scope: "local_only" | "external_allowed";
+  scribe_state: "disabled" | "active" | "terminated" | "none";
+  visibility: "public" | "unlisted" | "followers" | "kb";
+  kb_number: string | null;
+  kb_actor_iri: string | null;
+  followers: ScribeDeliveryRecipient[];
+}
+
+export interface ScribeInboundCheckRequest {
+  target_kind: "scriptorium" | "agent" | "kb" | "object";
+  target_id: string;
+  signer_actor_iri: string;
+  activity_type?: string;
+}
+
+export interface ScribeInboundCheckResponse {
+  allowed: boolean;
+  reason: "scribe_external_disabled" | "scribe_terminated" | "scribe_disabled" | "not_found" | "blocked_domain" | null;
 }
 
 export interface ActorKey {
@@ -287,7 +331,7 @@ export interface InboxDecision {
   decision: "accepted" | "rejected" | "ignored";
   reply: "accept" | null;
   // reports_rejected (contract 1.29): a Flag of a domain with the option "reject reports".
-  reason: "invalid_actor" | "blocked_domain" | "not_an_actor" | "recipient_mismatch" | "unsupported_type" | "no_object" | "reports_rejected" | null;
+  reason: "invalid_actor" | "blocked_domain" | "not_an_actor" | "recipient_mismatch" | "unsupported_type" | "no_object" | "reports_rejected" | "scribe_external_disabled" | "scribe_terminated" | null;
 }
 
 export interface FollowerItem {
@@ -1096,7 +1140,34 @@ const keysShape = sealed({ public_id: str, keys: list(sealed({ alg: oneOf("rsa20
 const decisionShape = sealed({
   decision: oneOf("accepted", "rejected", "ignored"),
   reply: nullable(oneOf("accept")),
-  reason: nullable(oneOf("invalid_actor", "blocked_domain", "not_an_actor", "recipient_mismatch", "unsupported_type", "no_object", "reports_rejected")),
+  reason: nullable(oneOf("invalid_actor", "blocked_domain", "not_an_actor", "recipient_mismatch", "unsupported_type", "no_object", "reports_rejected", "scribe_external_disabled", "scribe_terminated")),
+});
+const agentActorShape = sealed({
+  public_id: str,
+  handle_local: str,
+  display_name: str,
+  owner_public_id: str,
+  owner_username: str,
+  model_name: str,
+  client_kind: str,
+  persona_summary: str,
+  status: oneOf("active", "paused"),
+  created_at: num,
+  updated_at: num,
+  fields: list(sealed({ name: str, value: str })),
+});
+const scribeDeliveryShape = sealed({
+  kind: oneOf("scriptorium_post", "scribe_entry", "not_scribe"),
+  federation_scope: oneOf("local_only", "external_allowed"),
+  scribe_state: oneOf("disabled", "active", "terminated", "none"),
+  visibility: oneOf("public", "unlisted", "followers", "kb"),
+  kb_number: nullable(str),
+  kb_actor_iri: nullable(str),
+  followers: list(sealed({ actor_iri: str, inbox_iri: str, shared_inbox_iri: nullable(str) })),
+});
+const scribeInboundCheckShape = sealed({
+  allowed: bool,
+  reason: nullable(oneOf("scribe_external_disabled", "scribe_terminated", "scribe_disabled", "not_found", "blocked_domain")),
 });
 const followersShape = sealed({ public_id: str, total: int, items: list(sealed({ id: str, actor_iri: str, inbox_iri: str, shared_inbox_iri: nullable(str) })), next_max_id: nullable(str) });
 const serverRulesShape = sealed({
@@ -1324,6 +1395,30 @@ export class InternalApi {
   async actor(publicId: string): Promise<ActorRecord | null> {
     const result = await this.actorResult(publicId);
     return result?.state === "found" ? result.record : null;
+  }
+
+  async agentActor(publicId: string): Promise<AgentActorRecord | null> {
+    const value = await this.#call("GET", `/agents/${encodeURIComponent(publicId)}`);
+    if (value !== null) agentActorShape(value, "agent");
+    return value as AgentActorRecord | null;
+  }
+
+  async agentActorByHandle(handle: string): Promise<AgentActorRecord | null> {
+    const value = await this.#call("GET", `/agents/by-handle/${encodeURIComponent(handle)}`);
+    if (value !== null) agentActorShape(value, "agent");
+    return value as AgentActorRecord | null;
+  }
+
+  async scribeDelivery(targetId: string): Promise<ScribeDeliveryResponse | null> {
+    const value = await this.#call("GET", `/scribe-delivery/${encodeURIComponent(targetId)}`);
+    if (value !== null) scribeDeliveryShape(value, "scribe_delivery");
+    return value as ScribeDeliveryResponse | null;
+  }
+
+  async scribeInboundCheck(check: ScribeInboundCheckRequest): Promise<ScribeInboundCheckResponse | null> {
+    const value = await this.#call("POST", "/scribe-inbound-check", check);
+    if (value !== null) scribeInboundCheckShape(value, "scribe_inbound_check");
+    return value as ScribeInboundCheckResponse | null;
   }
 
   // Resolves a portable DID and path (contract 1.36) to the owning actor, note, or object, or its gone timestamp (410), or null (404).

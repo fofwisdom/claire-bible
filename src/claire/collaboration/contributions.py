@@ -29,6 +29,7 @@ from typing import Any, Callable
 
 from . import worldview
 from .worldview import Worldview
+from ..core import ids
 from ..extract.decision import EXTRACTED_NAME_KEY, Provenance
 from ..extract.provider import ExtractionResult
 from ..extract.resolver import _call_provider_embed, resolve_or_create
@@ -38,6 +39,7 @@ from ..ontology.tbox import get_tbox
 from ..store import db as dbm
 from ..store import document_merge
 from ..store import inference as tbox_inference
+from ..store import kb_cases
 from ..store import kb_collab
 from ..store.temporal import TemporalValidationError, try_normalize_utc_instant, validate_temporal_interval
 from ..store.vectors import EmbeddingModelMismatch, is_kb_active_space_eos, kb_embed_pin, make_vector_store, read_embed_pin, resolve_embed_identity
@@ -427,6 +429,7 @@ def contribute_direct(
     origin: str = "direct",
     pending: bool = False,
     submission_item_id: int | None = None,
+    case_id: str | int | None = None,
 ) -> dict[str, Any]:
     """Copy a document of the personal knowledge base ``source_kb_id`` into the shared knowledge base ``kb_id`` as a direct contribution, with its merge job (design Section 9.1 steps 1 and 2). One transaction; the caller commits.
 
@@ -437,10 +440,21 @@ def contribute_direct(
     """
     if pending and approved:
         raise ValueError("a pending contribution is not approved")
+    case_public_id: int | None = None
+    if case_id is not None:
+        try:
+            case_public_id = ids.parse_public_id(case_id)
+        except ValueError as exc:
+            raise ContributionError(404, "case_not_found") from exc
+        case_row = kb_cases.get_case_by_public_id(conn, case_public_id, kb_id=int(kb_id))
+        if case_row is None:
+            raise ContributionError(404, "case_not_found")
+        if case_row["status"] == "archived":
+            raise ContributionError(409, "case_archived")
     ts = time.time() if now is None else now
     return _add_copy(
         conn, kb_id=kb_id, source_kb_id=source_kb_id, source_document_id=source_document_id, origin=origin, contributor_account_id=contributor_account_id, curator_account_id=None,
-        root_kb_id=source_kb_id, root_document_id=source_document_id, approved_by_account_id=contributor_account_id if approved else None, pending=pending, submission_item_id=submission_item_id, ts=ts,
+        root_kb_id=source_kb_id, root_document_id=source_document_id, approved_by_account_id=contributor_account_id if approved else None, pending=pending, submission_item_id=submission_item_id, case_public_id=case_public_id, ts=ts,
     )
 
 
@@ -459,6 +473,7 @@ def _add_copy(
     pending: bool,
     submission_item_id: int | None,
     ts: float,
+    case_public_id: int | None = None,
 ) -> dict[str, Any]:
     """The common part of a direct contribution, a contribution to a theme, and a curation: the rule between two shared knowledge bases, the duplicate and tombstone checks, the hidden copy (with the projection of design Section 9), the contribution, and its merge job (not for a pending one).
 
@@ -504,11 +519,13 @@ def _add_copy(
         submission_item_id=submission_item_id,
         now=ts,
     )
+    if case_public_id is not None:
+        conn.execute("UPDATE kb_contributions SET case_public_id=? WHERE public_id=?", (int(case_public_id), public_id))
     if not pending:
         add_merge_job(conn, kb_id=kb_id, contribution=public_id, now=ts)
     contribution = kb_collab.get_contribution(conn, public_id)
     assert contribution is not None
-    return {**contribution, "kept_statements": copied.kept_statements, "dropped_statements": copied.dropped_statements}
+    return {**contribution, "case_public_id": case_public_id, "kept_statements": copied.kept_statements, "dropped_statements": copied.dropped_statements}
 
 
 def add_merge_job(conn: sqlite3.Connection, *, kb_id: int, contribution: int, revision: int | None = None, now: float | None = None) -> int:
@@ -923,6 +940,7 @@ def run_merge_job(conn: sqlite3.Connection, provider: Any, settings: Any, *, con
         conn.commit()
         return MergeResult("hidden", entities=entities, relations=relations)
     conn.execute("UPDATE documents SET hidden=0 WHERE id=? AND kb_id=?", (document_id, kb_id))
+    _announce_visible_contribution(conn, settings, contribution=contribution)
     _finish_job(conn, job_id)
     conn.commit()
     return MergeResult("visible", entities=entities, relations=relations)
@@ -1084,7 +1102,7 @@ def reject(conn: sqlite3.Connection, data_dir: Path, *, kb_id: int, contribution
         _purge_copy(conn, data_dir, kb_id=kb_id, document_id=str(document_id), tombstone=False, reason="contribution_rejected")
 
 
-def set_hidden(conn: sqlite3.Connection, *, kb_id: int, contribution: int, account_id: int, hidden: bool) -> dict[str, Any]:
+def set_hidden(conn: sqlite3.Connection, *, kb_id: int, contribution: int, account_id: int, hidden: bool, settings: Any = None) -> dict[str, Any]:
     """Hide or unhide a contribution (Section 9.6): ``documents.hidden`` and the state ``hidden`` or ``visible``. Reversible. The caller commits."""
     row = _contribution_in(conn, kb_id, contribution)
     expected = "visible" if hidden else "hidden"
@@ -1099,6 +1117,13 @@ def set_hidden(conn: sqlite3.Connection, *, kb_id: int, contribution: int, accou
         changes["origin_decided_at"] = time.time()
     kb_collab.update_contribution(conn, contribution, **changes)
     kb_collab.log_moderation(conn, kb_id=kb_id, actor_account_id=account_id, action="contribution_hide" if hidden else "contribution_unhide", target=str(contribution))
+    if not hidden:
+        resolved_settings = settings
+        if resolved_settings is None:
+            from ..core.config import get_settings
+
+            resolved_settings = get_settings()
+        _announce_visible_contribution(conn, resolved_settings, contribution=contribution)
     return kb_collab.get_contribution(conn, contribution) or row
 
 
@@ -1491,6 +1516,25 @@ def _submission_refusal(conn: sqlite3.Connection, *, personal_kb_id: int, docume
             refusal = None
         cache[key] = "wrong_knowledge_type" if refusal == "worldview_firewall_blocked" else refusal
     return cache[key]
+
+
+def _origin_and_host(settings: Any) -> tuple[str | None, str | None]:
+    if settings is None:
+        return None, None
+    from ..api.security import WebRuntimeConfig
+
+    try:
+        cfg = WebRuntimeConfig.from_settings(settings)
+        return cfg.public_origin, cfg.handle_host
+    except Exception:
+        return None, None
+
+
+def _announce_visible_contribution(conn: sqlite3.Connection, settings: Any, *, contribution: int) -> None:
+    from . import cases as cases_mod
+
+    origin_val, handle_host_val = _origin_and_host(settings)
+    cases_mod.announce_contribution(conn, contribution_public_id=contribution, origin=origin_val, handle_host=handle_host_val)
 
 
 def canonical_origin(settings: Any) -> str | None:

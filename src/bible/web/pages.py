@@ -119,6 +119,7 @@ def _build_workspace_html(*, linked: bool) -> str:
     translation_css = (_STATIC_DIR / "css" / "translation.css").read_text(encoding="utf-8")
     mention_field_css = (_STATIC_DIR / "css" / "mention_field.css").read_text(encoding="utf-8")
     local_graph_css = (_STATIC_DIR / "css" / "local_graph.css").read_text(encoding="utf-8")
+    scribe_timeline_css = (_STATIC_DIR / "css" / "scribe_timeline.css").read_text(encoding="utf-8")
 
     graph_js = "\n".join((_STATIC_DIR / "js" / "graph" / name).read_text(encoding="utf-8") for name in _GRAPH_ENGINE_FILES)
     doc_content_js = (_STATIC_DIR / "js" / "renderers" / "doc_content.js").read_text(encoding="utf-8")
@@ -136,6 +137,7 @@ def _build_workspace_html(*, linked: bool) -> str:
     user_home_ap_sidebar_js = (_STATIC_DIR / "js" / "user_home_ap_sidebar.js").read_text(encoding="utf-8")
     user_home_ap_js = (_STATIC_DIR / "js" / "user_home_ap.js").read_text(encoding="utf-8")
     local_graph_js = (_STATIC_DIR / "js" / "local_graph.js").read_text(encoding="utf-8")
+    scribe_timeline_js = (_STATIC_DIR / "js" / "scribe_timeline.js").read_text(encoding="utf-8")
     app_js = (_STATIC_DIR / "js" / "app.js").read_text(encoding="utf-8")
     i18n_js = (_STATIC_DIR / "js" / "i18n.js").read_text(encoding="utf-8")
     api_endpoints_js = (_STATIC_DIR / "js" / "api_endpoints.js").read_text(encoding="utf-8")
@@ -195,7 +197,7 @@ def _build_workspace_html(*, linked: bool) -> str:
     )
 
     appbar_css = (_STATIC_DIR / "css" / "appbar.css").read_text(encoding="utf-8")
-    css_bundle = _style_tag("workspace", f"\n{theme_css}\n{appbar_css}\n{shared_ui_css}\n{prose_css}\n{ws_css}\n{local_graph_css}\n{reader_css}\n{doc_view_css}\n{user_home_css}\n{ap_interactions_css}\n{translation_css}\n{mention_field_css}\n", linked)
+    css_bundle = _style_tag("workspace", f"\n{theme_css}\n{appbar_css}\n{shared_ui_css}\n{prose_css}\n{ws_css}\n{local_graph_css}\n{reader_css}\n{doc_view_css}\n{user_home_css}\n{ap_interactions_css}\n{translation_css}\n{mention_field_css}\n{scribe_timeline_css}\n", linked)
     html = re.sub(r"<link rel=stylesheet href=/static/css/[^>]+>\s*", "", index_tmpl)
     html = html.replace("</head>", f"{css_bundle}\n</head>")
 
@@ -211,7 +213,7 @@ def _build_workspace_html(*, linked: bool) -> str:
   };
   window.__CLAIRE_KBS__ = window.__CLAIRE_CONFIG.kbs;"""
 
-    js_text = f"{interaction_timing_js}\n{i18n_js}\n{time_js}\n{api_endpoints_js}\n{icons_js}\n{appbar_js}\n{shared_ui_js}\n{kb_dialogs_js}\n{ingest_dialogs_js}\n{graph_js}\n{doc_content_js}\n{doc_view_js}\n{local_graph_js}\n{reader_js}\n{command_palette_js}\n{mention_field_js}\n{syndication_compose_js}\n{ap_interactions_js}\n{translation_js}\n{user_home_ap_sidebar_js}\n{user_home_ap_js}\n{app_js}\n"
+    js_text = f"{interaction_timing_js}\n{i18n_js}\n{time_js}\n{api_endpoints_js}\n{icons_js}\n{appbar_js}\n{shared_ui_js}\n{kb_dialogs_js}\n{ingest_dialogs_js}\n{graph_js}\n{doc_content_js}\n{doc_view_js}\n{local_graph_js}\n{reader_js}\n{command_palette_js}\n{mention_field_js}\n{syndication_compose_js}\n{ap_interactions_js}\n{translation_js}\n{user_home_ap_sidebar_js}\n{user_home_ap_js}\n{scribe_timeline_js}\n{app_js}\n"
     # The configuration has the values of the request, thus it stays in the page. It comes before the code that reads it.
     js_bundle = f"<script>\n{config_js}\n</script>\n{_script_tag('workspace', js_text, True)}" if linked else f"<script>\n{config_js}\n\n{js_text}</script>"
     html = html.replace("</body>", f"{js_bundle}\n</body>")
@@ -353,7 +355,8 @@ def _build_syndication_html(*, linked: bool) -> str:
     synd_mention_css = (_STATIC_DIR / "css" / "mention_field.css").read_text(encoding="utf-8")
     ap_interactions_css = (_STATIC_DIR / "css" / "ap_interactions.css").read_text(encoding="utf-8")
     translation_css = (_STATIC_DIR / "css" / "translation.css").read_text(encoding="utf-8")
-    css_bundle = _style_tag("syndication", f"\n{theme_css}\n{appbar_css}\n{shared_ui_css}\n{prose_css}\n{console_ui_css}\n{synd_css}\n{doc_view_css}\n{synd_mention_css}\n{ap_interactions_css}\n{translation_css}\n", linked)
+    scribe_timeline_css = (_STATIC_DIR / "css" / "scribe_timeline.css").read_text(encoding="utf-8")
+    css_bundle = _style_tag("syndication", f"\n{theme_css}\n{appbar_css}\n{shared_ui_css}\n{prose_css}\n{console_ui_css}\n{synd_css}\n{doc_view_css}\n{synd_mention_css}\n{ap_interactions_css}\n{translation_css}\n{scribe_timeline_css}\n", linked)
     html = re.sub(r'<link rel="stylesheet" href="/static/css/[^>]+>\s*', "", syndication_tmpl)
     html = html.replace("</head>", f"{css_bundle}\n</head>", 1)
     i18n_js = (_STATIC_DIR / "js" / "i18n.js").read_text(encoding="utf-8")
@@ -363,6 +366,7 @@ def _build_syndication_html(*, linked: bool) -> str:
     ingest_dialogs_js = (_STATIC_DIR / "js" / "ingest_dialogs.js").read_text(encoding="utf-8")
     command_palette_js = (_STATIC_DIR / "js" / "command_palette.js").read_text(encoding="utf-8")
     console_ui_js = (_STATIC_DIR / "js" / "console_ui.js").read_text(encoding="utf-8")
+    scribe_timeline_js = (_STATIC_DIR / "js" / "scribe_timeline.js").read_text(encoding="utf-8")
     console_kb_js = (_STATIC_DIR / "js" / "console_kb.js").read_text(encoding="utf-8")
     console_alias_correction_js = (_STATIC_DIR / "js" / "console_alias_correction.js").read_text(encoding="utf-8")
     console_document_merge_js = (_STATIC_DIR / "js" / "console_document_merge.js").read_text(encoding="utf-8")
@@ -377,7 +381,7 @@ def _build_syndication_html(*, linked: bool) -> str:
     icons_js = (_STATIC_DIR / "js" / "icons.js").read_text(encoding="utf-8")
     interaction_timing_js = (_STATIC_DIR / "js" / "interaction_timing.js").read_text(encoding="utf-8")
     html = re.sub(r'<script src="/static/js/[^"]+"></script>\s*', "", html)
-    js_bundle = _script_tag("syndication", f"\n{interaction_timing_js}\n{i18n_js}\n{time_js}\n{api_endpoints_js}\n{icons_js}\n{appbar_js}\n{shared_ui_js}\n{kb_dialogs_js}\n{ingest_dialogs_js}\n{command_palette_js}\n{console_ui_js}\n{console_kb_js}\n{console_alias_correction_js}\n{console_document_merge_js}\n{console_layers_js}\n{doc_content_js}\n{doc_view_js}\n{synd_live_js}\n{synd_mention_js}\n{synd_compose_js}\n{ap_interactions_js}\n{translation_js}\n{synd_feeds_js}\n{synd_mediation_js}\n{synd_client_js}\n", linked)
+    js_bundle = _script_tag("syndication", f"\n{interaction_timing_js}\n{i18n_js}\n{time_js}\n{api_endpoints_js}\n{icons_js}\n{appbar_js}\n{shared_ui_js}\n{kb_dialogs_js}\n{ingest_dialogs_js}\n{command_palette_js}\n{console_ui_js}\n{scribe_timeline_js}\n{console_kb_js}\n{console_alias_correction_js}\n{console_document_merge_js}\n{console_layers_js}\n{doc_content_js}\n{doc_view_js}\n{synd_live_js}\n{synd_mention_js}\n{synd_compose_js}\n{ap_interactions_js}\n{translation_js}\n{synd_feeds_js}\n{synd_mediation_js}\n{synd_client_js}\n", linked)
     html = html.replace("</body>", f"{js_bundle}\n</body>", 1)
     return html
 

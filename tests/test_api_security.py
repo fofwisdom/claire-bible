@@ -262,6 +262,7 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         "/media/federation/{media_id}",
         "/media/federation/{media_id}/poster",
         "/media/remote/{url_hash}",
+        "/media/scribe/{media_id}",
         "/favicon.ico",
         "/favicon.svg",
         "/apple-touch-icon.png",
@@ -372,6 +373,13 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         "/api/syndication/dispatches",
         "/api/client-extraction/spec",
         "/reference",
+        "/api/accounts/search",
+        "/api/me/agents",
+        "/cases",
+        "/cases/{case_id}",
+        "/cases/{case_id}/digest",
+        "/timeline",
+        "/timeline/permissions",
     }
     read_post = {"/search", "/mcp", "/share", "/entities/{entity_id}/share", "/api/interaction-timing"}
     # SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Section 6.6 route review: ``write`` replaces ``collaborator``; presentations need ``owner``.
@@ -393,6 +401,11 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         "/api/client-extraction/sources/{document_id}/renew",
         "/api/client-extraction/sources/{document_id}/release",
         "/api/client-extraction/sources/{document_id}/submit",
+        "/cases",
+        "/cases/{case_id}/items",
+        "/timeline",
+        "/timeline/media",
+        "/timeline/{post_id}/react",
     }
     write_methods = {
         ("DELETE", "/share"),
@@ -405,6 +418,7 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         # PUBLISH_VIEW_AND_PREVIEW_DESIGN.md PV1: the preview of a publish has the callers of the publish.
         ("GET", "/api/federation/publish-preview"),
         ("HEAD", "/api/federation/publish-preview"),
+        ("PATCH", "/cases/{case_id}"),
     }
     owner_post = {
         "/api/auto-rule/dry-run",
@@ -432,6 +446,9 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         "/api/me/password",
         "/api/me/username",
         "/api/me/email",
+        "/api/me/agents",
+        "/members/bulk",
+        "/scribe-federation/terminate",
         "/api/v1/me/oauth/grants",
     }
     owner_methods = {
@@ -473,6 +490,9 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         ("GET", "/api/me/identities"),
         ("HEAD", "/api/me/identities"),
         ("DELETE", "/api/me/identities/oidc/{id}"),
+        ("PATCH", "/api/me/agents/{agent_id}"),
+        ("DELETE", "/api/me/agents/{agent_id}"),
+        ("DELETE", "/cases/{case_id}/items/{item_kind}/{item_id}"),
         *((method, "/api/v1/me/oauth/grants") for method in ("GET", "HEAD", "POST", "DELETE")),
         *((method, "/api/invites") for method in ("GET", "HEAD", "POST", "PATCH")),
         # 통합 콘솔 settings/ 영역 (D1–D3)
@@ -493,6 +513,7 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
                 "/settings/opml",
                 "/account/mcp",
                 "/account/webmcp",
+                "/account/agents",
                 "/account/telegram",
                 "/account/notifications",
                 "/support/bundles",

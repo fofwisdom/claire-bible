@@ -626,7 +626,198 @@
     });
   }
 
-  // POST /kb: label, knowledge_type (required), description, seed_entities (at most 20). The embedding model is the fixed model of the server: the request has no model field.
+  // Contributor search combobox + bulk Shared KB participant copy helper.
+  function mountContributorPicker(containerEl, opts) {
+    var o = opts || {};
+    var idPrefix = o.idPrefix || "kb-contrib-picker";
+    var selectedAccounts = [];
+    var selectedKbs = {};
+    var searchResults = [];
+    var activeIdx = -1;
+    var reqSeq = 0;
+    var timer = null;
+
+    containerEl.innerHTML =
+      '<div class="claire-panel-inner" data-contributor-picker="' + esc(idPrefix) + '">' +
+      '  <div class="console-card-head"><strong class="claire-field-label">' + esc(t("kb.dlg.contrib_section")) + '</strong><span class="claire-tag" data-contrib-count></span></div>' +
+      '  <div class="claire-field">' +
+      '    <label class="claire-field-label" for="' + esc(idPrefix) + '-search">' + esc(t("kb.dlg.contrib_search_label")) + "</label>" +
+      '    <div class="console-picker-wrap">' +
+      '      <input id="' + esc(idPrefix) + '-search" type="search" class="claire-input" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="' + esc(idPrefix) + '-listbox" aria-activedescendant="" autocomplete="off" spellcheck="false" placeholder="' + esc(t("kb.dlg.contrib_search_placeholder")) + '"/>' +
+      '      <ul id="' + esc(idPrefix) + '-listbox" class="console-picker-listbox" role="listbox" hidden></ul>' +
+      "    </div>" +
+      "  </div>" +
+      '  <ul class="claire-tags" data-contrib-chips role="list"></ul>' +
+      '  <div class="claire-field">' +
+      '    <label class="claire-field-label" for="' + esc(idPrefix) + '-role">' + esc(t("kb.dlg.contrib_role_label")) + "</label>" +
+      '    <select id="' + esc(idPrefix) + '-role" name="contributor_role" class="claire-select">' +
+      '      <option value="member" selected>' + esc(t("kb.dlg.contrib_role_member")) + "</option>" +
+      '      <option value="collaborator">' + esc(t("kb.dlg.contrib_role_collaborator")) + "</option>" +
+      "    </select>" +
+      "  </div>" +
+      '  <div class="claire-field">' +
+      '    <span class="claire-field-label">' + esc(t("kb.dlg.contrib_copy_label")) + "</span>" +
+      '    <p class="claire-hint">' + esc(t("kb.dlg.contrib_copy_hint")) + "</p>" +
+      '    <div data-copy-kb-list><p class="claire-hint">' + esc(t("kb.ui.loading")) + "</p></div>" +
+      "  </div>" +
+      "</div>";
+
+    var searchInput = containerEl.querySelector("#" + idPrefix + "-search");
+    var listbox = containerEl.querySelector("#" + idPrefix + "-listbox");
+    var chipsEl = containerEl.querySelector("[data-contrib-chips]");
+    var countEl = containerEl.querySelector("[data-contrib-count]");
+    var roleSel = containerEl.querySelector("#" + idPrefix + "-role");
+    var copyListEl = containerEl.querySelector("[data-copy-kb-list]");
+
+    function updateCount() {
+      var total = selectedAccounts.length + Object.keys(selectedKbs).length;
+      if (countEl) {
+        countEl.textContent = t("kb.dlg.contrib_queued_count", { count: total });
+      }
+    }
+
+    function renderChips() {
+      updateCount();
+      if (!selectedAccounts.length) {
+        chipsEl.replaceChildren();
+        return;
+      }
+      chipsEl.innerHTML = selectedAccounts.map(function (acc, idx) {
+        var label = acc.display_name || acc.username || acc.account;
+        var handle = acc.username ? " @" + acc.username : "";
+        return '<li class="claire-tag" data-contrib-account="' + esc(acc.account) + '">' +
+          "<strong>" + esc(label) + "</strong>" +
+          (handle ? ' <span class="claire-hint">' + esc(handle) + "</span>" : "") +
+          ' <button type="button" class="console-seed-chip-remove" data-contrib-rm="' + idx + '" aria-label="' + esc(t("kb.dlg.contrib_remove", { name: label })) + '">✕</button>' +
+          "</li>";
+      }).join("");
+    }
+
+    function closeList() {
+      listbox.hidden = true;
+      searchInput.setAttribute("aria-expanded", "false");
+      searchInput.setAttribute("aria-activedescendant", "");
+      activeIdx = -1;
+    }
+
+    function renderListbox() {
+      if (!searchResults.length) {
+        listbox.innerHTML = '<li class="console-picker-option" aria-disabled="true">' + esc(t("kb.dlg.contrib_search_empty")) + "</li>";
+        activeIdx = -1;
+        searchInput.setAttribute("aria-activedescendant", "");
+        return;
+      }
+      listbox.innerHTML = searchResults.map(function (acc, idx) {
+        var selected = idx === activeIdx;
+        var label = acc.display_name || acc.username || acc.account;
+        var meta = (acc.username ? "@" + acc.username + " · " : "") + acc.account;
+        return '<li id="' + esc(idPrefix) + '-opt-' + idx + '" class="console-picker-option" role="option" data-contrib-opt="' + idx + '" aria-selected="' + (selected ? "true" : "false") + '">' +
+          "<strong>" + esc(label) + '</strong> <span class="claire-hint">' + esc(meta) + "</span></li>";
+      }).join("");
+      searchInput.setAttribute("aria-activedescendant", activeIdx >= 0 ? (idPrefix + "-opt-" + activeIdx) : "");
+    }
+
+    function pickOption(idx) {
+      var item = searchResults[idx];
+      if (!item) return;
+      if (!selectedAccounts.some(function (x) { return String(x.account) === String(item.account); })) {
+        selectedAccounts.push(item);
+        renderChips();
+      }
+      searchInput.value = "";
+      closeList();
+    }
+
+    function runSearch(q) {
+      var seq = ++reqSeq;
+      ui().request("/api/accounts/search?q=" + encodeURIComponent(String(q || "").trim()) + "&limit=20").then(function (res) {
+        if (seq !== reqSeq) return;
+        searchResults = (res.ok && res.data && Array.isArray(res.data.items)) ? res.data.items : [];
+        activeIdx = searchResults.length ? 0 : -1;
+        renderListbox();
+        listbox.hidden = false;
+        searchInput.setAttribute("aria-expanded", "true");
+      });
+    }
+
+    searchInput.addEventListener("focus", function () {
+      runSearch(searchInput.value.trim());
+    });
+    searchInput.addEventListener("input", function () {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(function () { runSearch(searchInput.value.trim()); }, 160);
+    });
+    searchInput.addEventListener("keydown", function (ev) {
+      if (ev.isComposing || ev.keyCode === 229) return;
+      if (ev.key === "ArrowDown" && searchResults.length) {
+        ev.preventDefault();
+        activeIdx = activeIdx < searchResults.length - 1 ? activeIdx + 1 : 0;
+        renderListbox();
+      } else if (ev.key === "ArrowUp" && searchResults.length) {
+        ev.preventDefault();
+        activeIdx = activeIdx > 0 ? activeIdx - 1 : searchResults.length - 1;
+        renderListbox();
+      } else if (ev.key === "Escape") {
+        closeList();
+      } else if (ev.key === "Enter") {
+        if (!listbox.hidden && activeIdx >= 0 && searchResults[activeIdx]) {
+          ev.preventDefault();
+          pickOption(activeIdx);
+        }
+      }
+    });
+    listbox.addEventListener("mousedown", function (ev) {
+      var opt = ev.target && ev.target.closest ? ev.target.closest("[data-contrib-opt]") : null;
+      if (!opt) return;
+      ev.preventDefault();
+      pickOption(Number(opt.getAttribute("data-contrib-opt")));
+    });
+    chipsEl.addEventListener("click", function (ev) {
+      var rm = ev.target && ev.target.closest ? ev.target.closest("[data-contrib-rm]") : null;
+      if (!rm) return;
+      var idx = Number(rm.getAttribute("data-contrib-rm"));
+      if (idx >= 0 && idx < selectedAccounts.length) {
+        selectedAccounts.splice(idx, 1);
+        renderChips();
+      }
+    });
+    searchInput.addEventListener("blur", function () {
+      setTimeout(closeList, 150);
+    });
+
+    ui().request("/kb").then(function (res) {
+      var items = ((res.ok && res.data && res.data.knowledge_bases) || []).filter(function (k) {
+        return !k.is_personal && String(k.number) !== String(o.excludeKbNumber || "");
+      });
+      if (!items.length) {
+        copyListEl.innerHTML = '<p class="claire-hint">' + esc(t("kb.dlg.contrib_copy_none")) + "</p>";
+        return;
+      }
+      copyListEl.innerHTML = '<div class="claire-panel-inner" style="max-height:140px;overflow:auto">' + items.map(function (kb) {
+        return '<label class="claire-srow" style="justify-content:flex-start;gap:8px">' +
+          '<input type="checkbox" data-copy-kb="' + esc(kb.number) + '"/>' +
+          '<span class="claire-srow-info"><strong>' + esc(kb.label || kb.number) + '</strong> <code class="pref-mono">' + esc(kb.number) + "</code></span>" +
+          "</label>";
+      }).join("") + "</div>";
+      copyListEl.addEventListener("change", function (ev) {
+        var cb = ev.target && ev.target.closest ? ev.target.closest("[data-copy-kb]") : null;
+        if (!cb) return;
+        var num = cb.getAttribute("data-copy-kb");
+        if (cb.checked) selectedKbs[num] = true;
+        else delete selectedKbs[num];
+        updateCount();
+      });
+    });
+
+    renderChips();
+    return {
+      getContributorAccounts: function () { return selectedAccounts.map(function (x) { return String(x.account); }); },
+      getCopyKbNumbers: function () { return Object.keys(selectedKbs); },
+      getRole: function () { return roleSel ? roleSel.value : "member"; }
+    };
+  }
+
+  // POST /kb: label, knowledge_type (required), description, seed_entities (at most 20), contributor_accounts, copy_members_from_kbs, contributor_role, scribe_federation, scribe_note_visibility, scribe_federation_scope.
   function openCreateKbDialog(opts) {
     var box = document.createElement("form");
     box.className = "claire-panel-inner";
@@ -650,9 +841,40 @@
       '  <textarea id="newkb-desc" name="description" class="claire-textarea" maxlength="400"></textarea>' +
       "</div>" +
       '<div id="newkb-seeds-host"></div>' +
+      '<div id="newkb-contrib-host"></div>' +
+      '<div class="claire-panel-inner" id="newkb-scribe-section">' +
+      '  <div class="pref-row">' +
+      '    <div class="pref-row-label">' +
+      '      <label for="newkb-scribe-switch"><strong>' + esc(t("kb.dlg.scribe_enable")) + "</strong></label>" +
+      '      <span>' + esc(t("kb.dlg.scribe_enable_desc")) + "</span>" +
+      "    </div>" +
+      '    <input id="newkb-scribe-switch" name="scribe_federation" type="checkbox" switch/>' +
+      "  </div>" +
+      '  <div id="newkb-scribe-options" class="claire-panel-inner" hidden>' +
+      '    <div class="claire-field">' +
+      '      <label class="claire-field-label" for="newkb-scribe-vis">' + esc(t("kb.dlg.scribe_vis_label")) + "</label>" +
+      '      <select id="newkb-scribe-vis" name="scribe_note_visibility" class="claire-select">' +
+      '        <option value="">' + esc(t("kb.dlg.scribe_vis_unset")) + "</option>" +
+      '        <option value="public">' + esc(t("kb.dlg.scribe_vis_public")) + "</option>" +
+      '        <option value="unlisted">' + esc(t("kb.dlg.scribe_vis_unlisted")) + "</option>" +
+      '        <option value="followers">' + esc(t("kb.dlg.scribe_vis_followers")) + "</option>" +
+      '        <option value="kb">' + esc(t("kb.dlg.scribe_vis_kb")) + "</option>" +
+      "      </select>" +
+      "    </div>" +
+      '    <div class="claire-field">' +
+      '      <label class="claire-field-label" for="newkb-scribe-scope">' + esc(t("kb.dlg.scribe_scope_label")) + "</label>" +
+      '      <select id="newkb-scribe-scope" name="scribe_federation_scope" class="claire-select">' +
+      '        <option value="local_only" selected>' + esc(t("kb.dlg.scribe_scope_local_only")) + "</option>" +
+      '        <option value="external_allowed">' + esc(t("kb.dlg.scribe_scope_external_allowed")) + "</option>" +
+      "      </select>" +
+      "    </div>" +
+      '    <div class="claire-note warn"><span>' + esc(t("kb.dlg.scribe_warn")) + "</span></div>" +
+      "  </div>" +
+      "</div>" +
       '<div id="newkb-form-err" class="claire-note warn" hidden></div>';
 
     var seedPicker = null;
+    var contribPicker = null;
     return ui().openDialog({
       title: t("kb.dlg.create_title"),
       icon: "plus",
@@ -714,6 +936,14 @@
           },
           labels: seedPickerLabels()
         });
+        contribPicker = mountContributorPicker(box.querySelector("#newkb-contrib-host"), { idPrefix: "newkb-contrib" });
+        var scribeSwitch = box.querySelector("#newkb-scribe-switch");
+        var scribeOpts = box.querySelector("#newkb-scribe-options");
+        if (scribeSwitch && scribeOpts) {
+          scribeSwitch.addEventListener("change", function () {
+            scribeOpts.hidden = !scribeSwitch.checked;
+          });
+        }
         loadExisting();
         box.querySelectorAll('input[name="knowledge_type"]').forEach(function (input) { input.addEventListener("change", loadExisting); });
         box.querySelector("#newkb-label").addEventListener("input", loadExistingSoon);
@@ -734,6 +964,21 @@
           description: box.querySelector("#newkb-desc").value.trim()
         };
         if (seeds.length) payload.seed_entities = seeds;
+        if (contribPicker) {
+          var accounts = contribPicker.getContributorAccounts();
+          var copyKbs = contribPicker.getCopyKbNumbers();
+          if (accounts.length) payload.contributor_accounts = accounts;
+          if (copyKbs.length) payload.copy_members_from_kbs = copyKbs;
+          if (accounts.length || copyKbs.length) payload.contributor_role = contribPicker.getRole();
+        }
+        var scribeSwitch = box.querySelector("#newkb-scribe-switch");
+        if (scribeSwitch && scribeSwitch.checked) {
+          payload.scribe_federation = true;
+          var visEl = box.querySelector("#newkb-scribe-vis");
+          var scopeEl = box.querySelector("#newkb-scribe-scope");
+          if (visEl && visEl.value) payload.scribe_note_visibility = visEl.value;
+          if (scopeEl && scopeEl.value) payload.scribe_federation_scope = scopeEl.value;
+        }
         return ui().request("/kb", { method: "POST", body: payload }).then(function (res) {
           var errBox = box.querySelector("#newkb-form-err");
           if (!res.ok || !res.data || !res.data.knowledge_base) {
@@ -1076,6 +1321,7 @@
     kbActionsHtml: kbActionsHtml,
     kbMembershipNoteHtml: kbMembershipNoteHtml,
     bindKbActions: bindKbActions,
+    mountContributorPicker: mountContributorPicker,
     openNoThemePicker: openNoThemePicker,
     openContribPreview: openContribPreview,
     openCreateKbDialog: openCreateKbDialog,

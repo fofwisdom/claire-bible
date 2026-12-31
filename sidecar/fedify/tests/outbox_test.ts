@@ -587,3 +587,97 @@ Deno.test("move outbox task delivers DID-signed Move activity to followers and r
     restore();
   }
 });
+
+Deno.test("scriptorium scribe tasks honor local_only vs external_allowed scope and kb termination emits Update(Group)", async () => {
+  const { fake, sidecar, deliveries, setTasks, setAck, restore } = setup();
+  try {
+    const scriptoriumNote = {
+      ...fixture("note").response,
+      public_id: "816412345678901290",
+      actor_public_id: "scriptorium",
+      content: "<p>New contribution</p>",
+      url: `${ORIGIN}/silvercord/share90`,
+      portable_did: null,
+      portable_path: null,
+      visibility: "public",
+      target_kb_iri: null,
+    };
+    fake.overrides.set(`GET ${PREFIX}/notes/816412345678901290`, { status: 200, response: scriptoriumNote });
+    fake.overrides.set(`GET ${PREFIX}/actors/scriptorium/keys`, { status: 200, response: { ...fixture("actor_keys").response, public_id: "scriptorium" } });
+    // Local-only scope excludes remote network delivery even if a remote follower appears in input.
+    fake.overrides.set(`GET ${PREFIX}/scribe-delivery/816412345678901290`, {
+      status: 200,
+      response: {
+        kind: "scribe_entry",
+        federation_scope: "local_only",
+        scribe_state: "active",
+        visibility: "public",
+        kb_number: "916412345678901234",
+        kb_actor_iri: `${ORIGIN}/ap/kb/916412345678901234`,
+        followers: [{ actor_iri: "https://remote.example/users/u1", inbox_iri: "https://remote.example/users/u1/inbox", shared_inbox_iri: "https://remote.example/inbox" }],
+      },
+    });
+    setTasks([{ id: 91, kind: "create", actor_public_id: "scriptorium", object_public_id: "816412345678901290", created_at: 1800000400.0, lease_until: 1800000700.0 }]);
+    setAck(91, "handed_off");
+    assert.equal(await sidecar.processOutboxTasks(), 1);
+    assert.equal(deliveries.length, 0);
+    assert.ok(fake.acks.includes("91 handed_off null"));
+
+    // External-allowed delivers Create(Note) to external follower inboxes.
+    fake.overrides.set(`GET ${PREFIX}/scribe-delivery/816412345678901290`, {
+      status: 200,
+      response: {
+        kind: "scribe_entry",
+        federation_scope: "external_allowed",
+        scribe_state: "active",
+        visibility: "public",
+        kb_number: "916412345678901234",
+        kb_actor_iri: `${ORIGIN}/ap/kb/916412345678901234`,
+        followers: [{ actor_iri: "https://remote.example/users/u1", inbox_iri: "https://remote.example/users/u1/inbox", shared_inbox_iri: "https://remote.example/inbox" }],
+      },
+    });
+    setTasks([{ id: 92, kind: "create", actor_public_id: "scriptorium", object_public_id: "816412345678901290", created_at: 1800000410.0, lease_until: 1800000700.0 }]);
+    setAck(92, "handed_off");
+    assert.equal(await sidecar.processOutboxTasks(), 1);
+    assert.equal(deliveries.length, 1);
+    assert.equal(deliveries[0].body.type, "Create");
+    assert.equal(deliveries[0].body.actor, `${ORIGIN}/ap/actors/scriptorium`);
+
+    // KB termination update_actor task sends signed Update(Group) to followers.
+    const kbNum = "72057594037927936";
+    fake.overrides.set(`GET ${PREFIX}/knowledge-kb-actors/${kbNum}`, {
+      status: 200,
+      response: {
+        document: {
+          "@context": "https://www.w3.org/ns/activitystreams",
+          id: `${ORIGIN}/ap/kb/${kbNum}`,
+          type: "Group",
+          preferredUsername: `kb-${kbNum}`,
+          inbox: `${ORIGIN}/ap/kb/${kbNum}/inbox`,
+        },
+      },
+    });
+    fake.overrides.set(`GET ${PREFIX}/knowledge-kb-actors/${kbNum}/keys`, { status: 200, response: { ...fixture("actor_keys").response, public_id: `kb:${kbNum}` } });
+    fake.overrides.set(`GET ${PREFIX}/scribe-delivery/${encodeURIComponent(`kb:${kbNum}`)}`, {
+      status: 200,
+      response: {
+        kind: "scribe_entry",
+        federation_scope: "external_allowed",
+        scribe_state: "terminated",
+        visibility: "public",
+        kb_number: kbNum,
+        kb_actor_iri: `${ORIGIN}/ap/kb/${kbNum}`,
+        followers: [{ actor_iri: "https://remote.example/users/u1", inbox_iri: "https://remote.example/users/u1/inbox", shared_inbox_iri: "https://remote.example/inbox" }],
+      },
+    });
+    setTasks([{ id: 93, kind: "update_actor", actor_public_id: `kb:${kbNum}`, object_public_id: null, created_at: 1800000420.0, lease_until: 1800000700.0 }]);
+    setAck(93, "handed_off");
+    assert.equal(await sidecar.processOutboxTasks(), 1);
+    assert.equal(deliveries.length, 2);
+    assert.equal(deliveries[1].body.type, "Update");
+    assert.equal(deliveries[1].body.actor, `${ORIGIN}/ap/kb/${kbNum}`);
+    assert.equal((deliveries[1].body.object as Record<string, unknown>)["claire:scribeFederationState"], "terminated");
+  } finally {
+    restore();
+  }
+});

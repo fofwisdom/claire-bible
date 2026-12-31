@@ -222,6 +222,12 @@ def _contribution_view(
             "kb_score": kb_score,
         }
 
+    case_public_id_raw = row["case_public_id"] if "case_public_id" in row else None
+    if case_public_id_raw is None:
+        case_row = conn.execute("SELECT case_public_id FROM kb_contributions WHERE public_id = ?", (int(row["public_id"]),)).fetchone()
+        if case_row is not None:
+            case_public_id_raw = case_row["case_public_id"] if hasattr(case_row, "keys") else case_row[0]
+    case_number = ids.format_public_id(int(case_public_id_raw)) if case_public_id_raw is not None else None
     return ContributionSummary(
         number=ids.format_public_id(int(row["public_id"])),
         document_id=str(row["document_id"]) if row["document_id"] is not None else None,
@@ -242,6 +248,7 @@ def _contribution_view(
         contributor_reputation=rep_summary,
         review_help=review_help_data,
         worldview_projection=_document_worldview_projection(conn, row["document_id"]),
+        case_number=case_number,
     )
 
 
@@ -390,6 +397,7 @@ def build_collaboration_handlers(ctx: V1Context) -> dict[str, Any]:
                         contributor_account_id=account_id,
                         approved=approved,
                         pending=pending,
+                        case_id=body.case_id,
                     )
                 except contributions.ContributionError as exc:
                     conn.rollback()

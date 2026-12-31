@@ -365,6 +365,8 @@ def test_console_static_sources_have_no_legacy_switch_error_var_or_fake_cards() 
         ROOT / "src" / "bible" / "static" / "js" / "manage_panels.js",
         ROOT / "src" / "bible" / "static" / "js" / "console_graph.js",
         ROOT / "src" / "bible" / "static" / "js" / "console_alias_correction.js",
+        ROOT / "src" / "bible" / "static" / "js" / "console_agents.js",
+        ROOT / "src" / "bible" / "static" / "js" / "scribe_timeline.js",
     ]
     partial_files = sorted((ROOT / "src" / "claire" / "api" / "templates" / "partials" / "settings_syndication").glob("*.html"))
     assert partial_files, "Expected syndication partial templates"

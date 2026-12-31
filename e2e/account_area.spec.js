@@ -26,7 +26,7 @@ test('retired compatibility paths return 404, and the provider and MCP pages hav
   const groups = await page.locator('#console-sidebar .console-nav-group').evaluateAll((els) => els.map((el) => el.getAttribute('data-nav-group')));
   expect(groups.slice(0, 4)).toEqual(['workspace', 'ai', 'kb', 'syndication']);
   const aiLinks = await page.locator('#console-grp-ai a').evaluateAll((els) => els.map((el) => new URL(el.href).pathname));
-  expect(aiLinks).toEqual(['/account/providers', '/account/mcp', '/account/webmcp']);
+  expect(aiLinks).toEqual(['/account/providers', '/account/mcp', '/account/webmcp', '/account/agents']);
 
   // Each ingest selects its extraction mode in the ingest dialog (AED4-rev): the provider page has no mode control, and the MCP guide has two steps and no mode row.
   await expect(page.locator('#settings-extraction-mode')).toHaveCount(0);

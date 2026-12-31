@@ -892,7 +892,7 @@
     var embedded = !!(bs && bs.embedded_in_syndication);
     var currentNum = String((bs && bs.kb_number) || "");
     var isAdmin = !!(bs && bs.is_admin);
-    var manageTabs = ["queue", "content", "curate", "layers", "merge", "people", "settings", "log"];
+    var manageTabs = ["queue", "cases", "content", "curate", "layers", "merge", "people", "settings", "log"];
     var activeTab = resolveInitialManageTab(manageTabs, bs);
     var selectedPending = null;
     var selectedSource = "";
@@ -1214,6 +1214,7 @@
 
       var tabs = [
         { id: "queue", label: t("console.js.kb.tab_queue"), badge: pending.length, icon: "inbox", html: queue },
+        { id: "cases", label: t("console.js.kb.tab_cases"), icon: "briefcase", html: '<div id="kb-cases-scribe-host" class="console-host"><p class="hint claire-hint">' + esc(t("kb.ui.loading")) + "</p></div>" },
         { id: "content", label: t("console.js.kb.tab_content"), icon: "doc", html: content }
       ];
       if (!archived) tabs.push({ id: "curate", label: t("console.js.kb.tab_curate"), icon: "puzzle", html: '<div id="kb-curate-host" class="console-host"><p class="hint claire-hint">' + esc(t("kb.ui.loading")) + "</p></div>" });
@@ -1259,6 +1260,23 @@
           '<button type="button" class="pref-btn claire-btn sec" id="kb-archive-btn">' + esc(t(archived ? "console.js.kb.settings_unarchive" : "console.js.kb.settings_archive")) + "</button>" +
           (isAdmin ? '<button type="button" class="pref-btn pref-btn-danger claire-btn danger" id="kb-delete-btn">' + esc(t("console.js.kb.settings_delete")) + "</button>" : "") +
           "</div></form>";
+        var scribeState = kb.scribe_federation_state || "disabled";
+        var scribeTone = scribeState === "active" ? "ok" : (scribeState === "terminated" ? "danger" : "neutral");
+        var scribeStateText = t("console.js.kb.scribe_state_" + scribeState);
+        settings += '<section class="console-subcard claire-card no-split" id="kb-scribe-settings-card">' +
+          '<div class="console-card-head claire-card-head"><h2>' + ui().icon("globe") + " " + esc(t("console.js.kb.scribe_status_title")) + "</h2>" +
+          '<span class="pref-pill" data-tone="' + scribeTone + '" id="kb-scribe-state-pill">' + esc(scribeStateText) + "</span></div>" +
+          '<dl class="console-kv claire-kv">' +
+          "<dt>" + esc(t("kb.dlg.scribe_vis_label")) + "</dt><dd>" + esc(kb.scribe_note_visibility || "—") + "</dd>" +
+          "<dt>" + esc(t("kb.dlg.scribe_scope_label")) + "</dt><dd>" + esc(kb.scribe_federation_scope || "local_only") + "</dd>" +
+          "</dl>" +
+          (scribeState === "active"
+            ? '<div class="scribe-danger-band">' +
+              '<span>' + esc(t("kb.dlg.scribe_warn")) + "</span>" +
+              '<button type="button" class="pref-btn pref-btn-danger claire-btn danger" id="kb-scribe-terminate-btn">' + ui().icon("archive") + " " + esc(t("console.js.kb.scribe_terminate_btn")) + "</button>" +
+              "</div>"
+            : (scribeState === "terminated" ? '<div class="claire-note danger"><span>' + esc(t("scribe.terminated_banner")) + "</span></div>" : "")) +
+          "</section>";
         settings += '<section class="console-subcard claire-card no-split" id="kb-auto-denials-card"><div class="console-card-head claire-card-head"><h2>' + ui().icon("users") + " " + esc(t("console.js.kb.auto_denials_card")) + "</h2></div>" +
           '<p class="hint claire-hint">' + esc(t("console.js.kb.auto_denials_hint")) + "</p>" +
           '<div id="kb-auto-denials-list"><p class="hint claire-hint">' + esc(t("kb.ui.loading")) + "</p></div></section>";
@@ -1270,6 +1288,15 @@
         // The alias correction cases of this knowledge base (design Section 11.1): in this tab, with the data bundle.
         settings += aliasSlot(ALIAS_SHARED);
 
+        if (!archived) {
+          people += '<section class="console-subcard claire-card no-split" id="kb-bulk-add-card">' +
+            '<div class="console-card-head claire-card-head"><h2>' + ui().icon("user-plus") + " " + esc(t("console.js.kb.bulk_add_title")) + "</h2></div>" +
+            '<p class="hint claire-hint">' + esc(t("console.js.kb.bulk_add_hint")) + "</p>" +
+            '<div id="kb-bulk-contrib-picker"></div>' +
+            '<div class="console-actions claire-actions"><button type="button" class="pref-btn pref-btn-accent claire-btn pri" id="kb-bulk-add-submit">' + esc(t("console.js.kb.bulk_add_submit")) + "</button></div>" +
+            '<p class="result" id="kb-bulk-add-result" role="status" aria-live="polite"></p>' +
+            "</section>";
+        }
         // Collaborators of other servers (federation design Section 12.2): GET /kb/{number}/remote-collaborators; a grant has a term of 6 months, and Revoke ends it at once. The changes need a recent sign-in.
         people += '<section class="console-subcard claire-card no-split" id="kb-remote-collab-host"><h2>' + ui().icon("globe") + " " + esc(t("console.js.kb.remote_collab_card")) + "</h2>" +
           '<p class="hint claire-hint">' + esc(t("console.js.kb.remote_collab_hint")) + "</p>" +
@@ -1633,6 +1660,53 @@
           }
         });
       });
+      var scribeTermBtn = host.querySelector("#kb-scribe-terminate-btn");
+      if (scribeTermBtn && root.ClaireScribeTimeline && typeof root.ClaireScribeTimeline.openTerminateScribeDialog === "function") {
+        scribeTermBtn.addEventListener("click", function () {
+          root.ClaireScribeTimeline.openTerminateScribeDialog({
+            kbNumber: currentNum,
+            kbLabel: view.kb.label,
+            onTerminated: function () { load(); }
+          });
+        });
+      }
+      var bulkHost = host.querySelector("#kb-bulk-contrib-picker");
+      var bulkCtrl = null;
+      if (bulkHost && dlgs() && typeof dlgs().mountContributorPicker === "function") {
+        bulkCtrl = dlgs().mountContributorPicker(bulkHost, { idPrefix: "kb-bulk-contrib", excludeKbNumber: currentNum });
+      }
+      var bulkBtn = host.querySelector("#kb-bulk-add-submit");
+      if (bulkBtn && bulkCtrl) {
+        bulkBtn.addEventListener("click", function () {
+          var accounts = bulkCtrl.getContributorAccounts();
+          var copyKbs = bulkCtrl.getCopyKbNumbers();
+          if (!accounts.length && !copyKbs.length) return;
+          bulkBtn.disabled = true;
+          ui().request(kbUrl(currentNum, "members/bulk"), {
+            method: "POST",
+            body: { contributor_accounts: accounts, copy_members_from_kbs: copyKbs, role: bulkCtrl.getRole() }
+          }).then(function (r) {
+            bulkBtn.disabled = false;
+            if (!r.ok) { fail(r); return; }
+            var d = r.data || {};
+            ui().toast(t("console.js.kb.bulk_add_done", {
+              added: (d.added || []).length,
+              updated: (d.updated || []).length,
+              skipped: (d.skipped || []).length
+            }), "ok");
+            load();
+          });
+        });
+      }
+      var casesScribeHost = host.querySelector("#kb-cases-scribe-host");
+      if (casesScribeHost && root.ClaireScribeTimeline && typeof root.ClaireScribeTimeline.mount === "function") {
+        root.ClaireScribeTimeline.mount(casesScribeHost, {
+          kbNumber: currentNum,
+          kb: view.kb,
+          wrapCard: true,
+          onStateChanged: function () { load(); }
+        });
+      }
       var bundleBtn = host.querySelector("#kb-bundle-btn");
       if (bundleBtn) bundleBtn.addEventListener("click", function () {
         var box = host.querySelector("#kb-bundle-result");

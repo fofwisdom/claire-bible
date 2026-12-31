@@ -74,7 +74,8 @@ SYSTEM = {
     "/icon", "/font", "/fonts/NotoSansKR-Regular.woff2", "/fonts/NotoSansKR-Bold.woff2",
     "/fonts/NotoSerifKR-Regular.woff2", "/fonts/NotoSerifKR-Bold.woff2", "/fonts/D2Coding.woff2",
     "/fonts/D2CodingBold.woff2", "/silvercord/{token}", "/silvercord/{token}/graph", "/silvercord/{token}/workspace", "/silvercord/{token}/raw", "/silvercord/{token}/export/{format}", "/silvercord/{token}/renditions/{template}", "/silvercord/{token}/renditions/remote/{key}", "/silvercord/{token}/opinions", "/silvercord/{token}/renditions/{template}/opinions", "/silvercord/{token}/opinions/{key}", "/silvercord/{token}/renditions/{template}/opinions/{key}", "/silvercord/{token}/renditions/remote/{key}/opinions", "/silvercord/{token}/renditions/remote/{rkey}/opinions/{key}", "/entity/{token}", "/p/presentation", "/image", "/images/{filename:path}",
-    "/p/images/{filename:path}", "/media/federation/{media_id}", "/media/federation/{media_id}/poster", "/static/locales/{path:path}", "/static/{path:path}", "/reference", "/openapi/v1.json", "/openapi/account.json", "/openapi/admin.json", "/openapi.yaml",
+    "/p/images/{filename:path}", "/media/federation/{media_id}", "/media/federation/{media_id}/poster", "/media/scribe/{media_id}", "/static/locales/{path:path}", "/static/{path:path}", "/reference", "/openapi/v1.json", "/openapi/account.json", "/openapi/admin.json", "/openapi.yaml",
+    "/api/accounts/search", "/api/me/agents", "/api/me/agents/{agent_id}",
     *(spec.path for spec in V1_ROUTE_SPECS),
     # The Mastodon-compatible client API (unit FNU5): system routes, the token check is in the handler.
     *(path for _method, path in MASTODON_API_ROUTE_KEYS),
@@ -111,7 +112,7 @@ SYSTEM = {
     # The laboratory (LABORATORY_DESIGN.md): the server administrator only.
     "/laboratory", "/laboratory/measurements", "/laboratory/shadows", "/api/admin/laboratory/runs", "/api/admin/laboratory/runs/{run_id}", "/api/admin/laboratory/stt-hints", "/api/admin/laboratory/decisions-shadow",
     "/admin/plugins", "/api/admin/plugins", "/api/admin/plugins/{id}",
-    "/account/telegram", "/account/notifications", "/account/backups", "/account/federation",
+    "/account/telegram", "/account/notifications", "/account/backups", "/account/federation", "/account/agents",
     "/support/bundles",
     # The steps of one document and the AI of each step, for each account.
     "/support/pipeline",

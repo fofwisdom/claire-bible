@@ -6,6 +6,8 @@ Starlette는 라우팅/응답 계층만 담당하고 Uvicorn은 단일 worker로
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import contextvars
 import dataclasses
 from dataclasses import replace
@@ -26,7 +28,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode, urlsplit
 
+from pydantic import ValidationError
 from starlette.applications import Starlette
+from starlette.datastructures import UploadFile
 from starlette.exceptions import HTTPException
 from starlette.middleware import Middleware
 from starlette.requests import Request
@@ -56,13 +60,16 @@ from ..ingest.report_json import report_to_dict
 from ..ingest.service import IngestService, IngestServicePool
 from ..core.secret_scrub import install_log_scrubber, scrub_exception, scrub_text
 from ..collaboration import contributions
+from ..collaboration import cases
 from ..collaboration import theme_judgement
 from ..collaboration import reputation
 from ..collaboration import auto_contribution
 from ..collaboration import worldview
 from ..notifications import events as notification_events
 from ..accounts import kb_access
+from ..store import kb_cases
 from ..store import permalinks
+from ..store.media import MediaStoreError, get_media_store
 from .activitypub_accept import prefers_activitypub
 from ..store import document_renditions as renditions_store
 from ..federation import remote_renditions
@@ -125,11 +132,14 @@ from .security import (
     LargePayloadBusy,
     LargePayloadGuard,
     WebRuntimeConfig,
+    _validate_oauth_token,
+    _validate_session,
     lookup_route_rule,
     read_json_body,
     read_session_cookie,
     request_auth_scope,
     request_id,
+    request_origin_kind,
     resolve_optional_session_principal,
     step_up_response,
     wrap_listeners,
@@ -1854,8 +1864,8 @@ def create_app(
 
     # Knowledge base lifecycle (SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Section 10.1). The body field and its type of each setting. A field with another name is unknown and is ignored (CT23).
     _KB_TEXT_FIELDS = ("label", "description", "ga_measurement_id")
-    _KB_BOOL_FIELDS = ("is_public", "presentation_enabled")
-    _KB_SHARED_FIELDS = ("join_policy", "knowledge_type", "state")
+    _KB_BOOL_FIELDS = ("is_public", "presentation_enabled", "scribe_federation")
+    _KB_SHARED_FIELDS = ("join_policy", "knowledge_type", "state", "scribe_note_visibility", "scribe_federation_scope")
 
     def _kb_settings_from_body(body: dict[str, Any]) -> dict[str, Any]:
         """The settings of a request body, with the types checked. A wrong type gets 400 with the name of the field."""
@@ -1864,6 +1874,9 @@ def create_app(
         values: dict[str, Any] = {}
         for name in (*_KB_TEXT_FIELDS, *_KB_SHARED_FIELDS):
             if name in body:
+                if name == "scribe_note_visibility" and body[name] is None:
+                    values[name] = None
+                    continue
                 if not isinstance(body[name], str):
                     raise HTTPException(status_code=400, detail=f"{name}_invalid")
                 values[name] = body[name]
@@ -1876,12 +1889,13 @@ def create_app(
             values["seed_entities"] = body["seed_entities"]
         return values
 
-    async def kb_create_route(request: Request) -> JSONResponse:
-        """``POST /kb``: each active account makes shared knowledge bases, without a limit (CT3). The founder selects the knowledge type (required, CT12), can give seed entities, and becomes the first moderator (CT8)."""
+    async def kb_create_route(request: Request) -> Response:
+        """``POST /kb``: each active account makes shared knowledge bases, without a limit (CT3). The founder selects the knowledge type (required, CT12), can give seed entities, initial contributors, and Scribe Federation options, and becomes the first moderator (CT8)."""
         principal = request_principal(request)
         if principal.account_id is None:
             raise HTTPException(status_code=401, detail="authentication required")
-        values = _kb_settings_from_body(await _json_object(request))
+        raw_body = await _json_object(request)
+        values = _kb_settings_from_body(raw_body)
         if values.get("presentation_enabled") is True:
             raise HTTPException(status_code=400, detail="presentation_sealed")
         label = str(values.get("label") or "").strip()
@@ -1893,6 +1907,21 @@ def create_app(
             if name in values:
                 # A new shared knowledge base is ``active`` with the join policy ``approval`` (design Section 10.1). The settings route changes them.
                 raise HTTPException(status_code=400, detail=f"{name}_not_at_create")
+        if values.get("is_public", True) is False:
+            raise HTTPException(status_code=400, detail="a shared knowledge base is always public")
+        contributor_accounts = raw_body.get("contributor_accounts")
+        if contributor_accounts is not None and (not isinstance(contributor_accounts, list) or not all(isinstance(x, str) for x in contributor_accounts)):
+            raise HTTPException(status_code=400, detail="contributor_accounts_invalid")
+        copy_members_from_kbs = raw_body.get("copy_members_from_kbs")
+        if copy_members_from_kbs is not None and (not isinstance(copy_members_from_kbs, list) or not all(isinstance(x, str) for x in copy_members_from_kbs)):
+            raise HTTPException(status_code=400, detail="copy_members_from_kbs_invalid")
+        contributor_role = raw_body.get("contributor_role", "member")
+        if not isinstance(contributor_role, str) or contributor_role not in ("member", "collaborator"):
+            raise HTTPException(status_code=400, detail="contributor_role_invalid")
+        if contributor_role == "collaborator":
+            refused_step_up = step_up_response(principal)
+            if refused_step_up is not None:
+                return refused_step_up  # type: ignore[return-value]
         if "seed_entities" in values and values["seed_entities"] is not None:
             def _resolve_create_seeds() -> list[dict[str, Any]]:
                 conn = dbm.connect_existing(s.db_file, readonly=True)
@@ -1908,16 +1937,26 @@ def create_app(
                 raise HTTPException(status_code=400, detail=str(val_err)) from val_err
         try:
             kb = await asyncio.to_thread(
-                theme_mgr.define_kb,
-                label,
+                cases.create_shared_kb_with_contributors,
+                theme_mgr,
+                label=label,
                 description=str(values.get("description") or "").strip(),
-                is_public=values.get("is_public", True),
                 ga_measurement_id=str(values.get("ga_measurement_id") or "").strip(),
                 presentation_enabled=False,
-                account_id=principal.account_id,
+                founder_account_id=int(principal.account_id),
                 knowledge_type=values["knowledge_type"],
                 seed_entities=values.get("seed_entities"),
+                contributor_accounts=contributor_accounts,
+                copy_members_from_kbs=copy_members_from_kbs,
+                contributor_role=contributor_role,
+                scribe_federation=bool(values.get("scribe_federation", False)),
+                scribe_note_visibility=values.get("scribe_note_visibility"),
+                scribe_federation_scope=str(values.get("scribe_federation_scope") or "local_only"),
             )
+        except cases.CaseServiceError as exc:
+            if exc.code == "invalid_request":
+                raise HTTPException(status_code=exc.status, detail=exc.message) from exc
+            return JSONResponse({"error": exc.code, "message": exc.message, **(dict(exc.details) if exc.details else {})}, status_code=exc.status)
         except ValueError as val_err:
             raise HTTPException(status_code=400, detail=str(val_err)) from val_err
         except Exception as exc:
@@ -2049,6 +2088,8 @@ def create_app(
         except KeyError as k_err:
             raise HTTPException(status_code=404, detail="theme not found") from k_err
         except ValueError as v_err:
+            if str(v_err) in ("scribe_federation_terminated", "scribe_federation_use_terminate"):
+                return JSONResponse({"error": str(v_err)}, status_code=409)
             raise HTTPException(status_code=400, detail=str(v_err)) from v_err
         except Exception as exc:
             _log_operation_failure(request, "kb settings", exc)
@@ -2458,6 +2499,620 @@ def create_app(
         member = await asyncio.to_thread(_change)
         return JSONResponse({"ok": True, "member": member})
 
+    def _case_bff_error(exc: cases.CaseServiceError) -> JSONResponse:
+        extra = dict(exc.details) if exc.details else {}
+        return JSONResponse({"error": exc.code, "message": exc.message, **extra}, status_code=exc.status)
+
+    def _actor_for_shared_kb(conn: sqlite3.Connection, request: Request, kb: KnowledgeBaseInfo) -> kb_access.Actor:
+        principal = request_principal(request)
+        scope = principal.scope if principal.scope in ("owner", "write", "readonly") else None
+        account_id = int(principal.account_id) if (principal.account_id is not None and scope is not None) else None
+        membership: tuple[str, str] | None = None
+        if account_id is not None:
+            m_row = kb_collab.get_membership(conn, kb.id, account_id)
+            if m_row is not None:
+                membership = (str(m_row["role"]), str(m_row["state"]))
+        return kb_access.Actor(
+            account_id=account_id,
+            scope=scope,
+            is_admin=principal.server_role == "admin",
+            membership=membership,
+        )
+
+    def _bff_origin_and_host(request: Request) -> tuple[str, str]:
+        origin = _public_origin(request)
+        parsed = urlsplit(origin)
+        host = (parsed.netloc or parsed.path or request.headers.get("host") or "localhost").strip().lower()
+        return origin, host
+
+    def _parse_ext_id(raw: str | int, *, code: str = "invalid_id") -> int:
+        try:
+            num = ids.parse_public_id(raw)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=code) from exc
+        if num < ids.MIN_CURRENT_NUMBER:
+            raise HTTPException(status_code=400, detail=code)
+        return num
+
+    async def kb_members_bulk_route(request: Request) -> Response:
+        from .v1.schemas import BulkMembersRequest
+
+        kb = _shared_kb_of_path(request)
+        principal = request_principal(request)
+        if principal.account_id is None:
+            raise HTTPException(status_code=401, detail="authentication required")
+        actor_account_id = int(principal.account_id)
+        raw = await _json_object(request)
+        try:
+            body = BulkMembersRequest.model_validate(raw)
+        except ValidationError as exc:
+            return JSONResponse({"error": "validation_error", "details": exc.errors()}, status_code=422)
+        if body.role == "collaborator":
+            refused = step_up_response(principal)
+            if refused is not None:
+                return refused
+
+        def _work() -> dict[str, Any]:
+            conn = dbm.connect_existing(s.db_file)
+            try:
+                result = cases.add_bulk_contributors(
+                    conn,
+                    kb=kb,
+                    actor_account_id=actor_account_id,
+                    contributor_accounts=body.contributor_accounts,
+                    copy_members_from_kbs=body.copy_members_from_kbs,
+                    role=body.role,
+                )
+                conn.commit()
+                return result
+            finally:
+                conn.close()
+
+        try:
+            result = await asyncio.to_thread(_work)
+        except cases.CaseServiceError as exc:
+            return _case_bff_error(exc)
+        return JSONResponse({"ok": True, **result})
+
+    async def kb_scribe_terminate_route(request: Request) -> Response:
+        from .v1.schemas import TerminateScribeFederationRequest
+
+        kb = _shared_kb_of_path(request)
+        principal = request_principal(request)
+        if principal.account_id is None:
+            raise HTTPException(status_code=401, detail="authentication required")
+        actor_account_id = int(principal.account_id)
+        refused = step_up_response(principal)
+        if refused is not None:
+            return refused
+        raw = await _json_object(request)
+        try:
+            body = TerminateScribeFederationRequest.model_validate(raw)
+        except ValidationError as exc:
+            return JSONResponse({"error": "validation_error", "details": exc.errors()}, status_code=422)
+
+        def _work() -> dict[str, Any]:
+            conn = dbm.connect_existing(s.db_file)
+            try:
+                result = cases.terminate_scribe_federation(conn, kb=kb, actor_account_id=actor_account_id, confirm=body.confirm)
+                if kb.number is not None:
+                    federation_store.add_outbox_task(conn, account_id=-int(kb.number), kind="update_actor", object_public_id=None, now=time.time())
+                acct = accounts_store.AccountStore(conn).get(int(result["scribe_terminated_by_account_id"]))
+                conn.commit()
+                return {
+                    "scribe_federation_state": result["scribe_federation_state"],
+                    "scribe_terminated_at": result["scribe_terminated_at"],
+                    "scribe_terminated_by_account": ids.format_public_id(acct.public_id),
+                    "follower_count": result["follower_count"],
+                }
+            finally:
+                conn.close()
+
+        try:
+            result = await asyncio.to_thread(_work)
+        except cases.CaseServiceError as exc:
+            return _case_bff_error(exc)
+        return JSONResponse({"ok": True, **result})
+
+    async def kb_cases_route(request: Request) -> Response:
+        from .v1.pagination import decode_number_cursor, encode_number_cursor, parse_limit
+        from .v1.schemas import CreateCaseRequest
+
+        kb = _shared_kb_of_path(request)
+        kb_num = ids.format_public_id(kb.number) if kb.number is not None else str(kb.id)
+        if request.method in ("GET", "HEAD"):
+            from .v1 import cases as v1_cases
+            status_filter = request.query_params.get("status")
+            try:
+                limit = parse_limit(request.query_params.get("limit"), default=50, maximum=100)
+            except ValueError as exc:
+                return JSONResponse({"error": "invalid_limit", "message": str(exc)}, status_code=400)
+            raw_cur = request.query_params.get("cursor")
+            max_pub: int | None = None
+            if raw_cur is not None and raw_cur.strip():
+                val = raw_cur.strip()
+                if val.isascii() and val.isdigit():
+                    max_pub = _parse_ext_id(val, code="invalid_cursor")
+                else:
+                    try:
+                        max_pub = decode_number_cursor(val)
+                    except ValueError:
+                        return JSONResponse({"error": "invalid_cursor"}, status_code=400)
+
+            def _list() -> dict[str, Any]:
+                conn = dbm.connect_existing(s.db_file, readonly=True)
+                try:
+                    rows = cases.list_cases(conn, kb=kb, status=status_filter, limit=limit + 1, max_public_id=max_pub)
+                    total_row = conn.execute(
+                        "SELECT COUNT(*) FROM kb_cases WHERE kb_id=?" + (" AND status=?" if status_filter is not None else ""),
+                        (kb.id, status_filter) if status_filter is not None else (kb.id,),
+                    ).fetchone()
+                    total = int(total_row[0]) if total_row is not None else 0
+                finally:
+                    conn.close()
+                has_more = len(rows) > limit
+                page = rows[:limit]
+                next_cur = encode_number_cursor(int(page[-1]["public_id"])) if has_more and page else None
+                return {"items": [v1_cases.serialize_case_summary(r, kb_number=kb_num) for r in page], "next_cursor": next_cur, "total": total}
+
+            try:
+                payload = await asyncio.to_thread(_list)
+            except cases.CaseServiceError as exc:
+                return _case_bff_error(exc)
+            return JSONResponse(payload)
+
+        from .v1 import cases as v1_cases
+        raw = await _json_object(request)
+        try:
+            body = CreateCaseRequest.model_validate(raw)
+        except ValidationError as exc:
+            return JSONResponse({"error": "validation_error", "details": exc.errors()}, status_code=422)
+        initial_items = [{"item_kind": i.item_kind, "item_id": i.item_id, "note": i.note} for i in body.initial_items]
+
+        def _create() -> dict[str, Any]:
+            conn = dbm.connect_existing(s.db_file)
+            try:
+                actor = _actor_for_shared_kb(conn, request, kb)
+                created = cases.create_case(conn, kb=kb, actor=actor, title=body.title, summary=body.summary, initial_items=initial_items, agent_id=body.agent_id)
+                detail = cases.get_case_detail(conn, kb=kb, case_public_id=int(created["public_id"]))
+                conn.commit()
+                return {"case": v1_cases.serialize_case_detail(detail, kb_number=kb_num)}
+            finally:
+                conn.close()
+
+        try:
+            payload = await asyncio.to_thread(_create)
+        except cases.CaseServiceError as exc:
+            return _case_bff_error(exc)
+        return JSONResponse(payload, status_code=201)
+
+    async def kb_case_detail_route(request: Request) -> Response:
+        from .v1 import cases as v1_cases
+        from .v1.schemas import UpdateCaseRequest
+
+        kb = _shared_kb_of_path(request)
+        kb_num = ids.format_public_id(kb.number) if kb.number is not None else str(kb.id)
+        case_pub = _parse_ext_id(str(request.path_params.get("case_id") or ""), code="case_not_found")
+        if request.method in ("GET", "HEAD"):
+            def _get() -> dict[str, Any]:
+                conn = dbm.connect_existing(s.db_file, readonly=True)
+                try:
+                    detail = cases.get_case_detail(conn, kb=kb, case_public_id=case_pub)
+                    return {"case": v1_cases.serialize_case_detail(detail, kb_number=kb_num)}
+                finally:
+                    conn.close()
+
+            try:
+                payload = await asyncio.to_thread(_get)
+            except cases.CaseServiceError as exc:
+                return _case_bff_error(exc)
+            return JSONResponse(payload)
+
+        raw = await _json_object(request)
+        try:
+            body = UpdateCaseRequest.model_validate(raw)
+        except ValidationError as exc:
+            return JSONResponse({"error": "validation_error", "details": exc.errors()}, status_code=422)
+
+        def _patch() -> dict[str, Any]:
+            conn = dbm.connect_existing(s.db_file)
+            try:
+                actor = _actor_for_shared_kb(conn, request, kb)
+                updated = cases.update_case(conn, kb=kb, case_public_id=case_pub, actor=actor, title=body.title, summary=body.summary, status=body.status)
+                conn.commit()
+                return {"case": v1_cases.serialize_case_summary(updated, kb_number=kb_num)}
+            finally:
+                conn.close()
+
+        try:
+            payload = await asyncio.to_thread(_patch)
+        except cases.CaseServiceError as exc:
+            return _case_bff_error(exc)
+        return JSONResponse(payload)
+
+    async def kb_case_items_route(request: Request) -> Response:
+        from .v1 import cases as v1_cases
+        from .v1.schemas import AddCaseItemRequest
+
+        kb = _shared_kb_of_path(request)
+        case_pub = _parse_ext_id(str(request.path_params.get("case_id") or ""), code="case_not_found")
+        raw = await _json_object(request)
+        try:
+            body = AddCaseItemRequest.model_validate(raw)
+        except ValidationError as exc:
+            return JSONResponse({"error": "validation_error", "details": exc.errors()}, status_code=422)
+
+        def _link() -> tuple[dict[str, Any], bool]:
+            conn = dbm.connect_existing(s.db_file)
+            try:
+                actor = _actor_for_shared_kb(conn, request, kb)
+                item, created = cases.link_case_item(conn, kb=kb, case_public_id=case_pub, actor=actor, item_kind=body.item_kind, item_id=body.item_id, note=body.note, agent_id=body.agent_id)
+                detail = cases.get_case_detail(conn, kb=kb, case_public_id=case_pub)
+                conn.commit()
+                enriched = next((i for i in detail["items"] if i["item_kind"] == item["item_kind"] and i["item_id"] == item["item_id"]), item)
+                return {"created": created, "item": v1_cases.serialize_case_item(enriched)}, created
+            finally:
+                conn.close()
+
+        try:
+            payload, created = await asyncio.to_thread(_link)
+        except cases.CaseServiceError as exc:
+            return _case_bff_error(exc)
+        return JSONResponse(payload, status_code=201 if created else 200)
+
+    async def kb_case_item_delete_route(request: Request) -> Response:
+        kb = _shared_kb_of_path(request)
+        case_pub = _parse_ext_id(str(request.path_params.get("case_id") or ""), code="case_not_found")
+        item_kind = str(request.path_params.get("item_kind") or "").strip()
+        item_id = str(request.path_params.get("item_id") or "").strip()
+
+        def _unlink() -> dict[str, Any]:
+            conn = dbm.connect_existing(s.db_file)
+            try:
+                actor = _actor_for_shared_kb(conn, request, kb)
+                removed = cases.unlink_case_item(conn, kb=kb, case_public_id=case_pub, actor=actor, item_kind=item_kind, item_id=item_id)
+                conn.commit()
+                return {"removed": removed}
+            finally:
+                conn.close()
+
+        try:
+            payload = await asyncio.to_thread(_unlink)
+        except cases.CaseServiceError as exc:
+            return _case_bff_error(exc)
+        return JSONResponse(payload)
+
+    async def kb_case_digest_route(request: Request) -> Response:
+        from .v1 import cases as v1_cases
+
+        kb = _shared_kb_of_path(request)
+        kb_num = ids.format_public_id(kb.number) if kb.number is not None else str(kb.id)
+        case_pub = _parse_ext_id(str(request.path_params.get("case_id") or ""), code="case_not_found")
+        origin, _ = _bff_origin_and_host(request)
+
+        def _digest() -> dict[str, Any]:
+            conn = dbm.connect_existing(s.db_file, readonly=True)
+            try:
+                actor = _actor_for_shared_kb(conn, request, kb)
+                digest = cases.build_case_digest(conn, kb=kb, case_public_id=case_pub, actor=actor, origin=origin)
+                return v1_cases.serialize_case_digest(digest, kb_number=kb_num)
+            finally:
+                conn.close()
+
+        try:
+            payload = await asyncio.to_thread(_digest)
+        except cases.CaseServiceError as exc:
+            return _case_bff_error(exc)
+        return JSONResponse(payload)
+
+    async def kb_timeline_permissions_route(request: Request) -> Response:
+        from .v1 import cases as v1_cases
+
+        kb = _shared_kb_of_path(request)
+        origin, host = _bff_origin_and_host(request)
+        agent_id = request.query_params.get("agent_id")
+        raw_case = request.query_params.get("case_id")
+        case_pub = _parse_ext_id(raw_case, code="case_not_found") if raw_case is not None else None
+
+        def _eval() -> dict[str, Any]:
+            conn = dbm.connect_existing(s.db_file, readonly=True)
+            try:
+                actor = _actor_for_shared_kb(conn, request, kb)
+                res = cases.evaluate_timeline_permissions(conn, kb=kb, actor=actor, agent_id=agent_id, case_public_id=case_pub, origin=origin, handle_host=host)
+                return v1_cases.serialize_timeline_permissions(res)
+            finally:
+                conn.close()
+
+        try:
+            payload = await asyncio.to_thread(_eval)
+        except cases.CaseServiceError as exc:
+            return _case_bff_error(exc)
+        return JSONResponse(payload)
+
+    async def kb_timeline_media_route(request: Request) -> Response:
+        from .v1.schemas import CreateScribeMediaRequest
+
+        kb = _shared_kb_of_path(request)
+        origin, host = _bff_origin_and_host(request)
+        ctype = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        raw_bytes: bytes | None = None
+        spec: dict[str, Any] | None = None
+        kind = ""
+        agent_id: str | None = None
+        case_pub: int | None = None
+        alt_text = ""
+
+        if ctype == "multipart/form-data":
+            form = await request.form(max_part_size=12 * 1024 * 1024)
+            kind = str(form.get("kind") or "").strip()
+            raw_agent = form.get("agent_id")
+            agent_id = str(raw_agent).strip() if isinstance(raw_agent, str) and raw_agent.strip() else None
+            if "case_id" in form:
+                raw_case = form.get("case_id")
+                if not isinstance(raw_case, str):
+                    return JSONResponse({"error": "case_not_found"}, status_code=400)
+                case_pub = _parse_ext_id(raw_case.strip(), code="case_not_found")
+            raw_alt = form.get("alt_text")
+            alt_text = str(raw_alt).strip() if isinstance(raw_alt, str) else ""
+            raw_spec = form.get("spec")
+            if isinstance(raw_spec, str) and raw_spec.strip():
+                try:
+                    parsed_spec = json.loads(raw_spec)
+                except json.JSONDecodeError as exc:
+                    return JSONResponse({"error": "invalid_media_spec"}, status_code=400)
+                if not isinstance(parsed_spec, dict):
+                    return JSONResponse({"error": "invalid_media_spec"}, status_code=400)
+                spec = parsed_spec
+            upload = form.get("file") or form.get("upload")
+            if isinstance(upload, UploadFile):
+                raw_bytes = await upload.read()
+        else:
+            raw = await _json_object(request, max_bytes=12 * 1024 * 1024)
+            try:
+                body = CreateScribeMediaRequest.model_validate(raw)
+            except ValidationError as exc:
+                return JSONResponse({"error": "validation_error", "details": exc.errors()}, status_code=422)
+            kind = body.kind
+            agent_id = body.agent_id
+            case_pub = _parse_ext_id(body.case_id, code="case_not_found") if body.case_id is not None else None
+            alt_text = body.alt_text
+            spec = body.spec
+            if body.content_base64 is not None:
+                try:
+                    raw_bytes = base64.b64decode(body.content_base64.encode("ascii"), validate=True)
+                except (ValueError, binascii.Error, UnicodeEncodeError):
+                    return JSONResponse({"error": "invalid_media_base64"}, status_code=400)
+
+        conn = dbm.connect_existing(s.db_file)
+        try:
+            actor = _actor_for_shared_kb(conn, request, kb)
+            asset = await cases.create_scribe_media_for_case(
+                conn,
+                settings=s,
+                kb=kb,
+                actor=actor,
+                kind=kind,
+                agent_id=agent_id,
+                case_public_id=case_pub,
+                raw_bytes=raw_bytes,
+                spec=spec,
+                alt_text=alt_text,
+                origin=origin,
+                handle_host=host,
+            )
+            conn.commit()
+        except cases.CaseServiceError as exc:
+            return _case_bff_error(exc)
+        finally:
+            conn.close()
+        return JSONResponse(
+            {
+                "media": {
+                    "media_id": str(asset["media_id"]),
+                    "kind": str(asset["kind"]),
+                    "media_type": str(asset["media_type"]),
+                    "url": str(asset["url"]),
+                    "width": int(asset["width"]),
+                    "height": int(asset["height"]),
+                    "animated": bool(asset["animated"]),
+                    "blurhash": str(asset["blurhash"]),
+                    "alt_text": str(asset.get("alt_text") or ""),
+                    "markdown_embed": str(asset["markdown_embed"]),
+                    "created_at": float(asset["created_at"]),
+                }
+            },
+            status_code=201,
+        )
+
+    async def kb_timeline_route(request: Request) -> Response:
+        from .v1 import cases as v1_cases
+        from .v1.pagination import decode_number_cursor, encode_number_cursor, parse_limit
+        from .v1.schemas import CreateTimelineEntryRequest
+
+        kb = _shared_kb_of_path(request)
+        kb_num = ids.format_public_id(kb.number) if kb.number is not None else str(kb.id)
+        origin, host = _bff_origin_and_host(request)
+        if request.method in ("GET", "HEAD"):
+            raw_case = request.query_params.get("case_id")
+            case_pub = _parse_ext_id(raw_case, code="case_not_found") if raw_case is not None else None
+            try:
+                limit = parse_limit(request.query_params.get("limit"), default=50, maximum=100)
+            except ValueError as exc:
+                return JSONResponse({"error": "invalid_limit", "message": str(exc)}, status_code=400)
+            raw_cur = request.query_params.get("cursor") or request.query_params.get("max_id")
+            max_pub: int | None = None
+            if raw_cur is not None and raw_cur.strip():
+                val = raw_cur.strip()
+                if val.isascii() and val.isdigit():
+                    max_pub = _parse_ext_id(val, code="invalid_cursor")
+                else:
+                    try:
+                        max_pub = decode_number_cursor(val)
+                    except ValueError:
+                        return JSONResponse({"error": "invalid_cursor"}, status_code=400)
+            raw_since = request.query_params.get("since_id")
+            min_pub = _parse_ext_id(raw_since, code="invalid_cursor") if raw_since else None
+
+            def _read() -> dict[str, Any]:
+                conn = dbm.connect_existing(s.db_file, readonly=True)
+                try:
+                    actor = _actor_for_shared_kb(conn, request, kb)
+                    entries = cases.read_timeline(conn, kb=kb, actor=actor, case_public_id=case_pub, limit=limit + 1, max_public_id=max_pub, min_public_id=min_pub, origin=origin)
+                    if case_pub is not None:
+                        c_row = kb_cases.get_case_by_public_id(conn, case_pub, kb_id=kb.id)
+                        total_row = conn.execute("SELECT COUNT(*) FROM scribe_timeline_entries WHERE kb_id=? AND case_id=? AND deleted_at IS NULL", (kb.id, int(c_row["id"]))).fetchone() if c_row is not None else None
+                    else:
+                        total_row = conn.execute("SELECT COUNT(*) FROM scribe_timeline_entries WHERE kb_id=? AND deleted_at IS NULL", (kb.id,)).fetchone()
+                    total = int(total_row[0]) if total_row is not None else 0
+                finally:
+                    conn.close()
+                has_more = len(entries) > limit
+                page = entries[:limit]
+                next_cur = encode_number_cursor(int(page[-1]["public_id"])) if has_more and page else None
+                return {"items": [v1_cases.serialize_timeline_entry(e, kb_number=kb_num) for e in page], "next_cursor": next_cur, "total": total}
+
+            try:
+                payload = await asyncio.to_thread(_read)
+            except cases.CaseServiceError as exc:
+                return _case_bff_error(exc)
+            return JSONResponse(payload)
+
+        raw = await _json_object(request)
+        try:
+            body = CreateTimelineEntryRequest.model_validate(raw)
+        except ValidationError as exc:
+            return JSONResponse({"error": "validation_error", "details": exc.errors()}, status_code=422)
+        case_pub = _parse_ext_id(body.case_id, code="case_not_found") if body.case_id is not None else None
+        parent_pub = _parse_ext_id(body.parent_id, code="timeline_parent_not_found") if body.parent_id is not None else None
+
+        def _post() -> dict[str, Any]:
+            conn = dbm.connect_existing(s.db_file)
+            try:
+                actor = _actor_for_shared_kb(conn, request, kb)
+                entry = cases.post_timeline_entry(
+                    conn,
+                    kb=kb,
+                    actor=actor,
+                    agent_id=body.agent_id,
+                    content_text=body.content_text,
+                    entry_kind=body.entry_kind,
+                    case_public_id=case_pub,
+                    parent_public_id=parent_pub,
+                    media_ids=body.media_ids,
+                    model_name=body.model_name,
+                    summary=body.summary,
+                    metadata=body.metadata,
+                    origin=origin,
+                    handle_host=host,
+                )
+                conn.commit()
+                return {"entry": v1_cases.serialize_timeline_entry(entry, kb_number=kb_num)}
+            finally:
+                conn.close()
+
+        try:
+            payload = await asyncio.to_thread(_post)
+        except cases.CaseServiceError as exc:
+            return _case_bff_error(exc)
+        return JSONResponse(payload, status_code=201)
+
+    async def kb_timeline_react_route(request: Request) -> Response:
+        from .v1.schemas import ReactTimelineEntryRequest
+
+        kb = _shared_kb_of_path(request)
+        origin, host = _bff_origin_and_host(request)
+        post_pub = _parse_ext_id(str(request.path_params.get("post_id") or ""), code="timeline_entry_not_found")
+        raw = await _json_object(request)
+        try:
+            body = ReactTimelineEntryRequest.model_validate(raw)
+        except ValidationError as exc:
+            return JSONResponse({"error": "validation_error", "details": exc.errors()}, status_code=422)
+
+        def _react() -> dict[str, Any]:
+            conn = dbm.connect_existing(s.db_file)
+            try:
+                actor = _actor_for_shared_kb(conn, request, kb)
+                res = cases.react_timeline_entry(conn, kb=kb, actor=actor, agent_id=body.agent_id, post_public_id=post_pub, kind=body.kind, remove=body.remove, origin=origin, handle_host=host)
+                conn.commit()
+                return res
+            finally:
+                conn.close()
+
+        try:
+            payload = await asyncio.to_thread(_react)
+        except cases.CaseServiceError as exc:
+            return _case_bff_error(exc)
+        return JSONResponse(payload)
+
+    async def scribe_media_fetch_route(request: Request) -> Response:
+        media_id = str(request.path_params.get("media_id") or "").strip()
+        if not media_id:
+            return PlainTextResponse("Not Found", status_code=404)
+        viewer = await resolve_optional_session_principal(runtime_cfg, request.scope)
+        if viewer is None:
+            auth_hdr = request.headers.get("authorization", "")
+            if auth_hdr.lower().startswith("bearer "):
+                token = auth_hdr[7:].strip()
+                cred = await _validate_oauth_token(runtime_cfg, token)
+                if cred is None and request_origin_kind(request) != "cross":
+                    cred = await _validate_session(runtime_cfg, token)
+                if cred is not None:
+                    viewer = cred.principal("bearer")
+        principal = viewer or request_principal(request)
+        origin = _public_origin(request)
+
+        def _lookup() -> tuple[str, str, bool] | Response:
+            conn = dbm.connect_existing(s.db_file, readonly=True)
+            try:
+                asset = kb_cases.get_media_asset(conn, media_id)
+                if asset is None:
+                    return PlainTextResponse("Not Found", status_code=404)
+                try:
+                    kb = theme_mgr.get_kb(int(asset["kb_id"]))
+                except KnowledgeBaseNotFound:
+                    return PlainTextResponse("Not Found", status_code=404)
+                if not kb.is_shared:
+                    return PlainTextResponse("Not Found", status_code=404)
+                scope = principal.scope if principal.scope in ("owner", "write", "readonly") else None
+                membership: tuple[str, str] | None = None
+                if principal.account_id is not None:
+                    m_row = kb_collab.get_membership(conn, kb.id, int(principal.account_id))
+                    if m_row is not None:
+                        membership = (str(m_row["role"]), str(m_row["state"]))
+                actor = kb_access.Actor(
+                    account_id=int(principal.account_id) if (principal.account_id is not None and scope is not None) else None,
+                    scope=scope,
+                    is_admin=principal.server_role == "admin",
+                    membership=membership,
+                )
+                allowed, denial_status, denial_code = cases.can_read_scribe_timeline(conn, kb=kb, actor=actor, origin=origin)
+                if not allowed:
+                    if denial_status == 404:
+                        return PlainTextResponse("Not Found", status_code=404)
+                    return JSONResponse({"error": denial_code}, status_code=denial_status, headers={"X-Content-Type-Options": "nosniff"})
+                note_vis = kb.scribe_note_visibility or "public"
+                is_public = note_vis in ("public", "unlisted")
+                return str(asset["storage_key"]), str(asset["media_type"]), is_public
+            finally:
+                conn.close()
+
+        located = await asyncio.to_thread(_lookup)
+        if isinstance(located, Response):
+            return located
+        store_key, media_type, is_public = located
+        try:
+            obj = await get_media_store(s).get(store_key)
+        except MediaStoreError:
+            return Response("media unavailable", status_code=503, headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"})
+        if obj is None:
+            return PlainTextResponse("Not Found", status_code=404)
+        headers = {
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "public, max-age=300" if is_public else "private, no-store",
+            "Content-Length": str(obj.content_length),
+        }
+        return Response(content=b"" if request.method == "HEAD" else obj.body, media_type=media_type, headers=headers)
+
     async def admin_kb_moderator_route(request: Request) -> JSONResponse:
         """``PUT`` and ``DELETE /api/admin/kb/{number}/moderators/{account}``: the admin gives or removes the role ``moderator`` (design Section 10.2; step-up by ``ROUTE_POLICY``). The log of the knowledge base and ``admin_audit`` get a row."""
         principal = request_principal(request)
@@ -2676,6 +3331,13 @@ def create_app(
             # A copy of a document of another server (federation design Section 10.1): the document that was copied, its knowledge base actor, and the actor with the credit. None for each other contribution.
             "remote": None if not row["remote_source_iri"] else {"document": row["remote_source_iri"], "knowledge_base": row["remote_source_kb_iri"], "credit": row["remote_credit_iri"]},
         }
+        case_pub_raw = row["case_public_id"] if "case_public_id" in row else None
+        if case_pub_raw is None:
+            case_pub_row = conn.execute("SELECT case_public_id FROM kb_contributions WHERE public_id=?", (int(row["public_id"]),)).fetchone()
+            if case_pub_row is not None:
+                case_pub_raw = case_pub_row[0]
+        if case_pub_raw is not None:
+            view["case_number"] = ids.format_public_id(int(case_pub_raw))
         if full:
             # The origin removed the document (federation design Section 10.3): the copy is hidden and waits in the review queue until a reviewer shows it again (``unhide``) or removes it. ``waiting`` is false after the decision.
             view["origin_removed"] = None if row["origin_removed_at"] is None else {"at": row["origin_removed_at"], "reason": row["origin_removed_reason"], "waiting": contributions.in_origin_review(row)}
@@ -2745,6 +3407,9 @@ def create_app(
         document_id = body.get("document")
         if not isinstance(document_id, str) or not document_id.strip():
             raise HTTPException(status_code=400, detail="document_required")
+        raw_case = body.get("case_id") if "case_id" in body else body.get("case")
+        if raw_case is not None and (isinstance(raw_case, bool) or not isinstance(raw_case, (str, int))):
+            raise HTTPException(status_code=400, detail="case_id_invalid")
         is_reviewer = _kb_decide(request, kb, "review") == "allow"
         origin = _public_origin(request)
 
@@ -2758,7 +3423,7 @@ def create_app(
                 try:
                     # The reputation ``low`` makes the contribution wait for approval (design Section 8.6).
                     approved, pending = contributions.direct_mode(conn, kb_id=kb.id, account_id=int(principal.account_id), is_reviewer=is_reviewer, is_admin=principal.server_role == "admin")
-                    row = contributions.contribute_direct(conn, kb_id=kb.id, source_kb_id=personal.id, source_document_id=document_id.strip(), contributor_account_id=int(principal.account_id), approved=approved, pending=pending)
+                    row = contributions.contribute_direct(conn, kb_id=kb.id, source_kb_id=personal.id, source_document_id=document_id.strip(), contributor_account_id=int(principal.account_id), approved=approved, pending=pending, case_id=raw_case)
                 except contributions.ContributionError as exc:
                     conn.rollback()
                     return _contribution_error(exc, kb=kb, origin=origin, conn=conn)
@@ -3292,6 +3957,15 @@ def create_app(
         remote_kb_id = body.get("remote_knowledge_base")
         if "remote_knowledge_base" in body and (isinstance(remote_kb_id, bool) or not isinstance(remote_kb_id, int) or "theme" in body):
             raise HTTPException(status_code=400, detail="remote_knowledge_base_invalid")
+        raw_case = body.get("case_id") if "case_id" in body else body.get("case")
+        case_pub: int | None = None
+        if raw_case is not None:
+            if isinstance(raw_case, bool) or not isinstance(raw_case, (str, int)):
+                raise HTTPException(status_code=400, detail="case_id_invalid")
+            try:
+                case_pub = ids.parse_public_id(raw_case)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail="case_id_invalid") from exc
         # The offers to other servers have IRIs of this server: only the configured public origin gives them. Without it a direct choice of a remote knowledge base is refused, and a theme has only the targets of this server.
         canonical = _federation_origin()
         if remote_kb_id is not None and canonical is None:
@@ -3318,6 +3992,17 @@ def create_app(
                 except contributions.ContributionError as exc:
                     conn.rollback()
                     return JSONResponse({"error": exc.code, **exc.extra}, status_code=exc.status)
+                if case_pub is not None:
+                    linked_any = False
+                    for item in kb_collab.submission_items(conn, number):
+                        for contrib in kb_collab.contributions_of_item(conn, int(item["id"])):
+                            c_row = kb_cases.get_case_by_public_id(conn, case_pub, kb_id=int(contrib["kb_id"]))
+                            if c_row is not None:
+                                conn.execute("UPDATE kb_contributions SET case_public_id=? WHERE public_id=?", (case_pub, int(contrib["public_id"])))
+                                linked_any = True
+                    if not linked_any:
+                        conn.rollback()
+                        return JSONResponse({"error": "case_not_found"}, status_code=404)
                 conn.commit()
                 # A contribution of a reviewer needs no approval: its merge job runs now, with the provider of the server.
                 contributions.run_pending_merge_jobs(conn, lambda kb_id: service_pool.get_service(kb_id).provider, lambda kb_id: theme_mgr.get_settings_for_kb(kb_id, s))
@@ -9968,7 +10653,18 @@ def create_app(
         Route("/membership", kb_join_route, methods=["POST"]),
         Route("/membership", kb_leave_route, methods=["DELETE"]),
         Route("/members", kb_members_route, methods=["GET", "HEAD"]),
+        Route("/members/bulk", kb_members_bulk_route, methods=["POST"]),
         Route("/members/{account}", kb_member_change_route, methods=["PATCH"]),
+        Route("/scribe-federation/terminate", kb_scribe_terminate_route, methods=["POST"]),
+        Route("/cases", kb_cases_route, methods=["GET", "HEAD", "POST"]),
+        Route("/cases/{case_id}", kb_case_detail_route, methods=["GET", "HEAD", "PATCH"]),
+        Route("/cases/{case_id}/items", kb_case_items_route, methods=["POST"]),
+        Route("/cases/{case_id}/items/{item_kind}/{item_id}", kb_case_item_delete_route, methods=["DELETE"]),
+        Route("/cases/{case_id}/digest", kb_case_digest_route, methods=["GET", "HEAD"]),
+        Route("/timeline/permissions", kb_timeline_permissions_route, methods=["GET", "HEAD"]),
+        Route("/timeline/media", kb_timeline_media_route, methods=["POST"]),
+        Route("/timeline", kb_timeline_route, methods=["GET", "HEAD", "POST"]),
+        Route("/timeline/{post_id}/react", kb_timeline_react_route, methods=["POST"]),
         Route("/moderation-log", kb_moderation_log_route, methods=["GET", "HEAD"]),
         Route("/auto-denials", kb_auto_denials_route, methods=["GET", "HEAD"]),
         Route("/auto-denials/{account}", kb_auto_denial_route, methods=["PUT", "DELETE"]),
@@ -10080,6 +10776,7 @@ def create_app(
         Route("/entities/{entity_id}/share", entity_share_route, methods=["POST", "DELETE"]),
         Route("/p/presentation", presentation_page, methods=["GET", "HEAD"]),
         Route("/support/bundle/{token}", download_support_bundle_route, methods=["GET"]),
+        Route("/media/scribe/{media_id}", scribe_media_fetch_route, methods=["GET", "HEAD"]),
         Route("/support/graph-bundle", create_graph_bundle_route, methods=["POST"]),
         Route("/support/graph-bundle/{token}", download_graph_bundle_route, methods=["GET"]),
         *build_reference_routes(runtime_cfg),

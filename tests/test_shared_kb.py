@@ -195,6 +195,8 @@ def test_capability_matrix_of_a_shared_knowledge_base() -> None:
         "join":              (n, a, a, a, a, a),
         "contribute_direct": (n, f, a, a, a, a),
         "contribute_theme":  (n, a, a, a, a, a),
+        "case_participate":  (n, f, a, a, a, a),
+        "scribe_post":       (n, f, a, a, a, a),
         "review":            (n, f, f, a, a, a),
         "curate":            (n, f, f, a, a, a),
         "maintain":          (n, f, f, a, a, a),
@@ -202,6 +204,7 @@ def test_capability_matrix_of_a_shared_knowledge_base() -> None:
         "people":            (n, f, f, f, a, a),
         "settings":          (n, f, f, f, a, a),
         "remove":            (n, f, f, f, a, a),
+        "scribe_terminate":  (n, f, f, f, a, a),
         "moderators":        (n, f, f, f, f, a),
         "delete":            (n, f, f, f, f, a),
     }
@@ -212,11 +215,11 @@ def test_capability_matrix_of_a_shared_knowledge_base() -> None:
         # Rule 1: a pending member is as an account that is not a member; a banned account has only read.
         assert _decide(capability, pending) == _decide(capability, account), capability
         assert _decide(capability, banned) == (a if capability == "read" else f), capability
-        # Section 6.6: a ``readonly`` credential has only ``read``; a ``write`` credential has only ``read`` and the contributions, also for a moderator or the admin.
+        # Section 6.6: a ``readonly`` credential has only ``read``; a ``write`` credential has ``read``, contributions, cases, and Scribe posts, also for a moderator or the admin.
         readonly = kb_access.Actor(account_id=5, scope="readonly", membership=("moderator", "active"))
         assert _decide(capability, readonly) == (a if capability == "read" else f), capability
         for holder in (kb_access.Actor(account_id=5, scope="write", membership=("moderator", "active")), kb_access.Actor(account_id=1, scope="write", is_admin=True)):
-            assert _decide(capability, holder) == (a if capability in ("read", "contribute_direct", "contribute_theme") else f), capability
+            assert _decide(capability, holder) == (a if capability in ("read", "contribute_direct", "contribute_theme", "case_participate", "scribe_post") else f), capability
 
 
 def test_share_link_capability() -> None:

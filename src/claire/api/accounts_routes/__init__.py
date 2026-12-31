@@ -31,7 +31,7 @@ from starlette.responses import Response
 from starlette.routing import Route
 
 from .. import security
-from . import admin, console, features, federation, feeds, idp, server, invites, keys, login, me, setup, storage
+from . import admin, agents, console, features, federation, feeds, idp, server, invites, keys, login, me, setup, storage
 from . import laboratory
 from . import translation
 from . import graph_maintenance
@@ -107,6 +107,7 @@ def build_account_routes(
         *federation_migration.routes(ctx),
         *idp.routes(ctx),
         *invites.routes(ctx),
+        *agents.routes(ctx),
         *keys.routes(ctx),
         *features.routes(ctx),
         *job_queue.routes(ctx),

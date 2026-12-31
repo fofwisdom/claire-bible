@@ -261,10 +261,10 @@ test('Stage 3 kb_manage: the data of one knowledge base, the titles of the contr
 
   await page.goto('/syndication?stage=contribute&tab=kb_manage&kb=101', { waitUntil: 'domcontentloaded' });
   const tabs = page.locator('#kb-manage-tabs [role="tab"]');
-  // Queue, content, curation, layers; for a moderator also merge, people, settings, moderation log.
-  await expect(tabs).toHaveCount(8);
+  // Queue, cases, content, curation, layers; for a moderator also merge, people, settings, moderation log.
+  await expect(tabs).toHaveCount(9);
   expect(calls.some((c) => c.method === 'GET' && c.path === '/kb/101/')).toBe(true);
-  await tabs.nth(7).click();
+  await tabs.nth(8).click();
   await expect(page.locator('#kb-log-host')).toContainText('기여 거절');
   await expect(page.locator('#kb-log-host')).toContainText('Bob');
   await expect(page.locator('#kb-log-host')).toContainText('9004');

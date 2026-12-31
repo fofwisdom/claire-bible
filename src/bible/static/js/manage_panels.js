@@ -340,7 +340,7 @@
     const cur = String(current || '');
     const list = ids.slice();
     if (cur && list.indexOf(cur) === -1) list.unshift(cur);
-    selectEl.innerHTML = '';
+    selectEl.replaceChildren();
     if (emptyLabel != null) {
       const emptyOpt = document.createElement('option');
       emptyOpt.value = '';

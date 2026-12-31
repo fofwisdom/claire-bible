@@ -3585,7 +3585,7 @@ function openPurge(){
     inp.addEventListener('input', () => {
       purgeDryRunState = null;
       const resDiv = document.getElementById('purgeresult');
-      if(resDiv) resDiv.innerHTML = '';
+      if(resDiv) resDiv.replaceChildren();
     });
     inp.focus();
   }
@@ -4210,10 +4210,24 @@ function paintSharedKbBar(){
   const archived = KB_ARCHIVED || kb.state === 'archived';
   const stateTag = sharedKbRoleStateTagHtml(membership, archived, dlgs);
   const quickLinks = sharedKbQuickLinksHtml(kb, membership, true);
+  const casesBtnHtml = window.ClaireScribeTimeline
+    ? '<button type="button" class="claire-btn claire-btn-sm sec" id="shared-kb-cases-link">' + ui.icon('briefcase') + ' ' + esc(tr('scribe.title')) + '</button>'
+    : '';
   bar.innerHTML = '<div class="shared-kb-bar-head"><span class="claire-tag ' + (kb.knowledge_type === 'fictional' ? 'fic' : 'acc') + '">' + esc(tr('ws.kb.shared_kb_badge')) + '</span>' + stateTag + '</div>' +
-    '<div class="claire-actions">' + dlgs.kbActionsHtml(kb, { isAdmin: IS_ADMIN, small: true }) + quickLinks + '</div>' + dlgs.kbMembershipNoteHtml(kb);
+    '<div class="claire-actions">' + dlgs.kbActionsHtml(kb, { isAdmin: IS_ADMIN, small: true }) + casesBtnHtml + quickLinks + '</div>' + dlgs.kbMembershipNoteHtml(kb);
   bar.hidden = false;
   if(typeof ui.enhance === 'function') ui.enhance(bar);
+  const casesBtn = document.getElementById('shared-kb-cases-link');
+  if(casesBtn){
+    casesBtn.addEventListener('click', function(){
+      if(typeof setCenterView === 'function') setCenterView('home');
+      const sec = document.getElementById('home-shared-cases-scribe');
+      if(sec && !sec.hidden){
+        const top = sec.getBoundingClientRect().top + window.scrollY;
+        window.scrollTo({ top: Math.max(0, top - 16), behavior: 'smooth' });
+      }
+    });
+  }
   dlgs.bindKbActions(bar, kb, {
     homeHref: kbHomePath('0'),
     onChanged: function(){ refreshSharedKbAll(true); }
@@ -6869,6 +6883,10 @@ function hideSharedKbHomeCards(){
   const membersList = document.getElementById('home-shared-members-list');
   if(membersCard) membersCard.hidden = true;
   if(membersList) membersList.replaceChildren();
+  const casesCard = document.getElementById('home-shared-cases-scribe');
+  const casesBody = document.getElementById('home-shared-cases-body');
+  if(casesCard) casesCard.hidden = true;
+  if(casesBody) casesBody.replaceChildren();
 }
 function renderSharedManageCard(kb, dlgs, ui){
   const card = document.getElementById('home-shared-manage');
@@ -6952,6 +6970,42 @@ function paintSharedKbHomeCards(){
   }
   renderSharedManageCard(kb, dlgs, ui);
   renderSharedMembersCard(sharedKbCache.members);
+  renderSharedCasesScribeCard(kb, ui);
+}
+function renderSharedCasesScribeCard(kb, ui){
+  if(!window.ClaireScribeTimeline || !kb || kb.is_personal) return;
+  let card = document.getElementById('home-shared-cases-scribe');
+  let bodyEl = document.getElementById('home-shared-cases-body');
+  if(!card){
+    const anchor = document.getElementById('home-shared-members') || document.getElementById('home-shared-manage');
+    const hostParent = (anchor && anchor.parentNode) || document.querySelector('#view-home .home-cards');
+    if(!hostParent) return;
+    card = document.createElement('section');
+    card.className = 'home-card home-span2';
+    card.id = 'home-shared-cases-scribe';
+    card.setAttribute('aria-labelledby', 'home-shared-cases-title');
+    const hdr = document.createElement('header');
+    const h2 = document.createElement('h2');
+    h2.id = 'home-shared-cases-title';
+    hdr.appendChild(h2);
+    bodyEl = document.createElement('div');
+    bodyEl.id = 'home-shared-cases-body';
+    bodyEl.className = 'home-shared-cases-body';
+    card.appendChild(hdr);
+    card.appendChild(bodyEl);
+    if(anchor && anchor.nextSibling) hostParent.insertBefore(card, anchor.nextSibling);
+    else hostParent.appendChild(card);
+  }
+  const titleEl = document.getElementById('home-shared-cases-title');
+  if(titleEl) titleEl.textContent = tr('scribe.title');
+  card.hidden = false;
+  if(!bodyEl) return;
+  window.ClaireScribeTimeline.mount(bodyEl, {
+    kbNumber: kb.number,
+    kb: kb,
+    wrapCard: false,
+    onStateChanged: function(){ refreshSharedKbAll(true); }
+  });
 }
 function loadSharedKbHomeCards(force){
   if(!isSharedWorkspace() || isThemeWorkspace()){

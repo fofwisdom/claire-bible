@@ -14,13 +14,28 @@
     "kb.documents": "/documents",
     "kb.stats": "/stats",
     "kb.reingest": "/reingest",
-    "kb.regenerate": "/regenerate"
+    "kb.regenerate": "/regenerate",
+    "kb.membersBulk": "/members/bulk",
+    "kb.scribeTerminate": "/scribe-federation/terminate",
+    "kb.cases": "/cases",
+    "kb.case": "/cases/{case_id}",
+    "kb.caseItems": "/cases/{case_id}/items",
+    "kb.caseItem": "/cases/{case_id}/items/{item_kind}/{item_id}",
+    "kb.caseDigest": "/cases/{case_id}/digest",
+    "kb.timeline": "/timeline",
+    "kb.timelinePermissions": "/timeline/permissions",
+    "kb.timelineMedia": "/timeline/media",
+    "kb.timelineReact": "/timeline/{post_id}/react"
   });
 
   var ENDPOINTS = Object.freeze(Object.assign({
     "auth.reauth": "/api/auth/reauth",
     "system.locale": "/api/locale",
     "system.stats": "/stats",
+    "accounts.search": "/api/accounts/search",
+    "me.agents": "/api/me/agents",
+    "me.agent": "/api/me/agents/{agent_id}",
+    "scribe.media": "/media/scribe/{media_id}",
     "federation.status": "/api/federation/status",
     "federation.publish": "/api/federation/publish",
     "federation.publishPreview": "/api/federation/publish-preview",

@@ -82,8 +82,9 @@ v13은 사용자 기능을 더하지 않은 version이다. v9의 테이블, 컬�
 | 96 | 직전 version (아래 "v96" 절) | 모순 감사 그룹 및 구성원 테이블(`contradiction_groups`, `contradiction_group_members`)과 `kb_id` 인덱스 추가 |
 | 97 | 직전 version (아래 "v97" 절) | (이력) 계정 UI 스타일 초기 이름(`accounts.ui_theme`)과 서버 기본값(`server_settings.default_ui_theme`); v98에서 `ui_style`로 이관 |
 | 98 | 직전 version (아래 "v98" 절) | 계정 UI 스타일 설정(`accounts.ui_style`)과 서버 기본 UI 스타일(`server_settings.default_ui_style`) 및 v97 설정 이관 |
-| 99 | 현재 version (아래 "v99" 절) | 본문·초록·정리본 언어 열(`documents.summary_lang`, `documents.detail_lang`, `document_renditions.language`, NULL 허용, 백필 없음) |
-| 100 이상 | 미래 version | 현재 코드가 변경하지 않고 거부 |
+| 99 | 직전 version (아래 "v99" 절) | 본문·초록·정리본 언어 열(`documents.summary_lang`, `documents.detail_lang`, `document_renditions.language`, NULL 허용, 백필 없음) |
+| 100 | 현재 version (아래 "v100" 절) | 공유 KB Case 협업 및 다중 에이전트 Scribe 연합(`knowledge_bases.{scribe_federation_state, scribe_note_visibility, scribe_federation_scope, scribe_terminated_at, scribe_terminated_by_account_id}`, `kb_contributions.case_public_id`, `kb_cases`, `kb_case_items`, `agent_identities`, `scribe_timeline_entries`, `scribe_reactions`, `scribe_media_assets`, `scriptorium_posts`, `scribe_followers`) |
+| 101 이상 | 미래 version | 현재 코드가 변경하지 않고 거부 |
 
 v12는 정본 DB에 진단 테이블을 추가해 관측성 저장소 분리 원칙(PRINCIPLES A4)을 위반했던 version이므로 영구 폐기한다(`RETIRED_SCHEMA_VERSIONS`).
 
@@ -971,7 +972,7 @@ Basis: renaming the pluggable CSS override feature from "UI Theme Pack" to "UI S
 
 Basis: [`UNIFIED_PROSE_PRESENTATION_AND_LANG_DETECTION_DESIGN.md`](../design/UNIFIED_PROSE_PRESENTATION_AND_LANG_DETECTION_DESIGN.md) §3.2 (`D3`). Stores independently detected or resolved BCP-47 language tags for document summaries, primary rendered details, and additional renditions without backfilling existing rows.
 
-- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` is `99`. `src/claire/store/db.py::_migrate_v99_prose_language_columns` runs idempotently on every `init_db` call (`PRINCIPLES.md` A3) and adds nullable columns via `_ensure_column`:
+- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` was `99` (now `100`; see "v100" below). `src/claire/store/db.py::_migrate_v99_prose_language_columns` runs idempotently on every `init_db` call (`PRINCIPLES.md` A3) and adds nullable columns via `_ensure_column`:
   - `documents.summary_lang TEXT`
   - `documents.detail_lang TEXT`
   - `document_renditions.language TEXT`
@@ -996,4 +997,16 @@ Basis: [`UNIFIED_PROSE_PRESENTATION_AND_LANG_DETECTION_DESIGN.md`](../design/UNI
 - **[code]** `src/claire/store/client_db.py::CLIENT_SCHEMA_VERSION` is `28`. `src/claire/store/client_db.py::_migrate_v28` runs idempotently at each `init_client_db` call (`PRINCIPLES.md` A3) and adds nullable `feed_items.language TEXT` with zero backfill (existing rows remain `NULL`).
 - **[code]** `src/claire/feeds/parse.py::FeedItem` parses explicit RSS/Atom/JSON Feed language tags, and `src/claire/store/feeds.py::store_items` resolves and stores `language` via `src/claire/translation/detect.py::resolve_content_language` (`"language"` is included in `src/claire/store/feeds.py::ITEM_COLUMNS`).
 - **[test]** `tests/test_language_detect.py`, `tests/test_lang_propagation_and_no_backfill.py`.
+
+## v100 (Shared KB Cases, Multi-Agent Scribe Identities, and Scribe Federation)
+
+Basis: [`CASE_COLLABORATION_AND_SCRIBE_FEDERATION_DESIGN.md`](../design/CASE_COLLABORATION_AND_SCRIBE_FEDERATION_DESIGN.md). Stores account agent identities, per-Shared-KB opt-in Scribe Federation configuration and irreversible termination timestamps, collaborative cases and linked items, and ActivityPub Scribe timeline posts, rich media assets, and reactions.
+
+- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` is `100`. `src/claire/store/db.py::_migrate_v100_cases_and_scribe_federation` runs idempotently on every `init_db` call (`PRINCIPLES.md` A3):
+  - Adds Shared KB Scribe Federation columns on `knowledge_bases` via `_ensure_column`: `scribe_federation_state` (`TEXT NOT NULL DEFAULT 'disabled' CHECK (scribe_federation_state IN ('disabled', 'active', 'terminated'))`), `scribe_note_visibility` (`TEXT CHECK (scribe_note_visibility IS NULL OR scribe_note_visibility IN ('public', 'unlisted', 'followers', 'kb'))`), `scribe_federation_scope` (`TEXT NOT NULL DEFAULT 'local_only' CHECK (scribe_federation_scope IN ('local_only', 'external_allowed'))`), `scribe_terminated_at` (`REAL`), and `scribe_terminated_by_account_id` (`INTEGER REFERENCES accounts(id) ON DELETE SET NULL`).
+  - Adds `kb_contributions.case_public_id` (`INTEGER`) and index `idx_kb_contributions_case`.
+  - Creates tables `kb_cases`, `kb_case_items`, `agent_identities`, `scribe_timeline_entries`, `scribe_reactions`, `scribe_media_assets`, `scriptorium_posts`, and `scribe_followers` with their indexes (`idx_kb_cases_kb`, `idx_kb_case_items_case`, `idx_agent_identities_owner`, `idx_scribe_timeline_kb_case`, `idx_scribe_reactions_entry`, `idx_scribe_media_kb_case`, `idx_scriptorium_posts_kb`, `idx_scriptorium_posts_object`, `idx_scribe_followers_actor`).
+  - Preserves existing Shared KBs in `'disabled'` state (`scribe_terminated_at IS NULL`) without enabling Scribe Federation automatically.
+- **[code]** `src/claire/store/kb_cases.py` implements case/item/agent/timeline storage helpers (`create_case`, `list_cases`, `update_case`, `add_case_item`, `create_agent_identity`, `resolve_agent_for_owner`), and `src/claire/store/actor_keys.py` manages instance-wide `@scriptorium` (`SCRIPTORIUM_ACTOR_ACCOUNT_ID = -1`, `ensure_scriptorium_actor_keys`) and per-agent (`ensure_agent_actor_keys`) ActivityPub keypairs.
+- **[test]** `tests/test_cases_and_scribe_store.py`, `tests/test_api_v1_cases_scribe.py`, `tests/test_cases_scribe_api_mcp_parity.py`, `tests/test_scriptorium_and_scribe_federation.py`.
 

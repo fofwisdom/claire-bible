@@ -1,9 +1,9 @@
 // Standard ActivityPub collection dispatchers: followers (with signed ?base-url= FEP-8fcf sync), following, outbox, featured, featuredTags, and object replies/likes/shares (FN5/FN6).
 
-import type { FederationBuilder, RequestContext } from "@fedify/fedify";
+import type { Context, FederationBuilder, RequestContext } from "@fedify/fedify";
 import { Create, Hashtag, Note, Object as ASObject, PUBLIC_COLLECTION, type Recipient } from "@fedify/fedify/vocab";
 import { instant, PUBLIC_ID } from "./actors.ts";
-import { type ActorFeaturedPage, type ActorFeaturedTagsPage, type ActorOutboxPage, type ActorRecord, type FollowersPage, type FollowingPage, type InternalApi, isPubliclyFetchableVisibility, SERVER_ACTOR_ID, type StructuredObjectCollection } from "./internal_api.ts";
+import { type ActorFeaturedPage, type ActorFeaturedTagsPage, type ActorOutboxPage, type ActorRecord, type AgentActorRecord, type FollowersPage, type FollowingPage, type InternalApi, isPubliclyFetchableVisibility, SCRIPTORIUM_ACTOR_ID, SERVER_ACTOR_ID, type StructuredObjectCollection } from "./internal_api.ts";
 import { buildNote, knownMentions, withNoteAttachmentMetadata } from "./notes.ts";
 import { buildArticle } from "./objects.ts";
 import { compatibleActorId, compatibleActorSubId, compatibleObjectId, type DidKeyMaterial, haveSameAuthority, signIfPortable, signWithExtensionJsonLd } from "./portable.ts";
@@ -19,6 +19,7 @@ export interface CollectionBuilderDeps {
 
 export function registerCollections(builder: FederationBuilder<void>, deps: CollectionBuilderDeps): void {
   const actorCache = new WeakMap<Request, Map<string, Promise<ActorRecord | null>>>();
+  const agentCache = new WeakMap<Request, Map<string, Promise<AgentActorRecord | null>>>();
   const followersMetaCache = new WeakMap<Request, Map<string, Promise<FollowersPage | null>>>();
   const followingMetaCache = new WeakMap<Request, Map<string, Promise<FollowingPage | null>>>();
   const outboxMetaCache = new WeakMap<Request, Map<string, Promise<ActorOutboxPage | null>>>();
@@ -42,6 +43,17 @@ export function registerCollections(builder: FederationBuilder<void>, deps: Coll
 
   const actorFor = (ctx: RequestContext<void>, identifier: string) =>
     cachedByRequest(actorCache, ctx, identifier, () => deps.api.actor(identifier));
+  const agentFor = (ctx: RequestContext<void>, identifier: string) =>
+    cachedByRequest(agentCache, ctx, identifier, () => deps.api.agentActor(identifier));
+  const isCollectionActorId = (identifier: string) => identifier === SCRIPTORIUM_ACTOR_ID || PUBLIC_ID.test(identifier);
+  const collectionActorMeta = async (ctx: Context<void>, identifier: string): Promise<{ kind: "scriptorium" | "agent" | "human"; hideCollections: boolean } | null> => {
+    if (identifier === SCRIPTORIUM_ACTOR_ID) return { kind: "scriptorium", hideCollections: false };
+    if (!PUBLIC_ID.test(identifier)) return null;
+    const actor = "request" in ctx ? await actorFor(ctx as RequestContext<void>, identifier) : await deps.api.actor(identifier);
+    if (actor !== null) return { kind: "human", hideCollections: actor.hide_collections };
+    const agent = "request" in ctx ? await agentFor(ctx as RequestContext<void>, identifier) : await deps.api.agentActor(identifier);
+    return agent !== null ? { kind: "agent", hideCollections: false } : null;
+  };
   const followersFirst = (ctx: RequestContext<void>, identifier: string) =>
     cachedByRequest(followersMetaCache, ctx, identifier, () => deps.api.followers(identifier, { limit: 1 }));
   const followingFirst = (ctx: RequestContext<void>, identifier: string) =>
@@ -67,14 +79,14 @@ export function registerCollections(builder: FederationBuilder<void>, deps: Coll
   // Followers dispatcher: when actor.hide_collections is true, anonymous public reads see totalItems only (RD9); when false, public reads paginate followers; signed ?base-url= requests always receive matching-origin followers for FEP-8fcf sync; internal deliveries always receive all permitted recipients.
   builder
     .setFollowersDispatcher("/ap/actors/{identifier}/followers", async (ctx, identifier, cursor, filter) => {
-      if (!PUBLIC_ID.test(identifier)) return null;
+      if (!isCollectionActorId(identifier)) return null;
       if (!("request" in ctx)) {
         const recipients = await deps.deliveryRecipients(identifier);
         return { items: filter ? recipients.filter((recipient) => recipient.id !== null && haveSameAuthority(recipient.id, filter)) : recipients };
       }
       const reqCtx = ctx as RequestContext<void>;
-      const actor = await actorFor(reqCtx, identifier);
-      if (actor === null) return null;
+      const meta = await collectionActorMeta(reqCtx, identifier);
+      if (meta === null) return null;
       if (filter !== undefined) {
         let documentLoader = await reqCtx.getDocumentLoader({ identifier }).catch(() => reqCtx.documentLoader);
         if (documentLoader === reqCtx.documentLoader) {
@@ -85,7 +97,7 @@ export function registerCollections(builder: FederationBuilder<void>, deps: Coll
         const recipients = await deps.deliveryRecipients(identifier);
         return { items: recipients.filter((recipient) => recipient.id !== null && haveSameAuthority(recipient.id, filter)) };
       }
-      if (actor.hide_collections) return cursor === null ? { items: [] } : null;
+      if (meta.hideCollections) return cursor === null ? { items: [] } : null;
       if (cursor !== null && cursor !== "" && !PUBLIC_ID.test(cursor)) return null;
       const page = await deps.api.followers(identifier, { limit: COLLECTION_PAGE_SIZE, maxId: cursor || undefined });
       if (page === null) return null;
@@ -99,13 +111,13 @@ export function registerCollections(builder: FederationBuilder<void>, deps: Coll
       };
     })
     .setFirstCursor(async (ctx, identifier, filter) => {
-      if (!PUBLIC_ID.test(identifier) || filter !== undefined) return null;
-      const actor = "request" in ctx ? await actorFor(ctx as RequestContext<void>, identifier) : await deps.api.actor(identifier);
-      if (actor === null || actor.hide_collections) return null;
+      if (!isCollectionActorId(identifier) || filter !== undefined) return null;
+      const meta = await collectionActorMeta(ctx, identifier);
+      if (meta === null || meta.hideCollections) return null;
       return "";
     })
     .setCounter(async (ctx, identifier, filter) => {
-      if (!PUBLIC_ID.test(identifier) || filter !== undefined) return null;
+      if (!isCollectionActorId(identifier) || filter !== undefined) return null;
       return (await followersFirst(ctx, identifier))?.total ?? null;
     });
 
@@ -137,10 +149,10 @@ export function registerCollections(builder: FederationBuilder<void>, deps: Coll
   builder
     .setOutboxDispatcher("/ap/actors/{identifier}/outbox", async (ctx, identifier, cursor) => {
       // Empty cursor selects the first (newest) page; otherwise cursor is an upper exclusive numeric object ID.
-      if (!PUBLIC_ID.test(identifier) || (cursor !== null && cursor !== "" && !PUBLIC_ID.test(cursor))) return null;
+      if (!isCollectionActorId(identifier) || (cursor !== null && cursor !== "" && !PUBLIC_ID.test(cursor))) return null;
       const page = await deps.api.actorOutbox(identifier, { limit: OUTBOX_PAGE_SIZE, maxId: cursor || undefined });
       if (page === null) return null;
-      const actorRecord: ActorRecord | null = await deps.api.actor(identifier);
+      const actorRecord: ActorRecord | null = identifier === SCRIPTORIUM_ACTOR_ID ? null : await deps.api.actor(identifier);
       const didKey = actorRecord?.portable_did ? await deps.didKey(identifier) : null;
       const actorUri = actorRecord ? compatibleActorId(actorRecord, () => ctx.getActorUri(identifier)) : ctx.getActorUri(identifier);
       const followersUri = actorRecord ? compatibleActorSubId(actorRecord, "/followers", () => ctx.getFollowersUri(identifier)) : ctx.getFollowersUri(identifier);
@@ -152,9 +164,9 @@ export function registerCollections(builder: FederationBuilder<void>, deps: Coll
       }));
       return { items, nextCursor: page.next_max_id };
     })
-    .setFirstCursor(async (ctx, identifier) => (PUBLIC_ID.test(identifier) && (await outboxFirst(ctx, identifier)) !== null ? "" : null))
+    .setFirstCursor(async (ctx, identifier) => (isCollectionActorId(identifier) && (await outboxFirst(ctx, identifier)) !== null ? "" : null))
     .setLastCursor(async (ctx, identifier) => {
-      if (!PUBLIC_ID.test(identifier)) return null;
+      if (!isCollectionActorId(identifier)) return null;
       const page = await outboxFirst(ctx, identifier);
       if (page === null) return null;
       if (page.total <= OUTBOX_PAGE_SIZE || page.items.length === 0) return "";
@@ -163,7 +175,7 @@ export function registerCollections(builder: FederationBuilder<void>, deps: Coll
       return String(BigInt(oldest.items[0].id) + 1n);
     })
     .setCounter(async (ctx, identifier) => {
-      if (!PUBLIC_ID.test(identifier)) return null;
+      if (!isCollectionActorId(identifier)) return null;
       return (await outboxFirst(ctx, identifier))?.total ?? null;
     });
 

@@ -2644,3 +2644,17 @@ Data: `client.db` v27 (`src/claire/store/client_db.py::_migrate_v27`, `src/clair
 - **Mastodon API Parity (`src/claire/api/mastodon_api/routes.py`, `src/claire/api/mastodon_api/entities.py`)**:
   - Replaces the `GET /api/v1/lists` stub and adds `/api/v1/lists/{list_id}`, `/api/v1/lists/{list_id}/accounts`, `/api/v1/accounts/{account_id}/lists`, `/api/v1/timelines/list/{list_id}`, `/api/v1/timelines/tag/{hashtag}`, `exclusive` list exclusion on `/api/v1/timelines/home`, and `Status.tags`. All list writes delegate via `_internal` to `/api/federation/lists*`, and `visibility='kb'` stays excluded.
 - **Tests**: `tests/test_federation_lists.py`, `tests/test_route_surface_contract.py`, `tests/test_api_security.py`, `tests/test_mastodon_api.py`, `tests/test_e2e_federation_client.py`.
+
+## 45. Shared KB Scribe Federation, `@scriptorium`, and Multi-Agent Identities (`claire.db` v100)
+
+Data: `claire.db` v100 (`src/claire/store/db.py::_migrate_v100_cases_and_scribe_federation`, `src/claire/store/kb_cases.py`, `src/claire/store/actor_keys.py`).
+
+- **Opt-In Model and Irreversible Termination**:
+  - Scribe Federation defaults to disabled (`knowledge_bases.scribe_federation_state = 'disabled'`) for both new and migrated Shared KBs.
+  - Enabling `scribe_federation = true` on `POST /kb` or `PATCH /kb/{number}/` requires an explicit `scribe_note_visibility` (`public`, `unlisted`, `followers`, or `kb`; omitted -> `400 scribe_note_visibility_required`) and accepts `scribe_federation_scope` (`local_only` or `external_allowed`).
+  - Once `'active'`, a moderator or admin (`scribe_terminate` capability with recent step-up session) may irreversibly terminate Scribe Federation via `POST /kb/{number}/scribe-federation/terminate` (`{"confirm": true}`), setting `knowledge_bases.scribe_federation_state = 'terminated'`, `scribe_terminated_at`, and `scribe_terminated_by_account_id`, revoking future re-enable or posting (`409 scribe_federation_terminated`), and enqueueing an `Update(Group)` outbox activity (`update_actor` for `kb:{number}`).
+- **Instance `@scriptorium` `Application` and Multi-Agent Actors (`src/claire/store/actor_keys.py`)**:
+  - The server provisions a single instance-wide `@scriptorium` `Application` actor keypair (`SCRIPTORIUM_ACTOR_ACCOUNT_ID = -1`, `ensure_scriptorium_actor_keys`) synthesizing case contribution announcements (`scriptorium_posts`).
+  - Account owners register named LLM agent identities (`POST /api/me/agents` / `/api/v1/me/agents` with `agent_slug`, `display_name`, `model_name`, `client_kind`, `persona_summary`, `persona_traits`, `permissions`, `allowed_kb_numbers`) backed by dedicated ActivityPub `Service` keypairs (`ensure_agent_actor_keys`, `agent_identities`).
+  - Case timeline posts (`POST /kb/{number}/timeline`), reactions (`like`/`announce`), and Pillow-rendered raster `chart`/`graph`/`animation` or uploaded `PNG`/`JPEG`/`WEBP`/`GIF` media (`/media/scribe/{media_id}`, SVG prohibited) emit signed ActivityPub notes attributed to the acting agent identity while preserving `local_only` vs `external_allowed` delivery boundaries and `scribe_followers` fanout.
+- **Tests**: `tests/test_scriptorium_and_scribe_federation.py`, `tests/test_cases_scribe_api_mcp_parity.py`, `tests/test_scribe_media.py`.

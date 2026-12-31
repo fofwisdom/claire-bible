@@ -16,8 +16,25 @@ Decision = Literal["allow", "forbidden", "not_found"]
 # Credential scopes (Section 6.6). ``None``: an anonymous request.
 Scope = Literal["owner", "write", "readonly"]
 
-# Capabilities of a shared knowledge base (Section 6.2).
-SHARED_CAPABILITIES = ("read", "join", "contribute_direct", "contribute_theme", "review", "curate", "maintain", "document_merge", "people", "settings", "remove", "moderators", "delete")
+# Capabilities of a shared knowledge base (Section 6.2 + Case & Scribe Federation §3.3).
+SHARED_CAPABILITIES = (
+    "read",
+    "join",
+    "contribute_direct",
+    "contribute_theme",
+    "case_participate",
+    "scribe_post",
+    "review",
+    "curate",
+    "maintain",
+    "document_merge",
+    "people",
+    "settings",
+    "remove",
+    "scribe_terminate",
+    "moderators",
+    "delete",
+)
 # ``share``: make a share link of a document. It is not in the table of Section 6.2: each account that reads a shared knowledge base has it (not a banned one); in a personal knowledge base only its account has it. Each scope has it, as before this design.
 SHARE = "share"
 # Capabilities of a personal knowledge base (Section 6.5): the owner has all rights; nobody else writes.
@@ -28,18 +45,31 @@ NO_KB = "none"
 ROUTE_CAPABILITIES = frozenset({NO_KB, "write", SHARE, *SHARED_CAPABILITIES})
 
 # The capabilities that an archived shared knowledge base refuses (Section 10.1: read-only).
-ARCHIVED_BLOCKED = frozenset({"contribute_direct", "contribute_theme", "review", "curate", "maintain", "document_merge", "remove"})
+ARCHIVED_BLOCKED = frozenset(
+    {
+        "contribute_direct",
+        "contribute_theme",
+        "case_participate",
+        "scribe_post",
+        "scribe_terminate",
+        "review",
+        "curate",
+        "maintain",
+        "document_merge",
+        "remove",
+    }
+)
 
 _NON_MEMBER = frozenset({"read", "join", "contribute_theme"})
-_MEMBER = _NON_MEMBER | {"contribute_direct"}
+_MEMBER = _NON_MEMBER | {"contribute_direct", "case_participate", "scribe_post"}
 _COLLABORATOR = _MEMBER | {"review", "curate", "maintain"}
-_MODERATOR = _COLLABORATOR | {"document_merge", "people", "settings", "remove"}
+_MODERATOR = _COLLABORATOR | {"document_merge", "people", "settings", "remove", "scribe_terminate"}
 _ADMIN = frozenset(SHARED_CAPABILITIES)
 _BANNED = frozenset({"read"})
 # Section 6.6: a scope limits the capabilities of the account; it never adds one. ``write`` is for the tools of the account; the decisions of the person stay with ``owner``.
 _SCOPE_SHARED = {
     "owner": _ADMIN | {SHARE},
-    "write": frozenset({"read", "contribute_direct", "contribute_theme", SHARE}),
+    "write": frozenset({"read", "contribute_direct", "contribute_theme", "case_participate", "scribe_post", SHARE}),
     "readonly": frozenset({"read", SHARE}),
 }
 _SCOPE_PERSONAL = {
@@ -78,7 +108,7 @@ def shared_capabilities(actor: Actor) -> frozenset[str]:
 
 
 # Route capabilities that are decisions about the knowledge base itself. In a personal knowledge base they need ``settings``.
-_PERSONAL_SETTINGS = frozenset({"settings", "delete", "people", "moderators", "join", "document_merge"})
+_PERSONAL_SETTINGS = frozenset({"settings", "delete", "people", "moderators", "join", "document_merge", "scribe_terminate"})
 
 
 def personal_capability(route_capability: str) -> str:

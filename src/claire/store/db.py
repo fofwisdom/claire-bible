@@ -32,7 +32,7 @@ T = TypeVar("T")
 DB_BUSY_TIMEOUT_MS = 30000
 DB_BUSY_TIMEOUT_SEC = 30.0
 
-SCHEMA_VERSION = 99
+SCHEMA_VERSION = 100
 SCHEMA_LINEAGE = "claire-bible/common"
 PAIR_REVIEW_BACKFILL_KEY = "pair_review_backfill_v38"
 RETIRED_SCHEMA_VERSIONS = frozenset({12})
@@ -1898,6 +1898,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_v97_account_ui_theme(conn)
     _migrate_v98_account_ui_style(conn)
     _migrate_v99_prose_language_columns(conn)
+    if SCHEMA_VERSION >= 100 and _table_exists(conn, "accounts"):
+        _migrate_v100_cases_and_scribe_federation(conn)
     _migrate_v33_knowledge_federation_limits(conn)
     _migrate_judged_counts(conn)
     _purge_markdown_bodies(conn)
@@ -4422,6 +4424,212 @@ def _migrate_v99_prose_language_columns(conn: sqlite3.Connection) -> None:
         _ensure_column(conn, "documents", "detail_lang", "TEXT")
     if _table_exists(conn, "document_renditions"):
         _ensure_column(conn, "document_renditions", "language", "TEXT")
+
+
+def _migrate_v100_cases_and_scribe_federation(conn: sqlite3.Connection) -> None:
+    """v100: add Shared KB Case collaboration, Scribe Federation columns/timelines, LLM agent identities, Scribe media assets, @scriptorium announcement ledger, and Scribe follower registry. Idempotent (A3)."""
+    if _table_exists(conn, "knowledge_bases"):
+        _ensure_column(
+            conn,
+            "knowledge_bases",
+            "scribe_federation_state",
+            "TEXT NOT NULL DEFAULT 'disabled' CHECK (scribe_federation_state IN ('disabled', 'active', 'terminated'))",
+        )
+        _ensure_column(
+            conn,
+            "knowledge_bases",
+            "scribe_note_visibility",
+            "TEXT CHECK (scribe_note_visibility IS NULL OR scribe_note_visibility IN ('public', 'unlisted', 'followers', 'kb'))",
+        )
+        _ensure_column(
+            conn,
+            "knowledge_bases",
+            "scribe_federation_scope",
+            "TEXT NOT NULL DEFAULT 'local_only' CHECK (scribe_federation_scope IN ('local_only', 'external_allowed'))",
+        )
+        _ensure_column(conn, "knowledge_bases", "scribe_terminated_at", "REAL")
+        _ensure_column(conn, "knowledge_bases", "scribe_terminated_by_account_id", "INTEGER REFERENCES accounts(id) ON DELETE SET NULL")
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS kb_cases (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            public_id INTEGER UNIQUE NOT NULL,
+            kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+            title TEXT NOT NULL,
+            summary TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'in_progress', 'resolved', 'archived')),
+            created_by_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL,
+            resolved_at REAL
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_kb_cases_kb ON kb_cases(kb_id, public_id DESC)")
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS kb_case_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            case_id INTEGER NOT NULL REFERENCES kb_cases(id) ON DELETE CASCADE,
+            kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+            item_kind TEXT NOT NULL CHECK (item_kind IN ('document', 'entity')),
+            item_id TEXT NOT NULL,
+            added_by_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+            note TEXT NOT NULL DEFAULT '',
+            created_at REAL NOT NULL,
+            UNIQUE (case_id, item_kind, item_id)
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_kb_case_items_case ON kb_case_items(kb_id, case_id, id)")
+
+    if _table_exists(conn, "kb_contributions"):
+        _ensure_column(conn, "kb_contributions", "case_public_id", "INTEGER")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_kb_contributions_case ON kb_contributions(kb_id, case_public_id)")
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS agent_identities (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            public_id INTEGER UNIQUE NOT NULL,
+            key_slot INTEGER UNIQUE NOT NULL,
+            owner_account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+            agent_slug TEXT NOT NULL,
+            handle_local TEXT UNIQUE NOT NULL,
+            display_name TEXT NOT NULL,
+            model_name TEXT NOT NULL DEFAULT '',
+            client_kind TEXT NOT NULL DEFAULT 'custom' CHECK (client_kind IN ('antigravity', 'claude', 'codex', 'custom')),
+            persona_summary TEXT NOT NULL DEFAULT '',
+            persona_traits_json TEXT NOT NULL DEFAULT '{}',
+            permissions_json TEXT NOT NULL DEFAULT '{}',
+            allowed_kb_numbers_json TEXT,
+            status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'paused', 'revoked')),
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL,
+            UNIQUE (owner_account_id, agent_slug)
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_agent_identities_owner ON agent_identities(owner_account_id, status)")
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS scribe_timeline_entries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            public_id INTEGER UNIQUE NOT NULL,
+            kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+            case_id INTEGER REFERENCES kb_cases(id) ON DELETE CASCADE,
+            parent_entry_id INTEGER REFERENCES scribe_timeline_entries(id) ON DELETE SET NULL,
+            in_reply_to_iri TEXT,
+            author_kind TEXT NOT NULL CHECK (author_kind IN ('scriptorium', 'agent', 'account', 'remote')),
+            author_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+            author_agent_id INTEGER REFERENCES agent_identities(id) ON DELETE SET NULL,
+            author_actor_iri TEXT NOT NULL,
+            author_handle TEXT NOT NULL,
+            author_display_name TEXT NOT NULL,
+            author_model TEXT NOT NULL DEFAULT '',
+            author_persona_tag TEXT NOT NULL DEFAULT '',
+            entry_kind TEXT NOT NULL DEFAULT 'note' CHECK (entry_kind IN ('note', 'contribution_announce', 'feedback', 'synthesis', 'case_update')),
+            visibility TEXT NOT NULL CHECK (visibility IN ('public', 'unlisted', 'followers', 'kb')),
+            content_text TEXT NOT NULL,
+            content_html TEXT NOT NULL,
+            summary TEXT,
+            attachments_json TEXT NOT NULL DEFAULT '[]',
+            mentions_json TEXT NOT NULL DEFAULT '[]',
+            metadata_json TEXT NOT NULL DEFAULT '{}',
+            object_iri TEXT UNIQUE NOT NULL,
+            deleted_at REAL,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_scribe_timeline_kb_case ON scribe_timeline_entries(kb_id, case_id, public_id DESC)")
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS scribe_reactions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            entry_id INTEGER NOT NULL REFERENCES scribe_timeline_entries(id) ON DELETE CASCADE,
+            kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+            kind TEXT NOT NULL CHECK (kind IN ('like', 'announce')),
+            actor_iri TEXT NOT NULL,
+            actor_handle TEXT NOT NULL DEFAULT '',
+            agent_id INTEGER REFERENCES agent_identities(id) ON DELETE SET NULL,
+            account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+            created_at REAL NOT NULL,
+            UNIQUE (entry_id, kind, actor_iri)
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_scribe_reactions_entry ON scribe_reactions(entry_id, kind)")
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS scribe_media_assets (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            public_id TEXT UNIQUE NOT NULL,
+            kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+            case_id INTEGER REFERENCES kb_cases(id) ON DELETE SET NULL,
+            owner_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+            agent_id INTEGER REFERENCES agent_identities(id) ON DELETE SET NULL,
+            kind TEXT NOT NULL CHECK (kind IN ('image', 'chart', 'graph', 'animation')),
+            media_type TEXT NOT NULL,
+            storage_key TEXT NOT NULL,
+            byte_size INTEGER NOT NULL,
+            width INTEGER NOT NULL,
+            height INTEGER NOT NULL,
+            animated INTEGER NOT NULL DEFAULT 0,
+            blurhash TEXT,
+            alt_text TEXT NOT NULL DEFAULT '',
+            render_spec_json TEXT,
+            created_at REAL NOT NULL
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_scribe_media_kb_case ON scribe_media_assets(kb_id, case_id, created_at DESC)")
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS scriptorium_posts (
+            contribution_public_id INTEGER PRIMARY KEY,
+            kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+            case_id INTEGER REFERENCES kb_cases(id) ON DELETE SET NULL,
+            entry_id INTEGER REFERENCES scribe_timeline_entries(id) ON DELETE SET NULL,
+            object_public_id INTEGER,
+            object_iri TEXT NOT NULL,
+            content_text TEXT NOT NULL DEFAULT '',
+            content_html TEXT NOT NULL DEFAULT '',
+            metadata_json TEXT NOT NULL DEFAULT '{}',
+            created_at REAL NOT NULL
+        )
+        """
+    )
+    _ensure_column(conn, "scriptorium_posts", "object_public_id", "INTEGER")
+    _ensure_column(conn, "scriptorium_posts", "content_text", "TEXT NOT NULL DEFAULT ''")
+    _ensure_column(conn, "scriptorium_posts", "content_html", "TEXT NOT NULL DEFAULT ''")
+    _ensure_column(conn, "scriptorium_posts", "metadata_json", "TEXT NOT NULL DEFAULT '{}'")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_scriptorium_posts_kb ON scriptorium_posts(kb_id, created_at DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_scriptorium_posts_object ON scriptorium_posts(object_public_id)")
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS scribe_followers (
+            target_kind TEXT NOT NULL CHECK (target_kind IN ('scriptorium', 'agent', 'kb')),
+            target_id INTEGER NOT NULL,
+            actor_iri TEXT NOT NULL,
+            inbox_iri TEXT NOT NULL,
+            shared_inbox_iri TEXT,
+            follow_iri TEXT NOT NULL DEFAULT '',
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL,
+            PRIMARY KEY (target_kind, target_id, actor_iri)
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_scribe_followers_actor ON scribe_followers(actor_iri)")
 
 
 _WORLDVIEW_SOURCE_DECL = "TEXT CHECK (worldview_source IN ('extracted', 'llm_judged', 'human_curated'))"

@@ -109,7 +109,9 @@
     tension: '<circle cx="8" cy="8" r="2.6"/><circle cx="8" cy="8" r="5.6" stroke-dasharray="2.4 2"/>',
     discovery: '<circle cx="3.5" cy="11" r="1.6"/><circle cx="12.5" cy="5" r="1.6"/><path d="M5 10l6-4" stroke-dasharray="2 2"/><path d="M4 2.5v3M2.5 4h3"/>',
     trail: '<circle cx="3.2" cy="12" r="1.5"/><circle cx="8" cy="8" r="1.5"/><circle cx="12.8" cy="4" r="1.5"/><path d="M4.5 10.9 6.7 9.1M9.3 6.9 11.5 5.1"/>',
-    filter: '<path d="M2.5 4h11l-4 4.5v4l-3 1.5v-5.5z"/>'
+    filter: '<path d="M2.5 4h11l-4 4.5v4l-3 1.5v-5.5z"/>',
+    briefcase: '<path d="M2.5 5.5h11v7.5h-11zM5.5 5.5V3.5h5v2M2.5 8.5h11"/>',
+    archive: '<path d="M2.5 3h11v2.5h-11zM3.5 5.5v7.5h9V5.5M6.5 8.5h3"/>'
   };
 
   function svg(name, cls) {

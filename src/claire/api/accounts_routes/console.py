@@ -217,6 +217,13 @@ ACCOUNT_AI_SPECS: tuple[ConsoleSectionSpec, ...] = (
         icon="graph",
         theme_scoped=True,
     ),
+    ConsoleSectionSpec(
+        slug="agents",
+        path="/account/agents",
+        area="account",
+        group_id="ai",
+        icon="bot",
+    ),
 )
 
 # The laboratory (/laboratory/*, LABORATORY_DESIGN.md): the server administrator only; api.accounts_routes.laboratory renders the bodies.
@@ -790,6 +797,12 @@ def _build_settings_account_section(
         body, extra = settings_federation_body(ctx, account=account)
     elif spec.slug == "providers":
         body, extra = _account_providers_body(ctx, principal=principal, mode=mode, account=account, admin_viewer=admin_viewer)
+    elif spec.slug == "agents":
+        return SettingsSectionRender(
+            body_html=console_host("account-agents-host", loading_text=t("console.common.loading"), panel_host="account:agents", attrs={"aria-label": t("console.section.account.agents.title")}),
+            extra_bootstrap={"account": {"public_id": str(account.public_id), "display_name": account.display_name, "username": account.username}},
+            extra_scripts_html='<script src="/static/js/console_agents.js" defer></script>',
+        )
     elif spec.slug == "pipeline":
         return SettingsSectionRender(
             body_html=_support_pipeline_body(ctx, account=account, admin_viewer=admin_viewer),

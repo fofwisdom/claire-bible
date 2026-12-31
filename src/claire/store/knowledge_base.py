@@ -158,6 +158,12 @@ class KnowledgeBaseInfo:
     target_space_id: str | None = None
     effective_knowledge_type: str | None = None
     worldview_updated_at: float | None = None
+    # v100 (Case collaboration & Scribe Federation).
+    scribe_federation_state: str = "disabled"
+    scribe_note_visibility: str | None = None
+    scribe_federation_scope: str = "local_only"
+    scribe_terminated_at: float | None = None
+    scribe_terminated_by_account_id: int | None = None
 
     def __getattribute__(self, name: str) -> Any:
         if name in ("label", "description") and object.__getattribute__(self, "is_personal"):
@@ -269,8 +275,154 @@ def _owner_account_id(data: dict[str, Any], source: str, *, allow_none: bool = F
 
 JOIN_POLICIES = ("open", "approval")
 KB_STATES = ("active", "archived")
+SCRIBE_FEDERATION_STATES = ("disabled", "active", "terminated")
+SCRIBE_NOTE_VISIBILITIES = ("public", "unlisted", "followers", "kb")
+SCRIBE_FEDERATION_SCOPES = ("local_only", "external_allowed")
+CONTRIBUTOR_ROLES = ("member", "collaborator")
 MAX_SEED_ENTITIES = 20
 MAX_SEED_ENTITY_LENGTH = 200
+
+
+class BulkContributorError(ValueError):
+    """Explicit failure when resolving contributor accounts or source shared KBs."""
+
+    def __init__(self, status: int, code: str, message: str | None = None) -> None:
+        super().__init__(message or code)
+        self.status = status
+        self.code = code
+
+
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def search_accounts(conn: sqlite3.Connection, query: str = "", *, limit: int = 20) -> list[dict[str, Any]]:
+    """Search active accounts for Shared KB contributor selection.
+
+    Substring matches apply only to ``profile_public = 1`` accounts; private-profile accounts match only by exact case-insensitive ``username``. Never returns emails, credentials, or non-active accounts.
+    """
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 50:
+        raise ValueError("limit must be an integer between 1 and 50")
+    cleaned = str(query or "").strip()
+    if not cleaned:
+        rows = conn.execute(
+            "SELECT id, public_id, username, display_name, profile_public "
+            "FROM accounts WHERE status='active' AND username IS NOT NULL AND profile_public=1 "
+            "ORDER BY lower(username), id LIMIT ?",
+            (limit,),
+        ).fetchall()
+    else:
+        lowered = cleaned.lower()
+        like_pat = f"%{_escape_like(lowered)}%"
+        ascii_exact = lowered if cleaned.isascii() else ""
+        if ascii_exact:
+            rows = conn.execute(
+                "SELECT id, public_id, username, display_name, profile_public "
+                "FROM accounts "
+                "WHERE status='active' AND username IS NOT NULL AND ("
+                "  (profile_public=1 AND (lower(username) LIKE ? ESCAPE '\\' OR lower(display_name) LIKE ? ESCAPE '\\' OR CAST(public_id AS TEXT)=?))"
+                "  OR (profile_public=0 AND lower(username)=?)"
+                ") "
+                "ORDER BY CASE WHEN lower(username)=? THEN 0 ELSE 1 END, lower(username), id LIMIT ?",
+                (like_pat, like_pat, cleaned, ascii_exact, ascii_exact, limit),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT id, public_id, username, display_name, profile_public "
+                "FROM accounts "
+                "WHERE status='active' AND username IS NOT NULL AND profile_public=1 AND lower(display_name) LIKE ? ESCAPE '\\' "
+                "ORDER BY lower(username), id LIMIT ?",
+                (like_pat, limit),
+            ).fetchall()
+    return [
+        {
+            "account_id": int(r["id"]),
+            "account": ids.format_public_id(int(r["public_id"])),
+            "display_name": str(r["display_name"] or ""),
+            "username": None if r["username"] is None else str(r["username"]),
+            "profile_public": bool(r["profile_public"]),
+        }
+        for r in rows
+    ]
+
+
+def _resolve_single_account_ref(conn: sqlite3.Connection, ref: str | int) -> int:
+    """Resolve one active account by 18-digit ``public_id`` or exact case-insensitive ``username``."""
+    if isinstance(ref, bool):
+        raise BulkContributorError(400, "contributor_account_invalid", "Invalid contributor account reference")
+    text = str(ref).strip()
+    if not text:
+        raise BulkContributorError(400, "contributor_account_invalid", "Empty contributor account reference")
+    row = None
+    if text.isascii() and text.isdigit():
+        try:
+            pub_id = ids.parse_public_id(text)
+        except ValueError as exc:
+            raise BulkContributorError(400, "contributor_account_invalid", f"Invalid account number: {text!r}") from exc
+        row = conn.execute("SELECT id, status FROM accounts WHERE public_id=?", (pub_id,)).fetchone()
+    else:
+        if not text.isascii():
+            raise BulkContributorError(400, "contributor_account_invalid", f"Invalid account username: {text!r}")
+        row = conn.execute("SELECT id, status FROM accounts WHERE lower(username)=?", (text.lower(),)).fetchone()
+    if row is None or str(row["status"]) != "active":
+        raise BulkContributorError(404, "contributor_account_not_found", f"Active contributor account not found: {text!r}")
+    return int(row["id"])
+
+
+def resolve_bulk_contributor_ids(
+    conn: sqlite3.Connection,
+    *,
+    founder_account_id: int | None = None,
+    contributor_accounts: Sequence[str | int] | None = None,
+    copy_members_from_kbs: Sequence[str | int] | None = None,
+) -> list[int]:
+    """Validate and deduplicate active contributor account IDs from explicit accounts and source Shared KBs.
+
+    - Validates every explicit account reference (must exist and be ``active``).
+    - Validates every source Shared KB reference (must be an 18-digit Shared KB number; rejects personal or missing KBs).
+    - Copies only ``state='active'`` memberships belonging to ``status='active'`` accounts.
+    - Excludes ``founder_account_id`` so the founder retains ``moderator`` protection (CT8).
+    """
+    ordered: list[int] = []
+    seen: set[int] = set()
+
+    def _add(aid: int) -> None:
+        if founder_account_id is not None and aid == int(founder_account_id):
+            return
+        if aid not in seen:
+            seen.add(aid)
+            ordered.append(aid)
+
+    for ref in contributor_accounts or ():
+        _add(_resolve_single_account_ref(conn, ref))
+
+    for kb_ref in copy_members_from_kbs or ():
+        if isinstance(kb_ref, bool):
+            raise BulkContributorError(400, "source_kb_invalid", "Invalid source KB number")
+        text = str(kb_ref).strip()
+        if not text or not text.isascii() or not text.isdigit():
+            raise BulkContributorError(400, "source_kb_invalid", f"Invalid source KB number: {kb_ref!r}")
+        try:
+            kb_number = ids.parse_public_id(text)
+        except ValueError as exc:
+            raise BulkContributorError(400, "source_kb_invalid", f"Invalid source KB number: {kb_ref!r}") from exc
+        kb_row = conn.execute(
+            "SELECT id, is_personal, account_id FROM knowledge_bases WHERE number=?",
+            (kb_number,),
+        ).fetchone()
+        if kb_row is None or int(kb_row["is_personal"] or 0) == 1 or kb_row["account_id"] is not None:
+            raise BulkContributorError(404, "source_kb_not_found", f"Shared knowledge base not found: {text}")
+        member_rows = conn.execute(
+            "SELECT m.account_id FROM kb_memberships m "
+            "JOIN accounts a ON a.id = m.account_id "
+            "WHERE m.kb_id=? AND m.state='active' AND a.status='active' "
+            "ORDER BY m.requested_at, m.account_id",
+            (int(kb_row["id"]),),
+        ).fetchall()
+        for mr in member_rows:
+            _add(int(mr["account_id"]))
+
+    return ordered
 
 
 def _clean_seed_aliases(raw_aliases: Any, *, canonical_norm: str) -> list[str]:
@@ -440,6 +592,22 @@ def _row_to_theme(row: Any, default_db_path: str) -> KnowledgeBaseInfo:
     eff_kt = None if is_def else (str(raw_eff_kt) if raw_eff_kt in ("real", "fictional") else (str(kt) if kt in ("real", "fictional") else None))
     raw_wv_ts = d.get("worldview_updated_at")
     wv_ts = float(raw_wv_ts) if raw_wv_ts is not None else None
+    raw_scribe_state = str(d.get("scribe_federation_state") or "disabled")
+    scribe_state = raw_scribe_state if raw_scribe_state in SCRIBE_FEDERATION_STATES else "disabled"
+    raw_scribe_vis = d.get("scribe_note_visibility")
+    scribe_vis = str(raw_scribe_vis) if raw_scribe_vis in SCRIBE_NOTE_VISIBILITIES else None
+    raw_scribe_scope = str(d.get("scribe_federation_scope") or "local_only")
+    scribe_scope = raw_scribe_scope if raw_scribe_scope in SCRIBE_FEDERATION_SCOPES else "local_only"
+    raw_term_at = d.get("scribe_terminated_at")
+    scribe_term_at = float(raw_term_at) if raw_term_at is not None else None
+    raw_term_by = d.get("scribe_terminated_by_account_id")
+    scribe_term_by = int(raw_term_by) if raw_term_by is not None else None
+    if is_def:
+        scribe_state = "disabled"
+        scribe_vis = None
+        scribe_scope = "local_only"
+        scribe_term_at = None
+        scribe_term_by = None
     return KnowledgeBaseInfo(
         id=tid,
         seq=int(d.get("seq", tid)),
@@ -470,6 +638,11 @@ def _row_to_theme(row: Any, default_db_path: str) -> KnowledgeBaseInfo:
         target_space_id=str(d["target_space_id"]).strip() if d.get("target_space_id") else None,
         effective_knowledge_type=eff_kt,
         worldview_updated_at=wv_ts,
+        scribe_federation_state=scribe_state,
+        scribe_note_visibility=scribe_vis,
+        scribe_federation_scope=scribe_scope,
+        scribe_terminated_at=scribe_term_at,
+        scribe_terminated_by_account_id=scribe_term_by,
     )
 
 
@@ -1010,6 +1183,12 @@ class KnowledgeBaseManager:
         account_id: int = dbm.ADMIN_ACCOUNT_ID,
         knowledge_type: str | None = None,
         seed_entities: Any = None,
+        scribe_federation: bool = False,
+        scribe_note_visibility: str | None = None,
+        scribe_federation_scope: str = "local_only",
+        contributor_accounts: Sequence[str | int] | None = None,
+        copy_members_from_kbs: Sequence[str | int] | None = None,
+        contributor_role: str = "member",
     ) -> KnowledgeBaseInfo:
         """Make a knowledge base.
 
@@ -1022,8 +1201,11 @@ class KnowledgeBaseManager:
         if is_personal:
             if knowledge_type is not None:
                 raise ValueError("a personal knowledge base has no knowledge type")
-            if seed_entities:
+            if seed_entities or scribe_federation or scribe_note_visibility is not None or scribe_federation_scope != "local_only" or contributor_accounts or copy_members_from_kbs:
                 raise ValueError("kb_shared_only")
+            scribe_state = "disabled"
+            scribe_vis: str | None = None
+            scribe_scope = "local_only"
         else:
             if knowledge_type not in ("real", "fictional"):
                 raise ValueError("knowledge_type_required")
@@ -1031,6 +1213,24 @@ class KnowledgeBaseManager:
                 raise ValueError("a shared knowledge base is always public")
             if seed_entities is not None:
                 seeds = validate_seed_entities(seed_entities)
+            if contributor_role not in CONTRIBUTOR_ROLES:
+                raise ValueError("contributor_role_invalid")
+            if scribe_federation_scope not in SCRIBE_FEDERATION_SCOPES:
+                raise ValueError("scribe_federation_scope_invalid")
+            if scribe_federation:
+                if scribe_note_visibility is None:
+                    raise ValueError("scribe_note_visibility_required")
+                if scribe_note_visibility not in SCRIBE_NOTE_VISIBILITIES:
+                    raise ValueError("scribe_note_visibility_invalid")
+                scribe_state = "active"
+                scribe_vis = scribe_note_visibility
+                scribe_scope = scribe_federation_scope
+            else:
+                if scribe_note_visibility is not None:
+                    raise ValueError("scribe_federation_required")
+                scribe_state = "disabled"
+                scribe_vis = None
+                scribe_scope = "local_only"
 
         # A personal knowledge base has no stored name (see ``personal_kb_label``).
         cleaned_label = "" if is_personal else str(label or "").strip()
@@ -1045,38 +1245,50 @@ class KnowledgeBaseManager:
 
         self.reload()
 
-        # 동일 계정 내 동일 레이블 중복 방지 (account_id, label)
-        seq = self._next_seq
-        self._next_seq += 1
-
         db_file = getattr(self.settings, "db_file", None) or Path("data/claire.db")
         db_path = str(db_file)
 
         now = time.time()
         eff_kt = None if is_personal else knowledge_type  # a personal knowledge base has no knowledge type (U1)
-        theme = KnowledgeBaseInfo(
-            id=seq,
-            seq=seq,
-            label=cleaned_label,
-            description=str(description or "").strip(),
-            db_path=db_path,
-            is_personal=bool(is_personal),
-            is_public=bool(is_public),
-            fqdn=norm_fqdn,
-            ga_measurement_id=norm_ga,
-            presentation_enabled=bool(presentation_enabled),
-            created_at=now,
-            updated_at=now,
-            account_id=account_id if is_personal else None,
-            created_by_account_id=None if is_personal else account_id,
-            knowledge_type=None if is_personal else knowledge_type,
-            seed_entities=seeds,
-            effective_knowledge_type=eff_kt,
-            worldview_updated_at=now,
-        )
 
         conn = dbm.connect(db_file)
         try:
+            resolved_contributors: list[int] = []
+            if not is_personal and (contributor_accounts or copy_members_from_kbs):
+                resolved_contributors = resolve_bulk_contributor_ids(
+                    conn,
+                    founder_account_id=account_id,
+                    contributor_accounts=contributor_accounts,
+                    copy_members_from_kbs=copy_members_from_kbs,
+                )
+
+            seq = self._next_seq
+            self._next_seq += 1
+
+            theme = KnowledgeBaseInfo(
+                id=seq,
+                seq=seq,
+                label=cleaned_label,
+                description=str(description or "").strip(),
+                db_path=db_path,
+                is_personal=bool(is_personal),
+                is_public=bool(is_public),
+                fqdn=norm_fqdn,
+                ga_measurement_id=norm_ga,
+                presentation_enabled=bool(presentation_enabled),
+                created_at=now,
+                updated_at=now,
+                account_id=account_id if is_personal else None,
+                created_by_account_id=None if is_personal else account_id,
+                knowledge_type=None if is_personal else knowledge_type,
+                seed_entities=seeds,
+                effective_knowledge_type=eff_kt,
+                worldview_updated_at=now,
+                scribe_federation_state=scribe_state,
+                scribe_note_visibility=scribe_vis,
+                scribe_federation_scope=scribe_scope,
+            )
+
             salt = dbm.read_id_salt(conn)
 
             def _insert(number: int) -> None:
@@ -1088,8 +1300,9 @@ class KnowledgeBaseManager:
                         fqdn, ga_measurement_id, sorcerer,
                         presentation_enabled, created_at, updated_at, account_id,
                         number, visibility_epoch, created_by_account_id, knowledge_type, seed_entities,
-                        effective_knowledge_type, worldview_updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        effective_knowledge_type, worldview_updated_at,
+                        scribe_federation_state, scribe_note_visibility, scribe_federation_scope
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         theme.id,
@@ -1114,6 +1327,9 @@ class KnowledgeBaseManager:
                         json.dumps(list(theme.seed_entities), ensure_ascii=False),
                         theme.effective_knowledge_type,
                         theme.worldview_updated_at,
+                        theme.scribe_federation_state,
+                        theme.scribe_note_visibility,
+                        theme.scribe_federation_scope,
                     ),
                 )
 
@@ -1133,6 +1349,26 @@ class KnowledgeBaseManager:
                 from . import kb_collab
 
                 kb_collab.add_membership(conn, kb_id=theme.id, account_id=account_id, role="moderator", state="active", now=now)
+                for contrib_id in resolved_contributors:
+                    kb_collab.add_membership(
+                        conn,
+                        kb_id=theme.id,
+                        account_id=contrib_id,
+                        role=contributor_role,
+                        state="active",
+                        decided_by_account_id=account_id,
+                        now=now,
+                    )
+                if resolved_contributors:
+                    kb_collab.log_moderation(
+                        conn,
+                        kb_id=theme.id,
+                        actor_account_id=account_id,
+                        action="bulk_add_members",
+                        target=str(len(resolved_contributors)),
+                        reason=contributor_role,
+                        now=now,
+                    )
             conn.commit()
         except Exception:
             conn.rollback()
@@ -1166,6 +1402,10 @@ class KnowledgeBaseManager:
         knowledge_type: str | None = None,
         seed_entities: Any = None,
         state: str | None = None,
+        scribe_federation: bool | None = None,
+        scribe_federation_state: str | None = None,
+        scribe_note_visibility: str | None = None,
+        scribe_federation_scope: str | None = None,
         allow_worldview_override: bool = False,
         actor_account_id: int | None = None,
         reason: str | None = None,
@@ -1233,9 +1473,39 @@ class KnowledgeBaseManager:
         # The knowledge type of a shared knowledge base before the change, with no default (U10): a knowledge base without a valid type fails closed in ``check_shared_transfer`` below.
         old_effective = next((value for value in (old_effective_raw, theme.knowledge_type) if value in _themes_store.KNOWLEDGE_TYPES), None)
         cleaned_reason: str | None = None
-        if any(v is not None for v in (join_policy, knowledge_type, seed_entities, state)):
+        if any(v is not None for v in (join_policy, knowledge_type, seed_entities, state, scribe_federation, scribe_federation_state, scribe_note_visibility, scribe_federation_scope)):
             if not updated.is_shared:
                 raise ValueError("kb_shared_only")
+            if updated.scribe_federation_state == "terminated" and (
+                scribe_federation is not None
+                or (scribe_federation_state is not None and scribe_federation_state != "terminated")
+                or scribe_note_visibility is not None
+                or scribe_federation_scope is not None
+            ):
+                raise ValueError("scribe_federation_terminated")
+            if updated.scribe_federation_state == "active" and (scribe_federation is False or scribe_federation_state == "disabled"):
+                raise ValueError("scribe_federation_use_terminate")
+            if scribe_federation_state is not None:
+                if scribe_federation_state not in SCRIBE_FEDERATION_STATES:
+                    raise ValueError("scribe_federation_state_invalid")
+                if scribe_federation_state == "terminated":
+                    raise ValueError("use terminate_scribe_federation to terminate Scribe Federation")
+                if scribe_federation_state == "active" and updated.scribe_federation_state == "disabled":
+                    if (scribe_note_visibility or updated.scribe_note_visibility) not in SCRIBE_NOTE_VISIBILITIES:
+                        raise ValueError("scribe_note_visibility_required")
+                    updated.scribe_federation_state = "active"
+            if scribe_federation is True and updated.scribe_federation_state == "disabled":
+                if (scribe_note_visibility or updated.scribe_note_visibility) not in SCRIBE_NOTE_VISIBILITIES:
+                    raise ValueError("scribe_note_visibility_required")
+                updated.scribe_federation_state = "active"
+            if scribe_note_visibility is not None:
+                if scribe_note_visibility not in SCRIBE_NOTE_VISIBILITIES:
+                    raise ValueError("scribe_note_visibility_invalid")
+                updated.scribe_note_visibility = scribe_note_visibility
+            if scribe_federation_scope is not None:
+                if scribe_federation_scope not in SCRIBE_FEDERATION_SCOPES:
+                    raise ValueError("scribe_federation_scope_invalid")
+                updated.scribe_federation_scope = scribe_federation_scope
             if join_policy is not None:
                 if join_policy not in JOIN_POLICIES:
                     raise ValueError("join_policy_invalid")
@@ -1304,6 +1574,9 @@ class KnowledgeBaseManager:
                     seed_entities = ?,
                     state = ?,
                     archived_at = ?,
+                    scribe_federation_state = ?,
+                    scribe_note_visibility = ?,
+                    scribe_federation_scope = ?,
                     updated_at = ?
                 WHERE id = ?
                 """,
@@ -1322,6 +1595,9 @@ class KnowledgeBaseManager:
                     json.dumps(list(updated.seed_entities), ensure_ascii=False),
                     updated.state,
                     updated.archived_at,
+                    updated.scribe_federation_state,
+                    updated.scribe_note_visibility,
+                    updated.scribe_federation_scope,
                     updated.updated_at,
                     tid,
                 ),
@@ -1372,6 +1648,71 @@ class KnowledgeBaseManager:
                 pass
         self._rebuild_fqdn_index()
         log.info("테마 #%d 메타데이터 수정 완료 (레이블: %s, FQDN: %s)", tid, updated.label, updated.fqdn or "(없음)")
+        return updated
+
+    def terminate_scribe_federation(
+        self,
+        kb_id: int | str,
+        *,
+        actor_account_id: int,
+        now: float | None = None,
+    ) -> KnowledgeBaseInfo:
+        """Irreversibly terminate Scribe Federation on an active Shared KB."""
+        self.reload()
+        try:
+            tid = int(kb_id)
+            if tid not in self._themes:
+                raise KeyError(f"존재하지 않는 테마 ID: {tid}")
+        except (ValueError, TypeError):
+            tid = self.get_kb(kb_id).id
+
+        theme = self._themes[tid]
+        if not theme.is_shared:
+            raise ValueError("kb_shared_only")
+        if theme.state == "archived":
+            raise ValueError("kb_archived")
+        if theme.scribe_federation_state == "terminated":
+            raise ValueError("scribe_federation_terminated")
+        if theme.scribe_federation_state != "active":
+            raise ValueError("scribe_federation_not_active")
+
+        ts = time.time() if now is None else float(now)
+        db_file = getattr(self.settings, "db_file", None) or Path("data/claire.db")
+        conn = dbm.connect(db_file)
+        try:
+            cur = conn.execute(
+                "UPDATE knowledge_bases SET scribe_federation_state='terminated', scribe_terminated_at=?, scribe_terminated_by_account_id=?, updated_at=? "
+                "WHERE id=? AND scribe_federation_state='active'",
+                (ts, int(actor_account_id), ts, tid),
+            )
+            if cur.rowcount != 1:
+                conn.rollback()
+                raise ValueError("scribe_federation_not_active")
+            from . import kb_collab
+
+            kb_collab.log_moderation(
+                conn,
+                kb_id=tid,
+                actor_account_id=int(actor_account_id),
+                action="scribe_terminate",
+                target=ids.format_public_id(theme.number) if theme.number is not None else str(tid),
+                now=ts,
+            )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+        updated = replace(
+            theme,
+            scribe_federation_state="terminated",
+            scribe_terminated_at=ts,
+            scribe_terminated_by_account_id=int(actor_account_id),
+            updated_at=ts,
+        )
+        self._themes[tid] = updated
         return updated
 
     def delete_kb(self, kb_id: int | str, *, purge: bool = False) -> KnowledgeBaseInfo:

@@ -138,7 +138,7 @@ def test_v99_v28_migrations_zero_backfill_and_store_queries(tmp_path: Path) -> N
     conn = dbm.connect(db_file)
     try:
         dbm.init_db(conn)
-        assert dbm.SCHEMA_VERSION == 99
+        assert dbm.SCHEMA_VERSION >= 99
 
         # Pre-existing unlabelled row stays NULL after idempotent re-init.
         conn.execute(

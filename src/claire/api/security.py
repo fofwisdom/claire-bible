@@ -581,6 +581,25 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("GET", "/members"): _namespaced("read", "read"),
     ("HEAD", "/members"): _namespaced("read", "read"),
     ("PATCH", "/members/{account}"): _namespaced("owner", "people"),
+    ("POST", "/members/bulk"): _namespaced("owner", "people"),
+    ("POST", "/scribe-federation/terminate"): _namespaced("owner", "scribe_terminate", step_up=True),
+    ("GET", "/cases"): _namespaced("read", "read"),
+    ("HEAD", "/cases"): _namespaced("read", "read"),
+    ("POST", "/cases"): _namespaced("write", "case_participate"),
+    ("GET", "/cases/{case_id}"): _namespaced("read", "read"),
+    ("HEAD", "/cases/{case_id}"): _namespaced("read", "read"),
+    ("PATCH", "/cases/{case_id}"): _namespaced("write", "case_participate"),
+    ("POST", "/cases/{case_id}/items"): _namespaced("write", "case_participate"),
+    ("DELETE", "/cases/{case_id}/items/{item_kind}/{item_id}"): _namespaced("owner", "curate"),
+    ("GET", "/cases/{case_id}/digest"): _namespaced("read", "read"),
+    ("HEAD", "/cases/{case_id}/digest"): _namespaced("read", "read"),
+    ("GET", "/timeline"): _namespaced("read", "read"),
+    ("HEAD", "/timeline"): _namespaced("read", "read"),
+    ("POST", "/timeline"): _namespaced("write", "scribe_post"),
+    ("GET", "/timeline/permissions"): _namespaced("read", "read"),
+    ("HEAD", "/timeline/permissions"): _namespaced("read", "read"),
+    ("POST", "/timeline/media"): _namespaced("write", "scribe_post"),
+    ("POST", "/timeline/{post_id}/react"): _namespaced("write", "scribe_post"),
     ("GET", "/moderation-log"): _namespaced("owner", "people"),
     ("HEAD", "/moderation-log"): _namespaced("owner", "people"),
     ("GET", "/auto-denials"): _namespaced("owner", "people"),
@@ -977,6 +996,8 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("HEAD", "/media/federation/{media_id}"): _system("public", "none"),
     ("GET", "/media/federation/{media_id}/poster"): _system("public", "none"),
     ("HEAD", "/media/federation/{media_id}/poster"): _system("public", "none"),
+    ("GET", "/media/scribe/{media_id}"): _system("public", "none"),
+    ("HEAD", "/media/scribe/{media_id}"): _system("public", "none"),
     # Moderation reports and per-account blocks (FEDIFY_NATIVE_ACTIVITYPUB_CONVERGENCE_DESIGN.md FNU2b).
     ("GET", "/api/admin/federation/reports"): _system("admin", "none"),
     ("HEAD", "/api/admin/federation/reports"): _system("admin", "none"),
@@ -1128,6 +1149,13 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("HEAD", "/api/invites"): _any("owner", "none", modes=NETWORK_ONLY),
     ("POST", "/api/invites"): _any("owner", "none", modes=NETWORK_ONLY),
     ("PATCH", "/api/invites"): _any("owner", "none", modes=NETWORK_ONLY),
+    ("GET", "/api/accounts/search"): _system("read", "none"),
+    ("HEAD", "/api/accounts/search"): _system("read", "none"),
+    ("GET", "/api/me/agents"): _system("read", "none"),
+    ("HEAD", "/api/me/agents"): _system("read", "none"),
+    ("POST", "/api/me/agents"): _system("owner", "none"),
+    ("PATCH", "/api/me/agents/{agent_id}"): _system("owner", "none"),
+    ("DELETE", "/api/me/agents/{agent_id}"): _system("owner", "none"),
     ("GET", "/api/me"): _any("owner", "none"),
     ("HEAD", "/api/me"): _any("owner", "none"),
     ("PATCH", "/api/me"): _any("owner", "none"),
@@ -1300,6 +1328,8 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("HEAD", "/account/mcp"): _system("owner", "none"),
     ("GET", "/account/webmcp"): _system("owner", "none"),
     ("HEAD", "/account/webmcp"): _system("owner", "none"),
+    ("GET", "/account/agents"): _system("owner", "none"),
+    ("HEAD", "/account/agents"): _system("owner", "none"),
     ("GET", "/settings"): _system("owner", "none"),
     ("HEAD", "/settings"): _system("owner", "none"),
     ("GET", "/settings/reader"): _system("owner", "none"),
@@ -1453,6 +1483,32 @@ ROUTE_POLICY: Mapping[RouteKey, RouteRule] = {
     ("HEAD", "/api/v1/kbs/{kb}/bridge-suggestions"): _system("read", "read"),
     ("POST", "/api/v1/kbs/{kb}/bridge-suggestions/{id}/accept"): _system("owner", "curate"),
     ("POST", "/api/v1/kbs/{kb}/bridge-suggestions/{id}/dismiss"): _system("owner", "curate"),
+    ("GET", "/api/v1/accounts/search"): _system("read", "none"),
+    ("HEAD", "/api/v1/accounts/search"): _system("read", "none"),
+    ("POST", "/api/v1/kbs/{kb}/members/bulk"): _system("owner", "people"),
+    ("POST", "/api/v1/kbs/{kb}/scribe-federation/terminate"): _system("owner", "scribe_terminate", step_up=True),
+    ("GET", "/api/v1/me/agents"): _system("read", "none"),
+    ("HEAD", "/api/v1/me/agents"): _system("read", "none"),
+    ("POST", "/api/v1/me/agents"): _system("owner", "none"),
+    ("PATCH", "/api/v1/me/agents/{agent_id}"): _system("owner", "none"),
+    ("DELETE", "/api/v1/me/agents/{agent_id}"): _system("owner", "none"),
+    ("GET", "/api/v1/kbs/{kb}/cases"): _system("read", "read"),
+    ("HEAD", "/api/v1/kbs/{kb}/cases"): _system("read", "read"),
+    ("POST", "/api/v1/kbs/{kb}/cases"): _system("write", "case_participate"),
+    ("GET", "/api/v1/kbs/{kb}/cases/{case_id}"): _system("read", "read"),
+    ("HEAD", "/api/v1/kbs/{kb}/cases/{case_id}"): _system("read", "read"),
+    ("PATCH", "/api/v1/kbs/{kb}/cases/{case_id}"): _system("write", "case_participate"),
+    ("POST", "/api/v1/kbs/{kb}/cases/{case_id}/items"): _system("write", "case_participate"),
+    ("DELETE", "/api/v1/kbs/{kb}/cases/{case_id}/items/{item_kind}/{item_id}"): _system("owner", "curate"),
+    ("GET", "/api/v1/kbs/{kb}/cases/{case_id}/digest"): _system("read", "read"),
+    ("HEAD", "/api/v1/kbs/{kb}/cases/{case_id}/digest"): _system("read", "read"),
+    ("GET", "/api/v1/kbs/{kb}/timeline/permissions"): _system("read", "read"),
+    ("HEAD", "/api/v1/kbs/{kb}/timeline/permissions"): _system("read", "read"),
+    ("POST", "/api/v1/kbs/{kb}/timeline/media"): _system("write", "scribe_post"),
+    ("GET", "/api/v1/kbs/{kb}/timeline"): _system("read", "read"),
+    ("HEAD", "/api/v1/kbs/{kb}/timeline"): _system("read", "read"),
+    ("POST", "/api/v1/kbs/{kb}/timeline"): _system("write", "scribe_post"),
+    ("POST", "/api/v1/kbs/{kb}/timeline/{post_id}/react"): _system("write", "scribe_post"),
 }
 
 
@@ -2300,6 +2356,7 @@ class CORSPolicyMiddleware:
 class BodyLimitMiddleware:
     _MEDIA_UPLOAD_MAX_BYTES = 104 * 1024 * 1024
     _PROFILE_MEDIA_MAX_BYTES = 4 * 1024 * 1024
+    _SCRIBE_MEDIA_ENVELOPE_MAX_BYTES = 12 * 1024 * 1024
     _STAGE_PATHS = frozenset({
         "/api/client-extraction/stage",
         "/api/v1/extraction/stage",
@@ -2314,10 +2371,19 @@ class BodyLimitMiddleware:
         "/mcp",
     })
     _SUBMIT_PATH_RE = re.compile(r"^/api/(?:client-extraction|v1/extraction)/sources/[^/]+/submit$")
+    _SCRIBE_MEDIA_PATH_RE = re.compile(r"^(?:/api/v1/kbs/[^/]+|/kb/[^/]+)/timeline/media$")
 
     def __init__(self, app: ASGIApp, max_bytes: int = MAX_REQUEST_BODY) -> None:
         self.app = app
         self.max_bytes = max_bytes
+
+    def _is_scribe_media_post(self, scope: Scope, path: str) -> bool:
+        if self._SCRIBE_MEDIA_PATH_RE.fullmatch(path):
+            return True
+        if path != "/timeline/media":
+            return False
+        parsed = (scope.get("state") or {}).get(PARSED_PREFIX_STATE_KEY)
+        return isinstance(parsed, ParsedPrefix) and parsed.kb_number is not None and parsed.username is None
 
     def _effective_max_bytes(self, scope: Scope) -> int:
         if scope.get("method") != "POST":
@@ -2328,6 +2394,8 @@ class BodyLimitMiddleware:
             return max(self.max_bytes, self._MEDIA_UPLOAD_MAX_BYTES)
         if path in ("/api/account/profile/avatar", "/api/account/profile/header"):
             return max(self.max_bytes, self._PROFILE_MEDIA_MAX_BYTES)
+        if self._is_scribe_media_post(scope, path):
+            return max(self.max_bytes, self._SCRIBE_MEDIA_ENVELOPE_MAX_BYTES)
         if path in self._STAGE_PATHS:
             ctypes = _raw_headers(scope, b"content-type")
             ctype = ctypes[0].decode("latin-1").split(";", 1)[0].strip().lower() if ctypes else ""

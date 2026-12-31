@@ -10,7 +10,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from ...accounts import provider_policy as policy
-from ...collaboration import auto_contribution, contributions, worldview
+from ...collaboration import auto_contribution, cases, contributions, worldview
 from ...core import ids
 from ...federation.knowledge import remote_kbs
 from ...ingest.active import get_active_jobs, get_primary_active_job, jobs_for_requester
@@ -177,6 +177,10 @@ def _kb_summary(
         ga_measurement_id=ga_id,
         reembed_required=reembed,
         active_moderators=active_moderators,
+        scribe_federation_state=kb.scribe_federation_state if kb.scribe_federation_state in ("disabled", "active", "terminated") else "disabled",  # type: ignore[arg-type]
+        scribe_note_visibility=kb.scribe_note_visibility if kb.scribe_note_visibility in ("public", "unlisted", "followers", "kb") else None,  # type: ignore[arg-type]
+        scribe_federation_scope=kb.scribe_federation_scope if kb.scribe_federation_scope in ("local_only", "external_allowed") else "local_only",  # type: ignore[arg-type]
+        scribe_terminated_at=float(kb.scribe_terminated_at) if kb.scribe_terminated_at is not None else None,
     )
 
 
@@ -323,6 +327,10 @@ def build_kb_handlers(ctx: V1Context) -> dict[str, Any]:
         label = body.label.strip()
         if not label:
             raise V1Error(400, "invalid_label", "label is required")
+        if body.contributor_role == "collaborator":
+            require_v1_step_up(principal)
+        if not body.is_public:
+            raise V1Error(400, "invalid_request", "a shared knowledge base is always public")
         resolved_seeds: list[dict[str, Any]] | None = None
         if body.seed_entities is not None:
             raw_seeds = [item.model_dump(exclude_none=True) for item in body.seed_entities]
@@ -342,22 +350,27 @@ def build_kb_handlers(ctx: V1Context) -> dict[str, Any]:
                 raise V1Error(400, code, code) from exc
         try:
             kb = await asyncio.to_thread(
-                ctx.theme_mgr.define_kb,
-                label,
+                cases.create_shared_kb_with_contributors,
+                ctx.theme_mgr,
+                label=label,
                 description=body.description.strip(),
-                is_public=body.is_public,
                 ga_measurement_id=body.ga_measurement_id.strip(),
                 presentation_enabled=body.presentation_enabled,
-                account_id=principal.account_id,
+                founder_account_id=int(principal.account_id),
                 knowledge_type=body.knowledge_type,
                 seed_entities=resolved_seeds,
+                contributor_accounts=body.contributor_accounts,
+                copy_members_from_kbs=body.copy_members_from_kbs,
+                contributor_role=body.contributor_role,
+                scribe_federation=body.scribe_federation,
+                scribe_note_visibility=body.scribe_note_visibility,
+                scribe_federation_scope=body.scribe_federation_scope,
             )
-        except ValueError as exc:
-            code = str(exc) if str(exc) in ("seed_entities_invalid", "seed_entities_too_many", "seed_entity_not_found") else "invalid_request"
-            raise V1Error(400, code, str(exc)) from exc
+        except cases.CaseServiceError as exc:
+            raise V1Error(exc.status, exc.code, exc.message, details=exc.details) from exc
         await asyncio.to_thread(_after_kb_founded, ctx, kb.id, int(principal.account_id))
         origin = public_origin(ctx, request)
-        summary = await asyncio.to_thread(_kb_summary, ctx, request, kb, origin=origin)
+        summary = await asyncio.to_thread(_kb_summary, ctx, request, kb, role="moderator", membership_state="active", origin=origin)
         resp = KnowledgeBaseDetailResponse(knowledge_base=summary)
         return JSONResponse(resp.model_dump(exclude_none=True), status_code=201)
 
@@ -520,8 +533,13 @@ def build_kb_handlers(ctx: V1Context) -> dict[str, Any]:
         except KeyError as exc:
             raise V1Error(404, "not_found", "Knowledge base not found") from exc
         except ValueError as exc:
-            code = str(exc) if str(exc) in ("seed_entities_invalid", "seed_entities_too_many", "seed_entity_not_found") else "invalid_request"
-            raise V1Error(400, code, str(exc)) from exc
+            msg = str(exc)
+            if msg == "scribe_federation_terminated":
+                raise V1Error(409, "scribe_federation_terminated", "Scribe Federation has been terminated and cannot be restarted") from exc
+            if msg == "scribe_federation_use_terminate":
+                raise V1Error(409, "scribe_federation_use_terminate", "Use /scribe-federation/terminate to irreversibly stop Scribe Federation") from exc
+            code = msg if msg in ("seed_entities_invalid", "seed_entities_too_many", "seed_entity_not_found", "scribe_note_visibility_required", "scribe_note_visibility_invalid", "scribe_federation_scope_invalid") else "invalid_request"
+            raise V1Error(400, code, msg) from exc
         if updated.is_shared:
             def _log_mod() -> None:
                 conn = dbm.connect_existing(ctx.settings.db_file)

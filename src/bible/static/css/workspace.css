@@ -720,8 +720,9 @@
   .home-kb-desc{margin:0;color:var(--sec-fg);font-size:13px;line-height:1.55}
   .home-kb-desc[hidden]{display:none}
   .home-facts{margin:0;color:var(--muted);font-size:12.5px;font-family:'D2Coding','D2 Coding','SFMono-Regular',Menlo,Monaco,Consolas,'Liberation Mono',monospace;min-height:1.4em}
-  #home-shared-manage[hidden],#home-shared-members[hidden]{display:none}
+  #home-shared-manage[hidden],#home-shared-members[hidden],#home-shared-cases-scribe[hidden]{display:none}
   .home-shared-manage-body{display:flex;flex-direction:column;gap:10px;padding:12px 16px}
+  .home-shared-cases-body{padding:12px 16px}
   .home-shared-members-list{display:flex;flex-direction:column}
   .home-shared-member-row{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:38px;padding:8px 16px;border-bottom:1px solid var(--border);font-size:12.5px}
   .home-shared-member-row:last-child{border-bottom:0}

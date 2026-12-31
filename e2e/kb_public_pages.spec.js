@@ -104,6 +104,9 @@ function installPublicApi(page, state) {
     if (path === '/kb/101/') return [{ knowledge_base: state.kbs[0] }];
     if (path === '/kb/101/contributions') return [collection('/kb/101/contributions', 'contributions', state.contributions)];
     if (path === '/kb/101/members') return [collection('/kb/101/members', 'members', state.members)];
+    if (path === '/kb/101/cases') return [{ cases: [], next_cursor: null }];
+    if (path === '/kb/101/timeline') return [{ entries: [], next_cursor: null }];
+    if (path === '/kb/101/timeline/permissions') return [{ permissions: { scribe_state: 'disabled', can_post: false, can_reply: false, can_react: false, can_upload_media: false, can_create_case: false, can_link_case_item: false, can_terminate: false } }];
     if (path === '/themes') return [collection('/themes', 'themes', THEMES)];
     if (path === '/themes/202/') return [state.theme];
     return null;

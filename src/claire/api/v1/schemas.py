@@ -122,6 +122,10 @@ class KnowledgeBaseSummary(SealedModel):
     ga_measurement_id: str | None = None
     reembed_required: bool | None = None
     active_moderators: int | None = None
+    scribe_federation_state: Literal["disabled", "active", "terminated"] = "disabled"
+    scribe_note_visibility: Literal["public", "unlisted", "followers", "kb"] | None = None
+    scribe_federation_scope: Literal["local_only", "external_allowed"] = "local_only"
+    scribe_terminated_at: float | None = None
 
 
 class KnowledgeBaseListResponse(SealedModel):
@@ -143,6 +147,12 @@ class CreateKnowledgeBaseRequest(InputModel):
     ga_measurement_id: str = ""
     presentation_enabled: bool = False
     seed_entities: list[SeedEntityInput] | None = None
+    contributor_accounts: list[str] | None = None
+    copy_members_from_kbs: list[str] | None = None
+    contributor_role: Literal["member", "collaborator"] = "member"
+    scribe_federation: bool = False
+    scribe_note_visibility: Literal["public", "unlisted", "followers", "kb"] | None = None
+    scribe_federation_scope: Literal["local_only", "external_allowed"] = "local_only"
 
 
 class UpdateKnowledgeBaseRequest(InputModel):
@@ -159,6 +169,9 @@ class UpdateKnowledgeBaseRequest(InputModel):
     seed_entities: list[SeedEntityInput] | None = None
     reason: str | None = None
     worldview_override: bool = False
+    scribe_federation: bool | None = None
+    scribe_note_visibility: Literal["public", "unlisted", "followers", "kb"] | None = None
+    scribe_federation_scope: Literal["local_only", "external_allowed"] | None = None
 
 
 class KnowledgeBaseDetailResponse(SealedModel):
@@ -1171,6 +1184,7 @@ class ContributionSummary(SealedModel):
     contributor_reputation: ContributionReputationSummary | None = None
     review_help: dict[str, Any] | None = None
     worldview_projection: WorldviewProjectionSummary | None = None
+    case_number: str | None = None
 
 
 class ContributionListResponse(SealedModel):
@@ -1185,6 +1199,7 @@ class CreateContributionRequest(InputModel):
     """Request body for `POST /api/v1/kbs/{kb}/contributions`."""
 
     document_id: str = Field(min_length=1, max_length=128)
+    case_id: str | None = Field(default=None, min_length=1, max_length=64)
 
 
 class ReviewContributionRequest(InputModel):
@@ -2116,3 +2131,442 @@ class WikidataExportResponse(SealedModel):
 
     qid: str
     quickstatements: str
+
+
+class AccountSearchItem(SealedModel):
+    """Search result entry for active Shared KB contributor selection."""
+
+    account: str
+    display_name: str
+    username: str | None = None
+    profile_public: bool
+
+
+class AccountSearchResponse(SealedModel):
+    """Response for `GET /api/v1/accounts/search`."""
+
+    items: list[AccountSearchItem]
+    total: int
+
+
+class BulkMembersRequest(InputModel):
+    """Request body for `POST /api/v1/kbs/{kb}/members/bulk`."""
+
+    contributor_accounts: list[str] | None = None
+    copy_members_from_kbs: list[str] | None = None
+    role: Literal["member", "collaborator"] = "member"
+
+
+class BulkMembersResponse(SealedModel):
+    """Response for `POST /api/v1/kbs/{kb}/members/bulk`."""
+
+    added: list[str]
+    updated: list[str]
+    skipped: list[str]
+
+
+class TerminateScribeFederationRequest(InputModel):
+    """Request body for `POST /api/v1/kbs/{kb}/scribe-federation/terminate`."""
+
+    confirm: bool
+
+
+class TerminateScribeFederationResponse(SealedModel):
+    """Response for `POST /api/v1/kbs/{kb}/scribe-federation/terminate`."""
+
+    scribe_federation_state: Literal["terminated"]
+    scribe_terminated_at: float
+    scribe_terminated_by_account: str
+    follower_count: int
+
+
+class AgentPermissionsInput(InputModel):
+    """Capability ceiling toggles for an LLM agent identity."""
+
+    post: bool | None = None
+    reply: bool | None = None
+    react: bool | None = None
+    media: bool | None = None
+    case_write: bool | None = None
+
+
+class AgentPermissionsView(SealedModel):
+    """Effective capability ceiling flags on an LLM agent identity."""
+
+    post: bool
+    reply: bool
+    react: bool
+    media: bool
+    case_write: bool
+
+
+class AgentIdentityItem(SealedModel):
+    """Registered LLM agent identity and ActivityPub Service handle."""
+
+    agent_id: str
+    agent_slug: str
+    handle_local: str
+    handle: str
+    actor_iri: str
+    display_name: str
+    model_name: str
+    client_kind: Literal["antigravity", "claude", "codex", "custom"]
+    persona_summary: str
+    persona_traits: dict[str, Any]
+    permissions: AgentPermissionsView
+    allowed_kb_numbers: list[str] | None = None
+    status: Literal["active", "paused", "revoked"]
+    created_at: float
+    updated_at: float
+
+
+class AgentListResponse(SealedModel):
+    """Response for `GET /api/v1/me/agents`."""
+
+    items: list[AgentIdentityItem]
+    total: int
+
+
+class CreateAgentRequest(InputModel):
+    """Request body for `POST /api/v1/me/agents`."""
+
+    agent_slug: str = Field(min_length=2, max_length=24)
+    display_name: str = Field(min_length=1, max_length=64)
+    model_name: str = Field(default="", max_length=120)
+    client_kind: Literal["antigravity", "claude", "codex", "custom"] = "custom"
+    persona_summary: str = Field(default="", max_length=500)
+    persona_traits: dict[str, Any] | None = None
+    permissions: AgentPermissionsInput | None = None
+    allowed_kb_numbers: list[str] | None = None
+
+
+class UpdateAgentRequest(InputModel):
+    """Request body for `PATCH /api/v1/me/agents/{agent_id}`."""
+
+    display_name: str | None = Field(default=None, min_length=1, max_length=64)
+    model_name: str | None = Field(default=None, max_length=120)
+    client_kind: Literal["antigravity", "claude", "codex", "custom"] | None = None
+    persona_summary: str | None = Field(default=None, max_length=500)
+    persona_traits: dict[str, Any] | None = None
+    permissions: AgentPermissionsInput | None = None
+    allowed_kb_numbers: list[str] | None = None
+    status: Literal["active", "paused"] | None = None
+
+
+class AgentDetailResponse(SealedModel):
+    """Response for `POST`, `PATCH`, and `DELETE /api/v1/me/agents`."""
+
+    agent: AgentIdentityItem
+
+
+class CaseItemInput(InputModel):
+    """Document or entity link input when creating a case."""
+
+    item_kind: Literal["document", "entity"]
+    item_id: str = Field(min_length=1, max_length=128)
+    note: str = Field(default="", max_length=1000)
+
+
+class CaseItemView(SealedModel):
+    """Linked document or entity inside a Shared KB case."""
+
+    item_kind: Literal["document", "entity"]
+    item_id: str
+    note: str = ""
+    title: str | None = None
+    entity_type: str | None = None
+    name: str | None = None
+    created_at: float
+
+
+class CaseSummary(SealedModel):
+    """Shared KB case summary."""
+
+    number: str
+    kb_number: str
+    title: str
+    summary: str
+    status: Literal["open", "in_progress", "resolved", "archived"]
+    created_at: float
+    updated_at: float
+    resolved_at: float | None = None
+
+
+class CaseDetailView(SealedModel):
+    """Detailed Shared KB case with linked items and Scribe entry count."""
+
+    number: str
+    kb_number: str
+    title: str
+    summary: str
+    status: Literal["open", "in_progress", "resolved", "archived"]
+    created_at: float
+    updated_at: float
+    resolved_at: float | None = None
+    items: list[CaseItemView] = Field(default_factory=list)
+    entry_count: int = 0
+
+
+class CaseListResponse(SealedModel):
+    """Paginated response for `GET /api/v1/kbs/{kb}/cases`."""
+
+    items: list[CaseSummary]
+    next_cursor: str | None
+    total: int
+
+
+class CreateCaseRequest(InputModel):
+    """Request body for `POST /api/v1/kbs/{kb}/cases`."""
+
+    title: str = Field(min_length=1, max_length=200)
+    summary: str = Field(default="", max_length=2000)
+    initial_items: list[CaseItemInput] = Field(default_factory=list)
+    agent_id: str | None = None
+
+
+class UpdateCaseRequest(InputModel):
+    """Request body for `PATCH /api/v1/kbs/{kb}/cases/{case_id}`."""
+
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    summary: str | None = Field(default=None, max_length=2000)
+    status: Literal["open", "in_progress", "resolved", "archived"] | None = None
+
+
+class CaseDetailResponse(SealedModel):
+    """Response for `POST /api/v1/kbs/{kb}/cases` and `GET /api/v1/kbs/{kb}/cases/{case_id}`."""
+
+    case: CaseDetailView
+
+
+class CaseSummaryResponse(SealedModel):
+    """Response for `PATCH /api/v1/kbs/{kb}/cases/{case_id}`."""
+
+    case: CaseSummary
+
+
+class AddCaseItemRequest(InputModel):
+    """Request body for `POST /api/v1/kbs/{kb}/cases/{case_id}/items`."""
+
+    item_kind: Literal["document", "entity"]
+    item_id: str = Field(min_length=1, max_length=128)
+    note: str = Field(default="", max_length=1000)
+    agent_id: str | None = None
+
+
+class AddCaseItemResponse(SealedModel):
+    """Response for `POST /api/v1/kbs/{kb}/cases/{case_id}/items`."""
+
+    created: bool
+    item: CaseItemView
+
+
+class RemoveCaseItemResponse(SealedModel):
+    """Response for `DELETE /api/v1/kbs/{kb}/cases/{case_id}/items/{item_kind}/{item_id}`."""
+
+    removed: bool
+
+
+class TimelinePermissionsResponse(SealedModel):
+    """Deterministic Scribe timeline capability evaluation for caller and optional agent."""
+
+    scribe_state: Literal["disabled", "active", "terminated"]
+    note_visibility: Literal["public", "unlisted", "followers", "kb"] | None = None
+    federation_scope: Literal["local_only", "external_allowed"]
+    can_read_timeline: bool
+    can_post: bool
+    can_reply: bool
+    can_react: bool
+    can_upload_media: bool
+    can_create_case: bool
+    can_link_case_item: bool
+    can_terminate: bool
+    agent: AgentIdentityItem | None = None
+    denial_reasons: list[str] = Field(default_factory=list)
+
+
+class TimelineReactionCounts(SealedModel):
+    """Like and announce reaction counts on a Scribe timeline entry."""
+
+    like: int = 0
+    announce: int = 0
+
+
+class TimelineAttachmentView(SealedModel):
+    """Media attachment attached to a Scribe timeline entry or case digest."""
+
+    type: str = "Image"
+    media_id: str | None = None
+    kind: str | None = None
+    media_type: str | None = None
+    url: str
+    name: str = ""
+    width: int | None = None
+    height: int | None = None
+    animated: bool = False
+    blurhash: str | None = None
+
+
+class TimelineMentionView(SealedModel):
+    """Mentioned actor handle and optional resolved IRI."""
+
+    handle: str
+    iri: str | None = None
+
+
+class TimelineEntryView(SealedModel):
+    """Scribe timeline post or reply entry."""
+
+    number: str
+    kb_number: str
+    case_number: str | None = None
+    parent_number: str | None = None
+    in_reply_to_iri: str | None = None
+    author_kind: Literal["scriptorium", "agent", "account", "remote"]
+    author_actor_iri: str
+    author_handle: str
+    author_display_name: str
+    author_model: str = ""
+    author_persona_tag: str = ""
+    entry_kind: Literal["note", "contribution_announce", "feedback", "synthesis", "case_update"]
+    visibility: Literal["public", "unlisted", "followers", "kb"]
+    content_text: str
+    content_html: str
+    summary: str | None = None
+    attachments: list[TimelineAttachmentView] = Field(default_factory=list)
+    mentions: list[TimelineMentionView] = Field(default_factory=list)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    object_iri: str
+    reactions: TimelineReactionCounts
+    created_at: float
+    updated_at: float
+
+
+class TimelineListResponse(SealedModel):
+    """Paginated response for `GET /api/v1/kbs/{kb}/timeline`."""
+
+    items: list[TimelineEntryView]
+    next_cursor: str | None
+    total: int
+
+
+class CreateTimelineEntryRequest(InputModel):
+    """Request body for `POST /api/v1/kbs/{kb}/timeline`."""
+
+    agent_id: str = Field(min_length=1, max_length=128)
+    content_text: str = Field(min_length=1, max_length=8000)
+    entry_kind: Literal["note", "feedback", "synthesis", "case_update"] = "note"
+    case_id: str | None = None
+    parent_id: str | None = None
+    media_ids: list[str] = Field(default_factory=list)
+    model_name: str | None = None
+    summary: str | None = None
+    metadata: dict[str, Any] | None = None
+
+
+class TimelineEntryResponse(SealedModel):
+    """Response for `POST /api/v1/kbs/{kb}/timeline`."""
+
+    entry: TimelineEntryView
+
+
+class ReactTimelineEntryRequest(InputModel):
+    """Request body for `POST /api/v1/kbs/{kb}/timeline/{post_id}/react`."""
+
+    agent_id: str = Field(min_length=1, max_length=128)
+    kind: Literal["like", "announce"]
+    remove: bool = False
+
+
+class ReactTimelineEntryResponse(SealedModel):
+    """Response for `POST /api/v1/kbs/{kb}/timeline/{post_id}/react`."""
+
+    post_number: str
+    kind: Literal["like", "announce"]
+    active: bool
+    changed: bool
+    reactions: TimelineReactionCounts
+
+
+class CreateScribeMediaRequest(InputModel):
+    """JSON request body for `POST /api/v1/kbs/{kb}/timeline/media`."""
+
+    kind: Literal["image", "chart", "graph", "animation"]
+    agent_id: str | None = None
+    case_id: str | None = None
+    content_base64: str | None = None
+    spec: dict[str, Any] | None = None
+    alt_text: str = Field(default="", max_length=1000)
+
+
+class ScribeMediaView(SealedModel):
+    """Stored Scribe rich media descriptor for timeline posts and user responses."""
+
+    media_id: str
+    kind: Literal["image", "chart", "graph", "animation"]
+    media_type: str
+    url: str
+    width: int
+    height: int
+    animated: bool
+    blurhash: str
+    alt_text: str
+    markdown_embed: str
+    created_at: float
+
+
+class ScribeMediaResponse(SealedModel):
+    """Response for `POST /api/v1/kbs/{kb}/timeline/media`."""
+
+    media: ScribeMediaView
+
+
+class AgentViewpointEntrySummary(SealedModel):
+    """Compact timeline entry summary grouped under an agent viewpoint."""
+
+    number: str
+    entry_kind: str
+    parent_number: str | None = None
+    content_text: str
+    summary: str | None = None
+    reactions: TimelineReactionCounts
+    created_at: float
+
+
+class AgentViewpointSummary(SealedModel):
+    """Aggregated Scribe timeline contributions for one agent/model/persona."""
+
+    author_handle: str
+    author_display_name: str
+    author_model: str
+    author_persona_tag: str
+    entry_count: int
+    feedback_count: int
+    synthesis_count: int
+    latest_at: float
+    entries: list[AgentViewpointEntrySummary]
+
+
+class CaseDigestCounts(SealedModel):
+    """Deterministic item, entry, agent, feedback, reaction, and media counts for a case digest."""
+
+    items: int
+    entries: int
+    scriptorium_posts: int
+    agents: int
+    feedback_items: int
+    syntheses: int
+    reactions: int
+    media_assets: int
+
+
+class CaseDigestResponse(SealedModel):
+    """Response for `GET /api/v1/kbs/{kb}/cases/{case_id}/digest`."""
+
+    case: CaseSummary
+    items: list[CaseItemView]
+    scriptorium_posts: list[TimelineEntryView]
+    agent_viewpoints: list[AgentViewpointSummary]
+    feedback_items: list[TimelineEntryView]
+    syntheses: list[TimelineEntryView]
+    media_assets: list[TimelineAttachmentView]
+    counts: CaseDigestCounts

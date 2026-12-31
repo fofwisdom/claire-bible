@@ -106,7 +106,21 @@ KB_ROUTES = [
     ("POST", "/remote-collaborators", "owner", "people"),
     ("DELETE", "/remote-collaborators/{grant}", "owner", "people"),
     ("GET|HEAD", "/members", "readonly", "read"),
+    ("POST", "/members/bulk", "owner", "people"),
     ("PATCH", "/members/{account}", "owner", "people"),
+    ("POST", "/scribe-federation/terminate", "owner", "scribe_terminate"),
+    ("GET|HEAD", "/cases", "readonly", "read"),
+    ("POST", "/cases", "write", "case_participate"),
+    ("GET|HEAD", "/cases/{case_id}", "readonly", "read"),
+    ("PATCH", "/cases/{case_id}", "write", "case_participate"),
+    ("POST", "/cases/{case_id}/items", "write", "case_participate"),
+    ("DELETE", "/cases/{case_id}/items/{item_kind}/{item_id}", "owner", "curate"),
+    ("GET|HEAD", "/cases/{case_id}/digest", "readonly", "read"),
+    ("GET|HEAD", "/timeline/permissions", "readonly", "read"),
+    ("POST", "/timeline/media", "write", "scribe_post"),
+    ("GET|HEAD", "/timeline", "readonly", "read"),
+    ("POST", "/timeline", "write", "scribe_post"),
+    ("POST", "/timeline/{post_id}/react", "write", "scribe_post"),
     ("GET|HEAD", "/moderation-log", "owner", "people"),
     ("GET|HEAD", "/auto-denials", "owner", "people"),
     ("DELETE|PUT", "/auto-denials/{account}", "owner", "people"),
@@ -169,7 +183,21 @@ KB_ROUTES = [
     ("POST", "/api/v1/kbs/{kb}/contributions/{number}/remove", "owner", "remove"),
     ("GET|HEAD", "/api/v1/kbs/{kb}/members", "readonly", "read"),
     ("DELETE|POST", "/api/v1/kbs/{kb}/members", "owner", "join"),
+    ("POST", "/api/v1/kbs/{kb}/members/bulk", "owner", "people"),
     ("PATCH", "/api/v1/kbs/{kb}/members/{account}", "owner", "people"),
+    ("POST", "/api/v1/kbs/{kb}/scribe-federation/terminate", "owner", "scribe_terminate"),
+    ("GET|HEAD", "/api/v1/kbs/{kb}/cases", "readonly", "read"),
+    ("POST", "/api/v1/kbs/{kb}/cases", "write", "case_participate"),
+    ("GET|HEAD", "/api/v1/kbs/{kb}/cases/{case_id}", "readonly", "read"),
+    ("PATCH", "/api/v1/kbs/{kb}/cases/{case_id}", "write", "case_participate"),
+    ("POST", "/api/v1/kbs/{kb}/cases/{case_id}/items", "write", "case_participate"),
+    ("DELETE", "/api/v1/kbs/{kb}/cases/{case_id}/items/{item_kind}/{item_id}", "owner", "curate"),
+    ("GET|HEAD", "/api/v1/kbs/{kb}/cases/{case_id}/digest", "readonly", "read"),
+    ("GET|HEAD", "/api/v1/kbs/{kb}/timeline/permissions", "readonly", "read"),
+    ("POST", "/api/v1/kbs/{kb}/timeline/media", "write", "scribe_post"),
+    ("GET|HEAD", "/api/v1/kbs/{kb}/timeline", "readonly", "read"),
+    ("POST", "/api/v1/kbs/{kb}/timeline", "write", "scribe_post"),
+    ("POST", "/api/v1/kbs/{kb}/timeline/{post_id}/react", "write", "scribe_post"),
     # ALIAS_CORRECTION_DESIGN.md Section 12.2: the cases of the alias correction for the editors of the knowledge base.
     ("GET|HEAD", "/api/v1/kbs/{kb}/alias-correction/cases", "owner", "maintain"),
     ("POST", "/api/v1/kbs/{kb}/alias-correction/cases/{case_id}/verdict", "owner", "maintain"),
@@ -201,7 +229,7 @@ KB_ROUTES = [
     ("POST", "/api/v1/federation/withdraw", "write", "write"),
     ("POST", "/api/v1/feeds/items/{item_id}/ingest", "owner", "write"),
 ]
-STEP_UP_ROUTES = {("DELETE", "/"), ("DELETE", "/api/v1/kbs/{kb}"), ("PUT", "/api/admin/kb/{number}/moderators/{account}"), ("DELETE", "/api/admin/kb/{number}/moderators/{account}"), ("POST", "/api/admin/kb/{number}/worldview-override")}
+STEP_UP_ROUTES = {("DELETE", "/"), ("DELETE", "/api/v1/kbs/{kb}"), ("PUT", "/api/admin/kb/{number}/moderators/{account}"), ("DELETE", "/api/admin/kb/{number}/moderators/{account}"), ("POST", "/api/admin/kb/{number}/worldview-override"), ("POST", "/scribe-federation/terminate"), ("POST", "/api/v1/kbs/{kb}/scribe-federation/terminate")}
 
 
 def _mounted_keys(app) -> set[tuple[str, str]]:
@@ -315,12 +343,12 @@ def test_e2e_write_token_ingests_into_the_personal_knowledge_base_and_gets_403_f
 
 
 def test_write_scope_contributes_and_has_no_role_or_review_capability() -> None:
-    """Section 6.6 table: in a shared knowledge base ``write`` has ``read`` and the contributions only."""
+    """Section 6.6 table: in a shared knowledge base ``write`` has ``read``, contributions, cases, and Scribe posts, without moderation/curation/settings."""
     for membership in (("member", "active"), ("collaborator", "active"), ("moderator", "active")):
         actor = kb_access.Actor(account_id=5, scope="write", membership=membership)
-        assert kb_access.shared_capabilities(actor) == {"read", "contribute_direct", "contribute_theme", "share"}
+        assert kb_access.shared_capabilities(actor) == {"read", "contribute_direct", "contribute_theme", "case_participate", "scribe_post", "share"}
     admin = kb_access.Actor(account_id=1, scope="write", is_admin=True)
-    for capability in ("join", "review", "curate", "maintain", "document_merge", "people", "settings", "remove", "moderators", "delete"):
+    for capability in ("join", "review", "curate", "maintain", "document_merge", "people", "settings", "remove", "scribe_terminate", "moderators", "delete"):
         assert kb_access.decide(is_personal=False, owner_account_id=None, is_public=True, capability=capability, actor=admin) == "forbidden"
     # A non-member with ``write`` contributes to a theme, not directly (Section 6.2).
     outsider = kb_access.Actor(account_id=5, scope="write")

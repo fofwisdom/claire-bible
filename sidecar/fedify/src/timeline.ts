@@ -291,6 +291,7 @@ export function actorType(actor: Actor): TimelineEvent["actor_type"] {
 export async function localMentions(post: Post, origin: string, options: LoadOptions): Promise<string[]> {
   const prefix = `${origin}/ap/actors/`;
   const isActorIri = (iri: string) => {
+    if (iri === `${prefix}scriptorium`) return true;
     if (iri.startsWith(prefix) && /^[1-9][0-9]{0,18}$/.test(iri.slice(prefix.length))) return true;
     if (!iri.startsWith(`${origin}/`)) return false;
     try {

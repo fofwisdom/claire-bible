@@ -1,11 +1,12 @@
 // Actor dispatcher, handle/profile alias mapping, FEP-3b86 WebFinger links, and NodeInfo 2.1 (FN6).
 
 import type { Context, FederationBuilder } from "@fedify/fedify";
-import { Application, Endpoints, Image, Person, PropertyValue, Tombstone } from "@fedify/fedify/vocab";
-import { type ActorMedia, type ActorRecord, type InternalApi, SERVER_ACTOR_ID, type ServerConfig } from "./internal_api.ts";
+import { Application, Endpoints, Image, Person, PropertyValue, Service, Tombstone } from "@fedify/fedify/vocab";
+import { type ActorMedia, type ActorRecord, type AgentActorRecord, type InternalApi, SCRIPTORIUM_ACTOR_ID, SERVER_ACTOR_ID, type ServerConfig } from "./internal_api.ts";
 import { actorPortablePath, compatibleActorId, compatibleActorSubId, compatibleHashlinkUrl, type DidKeyMaterial, parseGatewayPath, portableIdUrl, signIfPortable } from "./portable.ts";
 
 export const SERVER_ACTOR_USERNAME = "claire";
+export const SCRIPTORIUM_ACTOR_USERNAME = "scriptorium";
 export const PUBLIC_ID = /^[1-9][0-9]{0,18}$/;
 const MAX_PROFILE_FIELDS = 4;
 const FIELD_URL_RE = /https?:\/\/[^\s<>"']+/g;
@@ -102,6 +103,50 @@ export async function buildPerson(ctx: Context<void>, record: ActorRecord, didKe
   return record.portable_did === null ? person : await signIfPortable(person, didKey, ctx.contextLoader);
 }
 
+export async function buildScriptorium(ctx: Context<void>, sharedInbox: URL): Promise<Application> {
+  const id = ctx.getActorUri(SCRIPTORIUM_ACTOR_ID);
+  const keys = await ctx.getActorKeyPairs(SCRIPTORIUM_ACTOR_ID);
+  return new Application({
+    id,
+    preferredUsername: SCRIPTORIUM_ACTOR_USERNAME,
+    name: "Scriptorium",
+    summary: "<p>Automated knowledge base contributor announcements for this server.</p>",
+    inbox: ctx.getInboxUri(SCRIPTORIUM_ACTOR_ID),
+    outbox: ctx.getOutboxUri(SCRIPTORIUM_ACTOR_ID),
+    followers: ctx.getFollowersUri(SCRIPTORIUM_ACTOR_ID),
+    endpoints: new Endpoints({ sharedInbox }),
+    publicKey: keys[0]?.cryptographicKey.clone({ owner: id }),
+    assertionMethods: keys.map((k) => k.multikey.clone({ controller: id })),
+    discoverable: true,
+    indexable: true,
+    manuallyApprovesFollowers: false,
+  });
+}
+
+export async function buildAgentService(ctx: Context<void>, record: AgentActorRecord, sharedInbox: URL): Promise<Service> {
+  const id = ctx.getActorUri(record.public_id);
+  const keys = await ctx.getActorKeyPairs(record.public_id);
+  const attachments = record.fields.map((field) => new PropertyValue({ name: field.name, value: formatFieldValueHtml(field.value) }));
+  return new Service({
+    id,
+    preferredUsername: record.handle_local,
+    name: record.display_name,
+    attribution: ctx.getActorUri(record.owner_public_id),
+    inbox: ctx.getInboxUri(record.public_id),
+    outbox: ctx.getOutboxUri(record.public_id),
+    followers: ctx.getFollowersUri(record.public_id),
+    endpoints: new Endpoints({ sharedInbox }),
+    publicKey: keys[0]?.cryptographicKey.clone({ owner: id }),
+    assertionMethods: keys.map((k) => k.multikey.clone({ controller: id })),
+    published: instant(record.created_at),
+    discoverable: true,
+    indexable: true,
+    manuallyApprovesFollowers: false,
+    ...(record.persona_summary ? { summary: `<p>${escapeSummaryHtml(record.persona_summary)}</p>` } : {}),
+    ...(attachments.length > 0 ? { attachments } : {}),
+  });
+}
+
 export interface ActorBuilderDeps {
   api: InternalApi;
   origin: string;
@@ -135,9 +180,15 @@ export function registerActors(builder: FederationBuilder<void>, deps: ActorBuil
           manuallyApprovesFollowers: true,
         });
       }
+      if (identifier === SCRIPTORIUM_ACTOR_ID) {
+        return await buildScriptorium(ctx, sharedInbox);
+      }
       if (!PUBLIC_ID.test(identifier)) return null;
       const result = await deps.api.actorResult(identifier);
-      if (result === null) return null;
+      if (result === null) {
+        const agent = await deps.api.agentActor(identifier);
+        return agent === null ? null : await buildAgentService(ctx, agent, sharedInbox);
+      }
       if (result.state === "gone") {
         const didKey = ctx.portableRequest ? await deps.didKey(identifier) : null;
         const tombstoneId = ctx.portableRequest ? ctx.portableRequest.id : ctx.getActorUri(identifier);
@@ -146,14 +197,22 @@ export function registerActors(builder: FederationBuilder<void>, deps: ActorBuil
       return await buildPerson(ctx, result.record, await deps.didKey(identifier));
     })
     .mapPortableActorId(async (_ctx, identifier) => {
-      if (identifier === SERVER_ACTOR_ID || !PUBLIC_ID.test(identifier)) return null;
+      if (identifier === SERVER_ACTOR_ID || identifier === SCRIPTORIUM_ACTOR_ID || !PUBLIC_ID.test(identifier)) return null;
       const actor = await deps.api.actor(identifier);
       if (actor === null || actor.portable_did === null) return null;
       return portableIdUrl(actor.portable_did, actorPortablePath(actor.public_id, actor.portable_actor_path));
     })
     .mapHandle(async (_ctx, username) => {
-      if (username.toLowerCase() === SERVER_ACTOR_USERNAME) return SERVER_ACTOR_ID;
-      return (await deps.api.actorByUsername(username))?.public_id ?? null;
+      const lower = username.toLowerCase();
+      if (lower === SERVER_ACTOR_USERNAME) return SERVER_ACTOR_ID;
+      if (lower === SCRIPTORIUM_ACTOR_USERNAME) return SCRIPTORIUM_ACTOR_ID;
+      const human = await deps.api.actorByUsername(username);
+      if (human !== null) return human.public_id;
+      if (lower.includes(".")) {
+        const agent = await deps.api.agentActorByHandle(lower);
+        if (agent !== null) return agent.public_id;
+      }
+      return null;
     })
     .mapAlias(async (_ctx, resource) => {
       if (resource.protocol !== "http:" && resource.protocol !== "https:") return null;

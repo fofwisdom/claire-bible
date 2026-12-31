@@ -166,3 +166,40 @@ def test_a_read_of_a_server_of_other_software_has_no_server_actor_and_gives_the_
     assert (server.software_name, server.user_count, server.server_actor_iri, known_servers.is_claire(server)) == ("mastodon", 1234, None, False)
     assert a.internal("POST", "/knowledge-server-reads", {**other, "software_name": known_servers.CLAIRE_SOFTWARE_NAME}).status_code == 400
     assert a.internal("POST", "/knowledge-server-reads", {**other, "ok": False, "software_name": None, "software_version": None, "error": "nodeinfo_unavailable"}).status_code == 400
+
+
+def test_drop_gone_kb_actor_keys_preserves_scriptorium_and_agent_slots(tmp_path: Path) -> None:
+    """``kb_actor_key_numbers`` only returns Shared KB slots (``<= -(1 << 56)``) so ``_drop_gone_kb_actor_keys`` never deletes ``@scriptorium`` (-1) or agent key slots."""
+    from claire.store import actor_keys, auth_db
+    from claire.store.secrets import get_secret_service
+
+    a = KfServer(tmp_path, "https://a.example", username="alice_admin")
+    a.add_shared_kb(A_KB_NUMBER, "Early computing")
+    gone_kb_number = 1846000000000000999
+    agent_slot = -42
+    min_agent_slot = actor_keys.MIN_AGENT_KEY_SLOT
+    secret = get_secret_service(a.settings.data_dir / "auth" / "master.key")
+    auth = auth_db.connect_auth_db(auth_db.auth_db_path(a.settings.data_dir))
+    try:
+        actor_keys.ensure_scriptorium_actor_keys(auth, secret, now=a.now)
+        actor_keys.ensure_agent_actor_keys(auth, agent_slot, secret, now=a.now)
+        actor_keys.ensure_agent_actor_keys(auth, min_agent_slot, secret, now=a.now)
+        actor_keys.ensure_kb_actor_keys(auth, A_KB_NUMBER, secret, now=a.now)
+        actor_keys.ensure_kb_actor_keys(auth, gone_kb_number, secret, now=a.now)
+        assert actor_keys.kb_actor_key_numbers(auth) == [A_KB_NUMBER, gone_kb_number]
+    finally:
+        auth.close()
+
+    # Leasing knowledge-outbox-tasks invokes _drop_gone_kb_actor_keys.
+    resp = a.internal("GET", "/knowledge-outbox-tasks?limit=10")
+    assert resp.status_code == 200
+
+    auth = auth_db.connect_auth_db(auth_db.auth_db_path(a.settings.data_dir))
+    try:
+        assert len(actor_keys.load_scriptorium_actor_keys(auth, secret)) == 2
+        assert len(actor_keys.load_agent_actor_keys(auth, agent_slot, secret)) == 2
+        assert len(actor_keys.load_agent_actor_keys(auth, min_agent_slot, secret)) == 2
+        assert len(actor_keys.load_kb_actor_keys(auth, A_KB_NUMBER, secret)) == 2
+        assert actor_keys.load_kb_actor_keys(auth, gone_kb_number, secret) == []
+    finally:
+        auth.close()

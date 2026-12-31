@@ -25,28 +25,43 @@ if TYPE_CHECKING:
 __all__ = [
     "ACTOR_KEY_ALGS",
     "ALL_ACTOR_KEY_ALGS",
+    "MAX_AGENT_KEY_SLOT",
+    "MIN_AGENT_KEY_SLOT",
+    "MIN_KB_ACTOR_NUMBER",
     "PORTABLE_KEY_ALG",
+    "SCRIPTORIUM_ACTOR_ACCOUNT_ID",
     "SERVER_ACTOR_ACCOUNT_ID",
     "ActorKeyPair",
     "decode_base58btc",
     "delete_actor_keys",
+    "delete_agent_actor_keys",
     "delete_kb_actor_keys",
     "encode_base58btc",
     "ensure_actor_keys",
+    "ensure_agent_actor_keys",
     "ensure_kb_actor_keys",
     "ensure_portable_key",
+    "ensure_scriptorium_actor_keys",
     "generate_key_pair",
     "import_portable_key",
     "kb_actor_key_numbers",
+    "load_agent_actor_keys",
+    "load_agent_public_jwks",
     "load_kb_actor_keys",
     "load_kb_public_jwks",
     "load_actor_keys",
     "load_public_jwks",
+    "load_scriptorium_actor_keys",
+    "load_scriptorium_public_jwks",
     "portable_did_from_public_jwk",
     "public_key_pem",
 ]
 
 SERVER_ACTOR_ACCOUNT_ID: Final[int] = 0
+SCRIPTORIUM_ACTOR_ACCOUNT_ID: Final[int] = -1
+MIN_AGENT_KEY_SLOT: Final[int] = -((1 << 55) - 1)
+MAX_AGENT_KEY_SLOT: Final[int] = -2
+MIN_KB_ACTOR_NUMBER: Final[int] = 1 << 56
 ACTOR_KEY_ALGS: Final[tuple[str, ...]] = ("rsa2048", "ed25519")
 PORTABLE_KEY_ALG: Final[str] = "portable_ed25519"
 ALL_ACTOR_KEY_ALGS: Final[tuple[str, ...]] = ("rsa2048", "ed25519", "portable_ed25519")
@@ -157,6 +172,49 @@ def _kb_owner(kb_number: int) -> int:
     if isinstance(kb_number, bool) or not isinstance(kb_number, int) or kb_number < 1:
         raise ValueError("the number of a knowledge base is 1 or more")
     return -kb_number
+
+
+def _check_agent_key_slot(key_slot: int) -> int:
+    """Validate that ``key_slot`` lies strictly in ``[-((1 << 55) - 1), -2]``."""
+    if isinstance(key_slot, bool) or not isinstance(key_slot, int) or not (MIN_AGENT_KEY_SLOT <= key_slot <= MAX_AGENT_KEY_SLOT):
+        raise ValueError("agent key_slot must be between -((1 << 55) - 1) and -2")
+    return key_slot
+
+
+def ensure_scriptorium_actor_keys(conn: sqlite3.Connection, secret_service: SecretService, *, now: float | None = None) -> bool:
+    """Ensure RSA 2048 and Ed25519 keys exist for ``@scriptorium`` (slot ``-1``)."""
+    return _ensure(conn, SCRIPTORIUM_ACTOR_ACCOUNT_ID, secret_service, now=now)
+
+
+def load_scriptorium_actor_keys(conn: sqlite3.Connection, secret_service: SecretService) -> list[ActorKeyPair]:
+    """Load and decrypt keys for ``@scriptorium`` (slot ``-1``)."""
+    return _load(conn, SCRIPTORIUM_ACTOR_ACCOUNT_ID, secret_service)
+
+
+def load_scriptorium_public_jwks(conn: sqlite3.Connection) -> dict[str, dict[str, str]]:
+    """Return the public JWKs for ``@scriptorium`` without decrypting private keys."""
+    return _load_public_jwks(conn, SCRIPTORIUM_ACTOR_ACCOUNT_ID)
+
+
+def ensure_agent_actor_keys(conn: sqlite3.Connection, key_slot: int, secret_service: SecretService, *, now: float | None = None) -> bool:
+    """Ensure RSA 2048 and Ed25519 keys exist for an agent identity key slot in ``[-((1 << 55) - 1), -2]``."""
+    return _ensure(conn, _check_agent_key_slot(key_slot), secret_service, now=now)
+
+
+def load_agent_actor_keys(conn: sqlite3.Connection, key_slot: int, secret_service: SecretService) -> list[ActorKeyPair]:
+    """Load and decrypt keys for an agent identity key slot."""
+    return _load(conn, _check_agent_key_slot(key_slot), secret_service)
+
+
+def load_agent_public_jwks(conn: sqlite3.Connection, key_slot: int) -> dict[str, dict[str, str]]:
+    """Return the public JWKs for an agent identity key slot without decrypting private keys."""
+    return _load_public_jwks(conn, _check_agent_key_slot(key_slot))
+
+
+def delete_agent_actor_keys(conn: sqlite3.Connection, key_slot: int) -> int:
+    """Delete all keys of a revoked agent identity key slot."""
+    with conn:
+        return conn.execute("DELETE FROM actor_keys WHERE account_id=?", (_check_agent_key_slot(key_slot),)).rowcount
 
 
 def ensure_kb_actor_keys(conn: sqlite3.Connection, kb_number: int, secret_service: SecretService, *, now: float | None = None) -> bool:
@@ -312,8 +370,8 @@ def delete_actor_keys(conn: sqlite3.Connection, account_id: int) -> int:
 
 
 def kb_actor_key_numbers(conn: sqlite3.Connection) -> list[int]:
-    """The numbers of the knowledge base actors that have keys."""
-    return [-int(row[0]) for row in conn.execute("SELECT DISTINCT account_id FROM actor_keys WHERE account_id<0 ORDER BY account_id DESC").fetchall()]
+    """The numbers of the knowledge base actors that have keys (``account_id <= -(1 << 56)``, excluding ``-1`` scriptorium and agent key slots)."""
+    return [-int(row[0]) for row in conn.execute("SELECT DISTINCT account_id FROM actor_keys WHERE account_id <= ? ORDER BY account_id DESC", (-MIN_KB_ACTOR_NUMBER,)).fetchall()]
 
 
 def delete_kb_actor_keys(conn: sqlite3.Connection, kb_number: int) -> int:

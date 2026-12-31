@@ -21,6 +21,7 @@ const SETTINGS_ROUTES = [
   '/settings/feeds',
   '/account/mcp',
   '/account/webmcp',
+  '/account/agents',
 ];
 
 const ADMIN_ROUTES = [
@@ -52,6 +53,7 @@ const ALL_DESKTOP_ROUTES = [...SETTINGS_ROUTES, ...ADMIN_ROUTES];
 const MOBILE_REPRESENTATIVE_ROUTES = [
   '/account/profile',
   '/account/invites',
+  '/account/agents',
   '/settings/feeds',
   '/settings/kb',
   '/admin/server',

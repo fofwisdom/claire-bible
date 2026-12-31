@@ -65,6 +65,7 @@ from ..store import federation_notes as notes_store
 from ..store import federation_opinions as opinions_store
 from ..store import federation_polls as polls_store
 from ..store import federation_quotes as quotes_store
+from ..store import kb_cases
 from ..store import kb_collab
 from ..store import translations as translations_store
 from ..store.media import MediaStoreError, RangeParseError, get_media_store
@@ -87,6 +88,7 @@ __all__ = [
     "ActorFeaturedResponse",
     "ActorFeaturedTagsResponse",
     "ActorOutboxResponse",
+    "AgentActorRecord",
     "AuthorizeObjectRequest",
     "AuthorizeObjectResponse",
     "FeaturedItem",
@@ -97,6 +99,11 @@ __all__ = [
     "OutboxAckRequest",
     "OutboxAckResponse",
     "OutboxTasksResponse",
+    "SCRIPTORIUM_ACTOR_ID",
+    "ScribeDeliveryRecipient",
+    "ScribeDeliveryResponse",
+    "ScribeInboundCheckRequest",
+    "ScribeInboundCheckResponse",
     "ActorKeysResponse",
     "ActorRecord",
     "ConfigResponse",
@@ -144,6 +151,7 @@ CONTRACT_VERSION = "1.42"
 SOFTWARE_NAME = "claire-bible"
 HEARTBEAT_FILE = Path("run") / "federation_heartbeat.json"
 SERVER_ACTOR_ID = "server"
+SCRIPTORIUM_ACTOR_ID = "scriptorium"
 # The largest body of a public inbox request that the sidecar reads (design Section 11 item 4). The sidecar gets the value from ``config``.
 INBOX_BODY_LIMIT_BYTES = 1024 * 1024
 _MAX_IRI_LENGTH = 2048
@@ -453,6 +461,23 @@ class ActorRecord(_Sealed):
     hide_collections: bool = False
 
 
+class AgentActorRecord(_Sealed):
+    """Canonical ActivityPub Service metadata for a registered LLM agent identity."""
+
+    public_id: str
+    handle_local: str
+    display_name: str
+    owner_public_id: str
+    owner_username: str
+    model_name: str
+    client_kind: str
+    persona_summary: str
+    status: Literal["active", "paused"]
+    created_at: float
+    updated_at: float
+    fields: list[ActorProfileField] = Field(default_factory=list, max_length=6)
+
+
 class ActorKey(_Sealed):
     alg: Literal["rsa2048", "ed25519", "portable_ed25519"]
     public_jwk: dict[str, str]
@@ -494,7 +519,7 @@ class InboxEventRequest(_Sealed):
     event_id: str = Field(min_length=1, max_length=_MAX_IRI_LENGTH)
     type: str = Field(min_length=1, max_length=64)
     object_type: str | None = Field(min_length=1, max_length=64)
-    recipient_public_id: str | None = Field(pattern=r"^[1-9][0-9]{0,18}$")
+    recipient_public_id: str | None = Field(pattern=r"^(?:[1-9][0-9]{0,18}|scriptorium)$")
     actor: InboxActor
     object_iri: str | None = Field(min_length=1, max_length=_MAX_IRI_LENGTH)
     target_iri: str | None = Field(min_length=1, max_length=_MAX_IRI_LENGTH)
@@ -511,7 +536,7 @@ class InboxEventResponse(_Sealed):
     # A code for the log and the telemetry of the sidecar. ``None`` for ``accepted``.
     # ``no_object``: a ``Like``, an ``Announce``, or their ``Undo`` refers to an object path of this server that is not a public object now (unit FP4-8).
     # ``reports_rejected`` (contract 1.29): a ``Flag`` of a domain with the option "reject reports" (FEDERATED_SERVER_MANAGEMENT_DESIGN.md Section 8.4).
-    reason: Literal["invalid_actor", "blocked_domain", "not_an_actor", "recipient_mismatch", "unsupported_type", "no_object", "reports_rejected"] | None
+    reason: Literal["invalid_actor", "blocked_domain", "not_an_actor", "recipient_mismatch", "unsupported_type", "no_object", "reports_rejected", "scribe_external_disabled", "scribe_terminated"] | None
 
 
 class FollowerItem(_Sealed):
@@ -837,7 +862,7 @@ class TimelineEventRequest(_Sealed):
 
     event_id: str = Field(min_length=1, max_length=_MAX_IRI_LENGTH)
     type: Literal["Create", "Update", "Delete", "Announce", "Undo"]
-    recipient_public_id: str | None = Field(pattern=r"^[1-9][0-9]{0,18}$")
+    recipient_public_id: str | None = Field(pattern=r"^(?:[1-9][0-9]{0,18}|scriptorium)$")
     actor: InboxActor
     announced_by: TimelineActor | None
     object_iri: str = Field(min_length=1, max_length=_MAX_IRI_LENGTH)
@@ -863,6 +888,34 @@ class AuthorizeObjectResponse(_Sealed):
     public: bool
 
 
+class ScribeDeliveryRecipient(_Sealed):
+    actor_iri: str = Field(min_length=1, max_length=_MAX_IRI_LENGTH)
+    inbox_iri: str = Field(min_length=1, max_length=_MAX_IRI_LENGTH)
+    shared_inbox_iri: str | None = Field(default=None, min_length=1, max_length=_MAX_IRI_LENGTH)
+
+
+class ScribeDeliveryResponse(_Sealed):
+    kind: Literal["scriptorium_post", "scribe_entry", "not_scribe"]
+    federation_scope: Literal["local_only", "external_allowed"]
+    scribe_state: Literal["disabled", "active", "terminated", "none"]
+    visibility: Literal["public", "unlisted", "followers", "kb"]
+    kb_number: str | None = None
+    kb_actor_iri: str | None = None
+    followers: list[ScribeDeliveryRecipient] = Field(default_factory=list)
+
+
+class ScribeInboundCheckRequest(_Sealed):
+    target_kind: Literal["scriptorium", "agent", "kb", "object"]
+    target_id: str = Field(min_length=1, max_length=_MAX_IRI_LENGTH)
+    signer_actor_iri: str = Field(min_length=1, max_length=_MAX_IRI_LENGTH)
+    activity_type: str = Field(default="Create", min_length=1, max_length=64)
+
+
+class ScribeInboundCheckResponse(_Sealed):
+    allowed: bool
+    reason: Literal["scribe_external_disabled", "scribe_terminated", "scribe_disabled", "not_found", "blocked_domain"] | None = None
+
+
 class KbInboxEventRequest(_Sealed):
     """One non-KF note activity delivered to a local shared KB actor inbox (Decision 2B, contract 1.41)."""
 
@@ -877,7 +930,7 @@ class KbInboxEventRequest(_Sealed):
 
 class KbInboxEventResponse(_Sealed):
     accepted: bool
-    reason: Literal["kb_not_found", "invalid_actor", "blocked_domain", "not_member", "invalid_object", "too_large"] | None = None
+    reason: Literal["kb_not_found", "invalid_actor", "blocked_domain", "not_member", "invalid_object", "too_large", "scribe_external_disabled", "scribe_terminated"] | None = None
     relay_recipients: list[str] = Field(default_factory=list)
 
 
@@ -891,7 +944,7 @@ class TimelineNotice(_Sealed):
 
 class TimelineEventResponse(_Sealed):
     decision: Literal["accepted", "rejected", "ignored"]
-    reason: Literal["invalid_actor", "blocked_domain", "invalid_object", "too_large", "not_public", "not_followed", "no_item", "rate_limited"] | None
+    reason: Literal["invalid_actor", "blocked_domain", "invalid_object", "too_large", "not_public", "not_followed", "no_item", "rate_limited", "scribe_external_disabled", "scribe_terminated"] | None
     # The number of items that the event made, changed, or deleted, for all accounts. The parents are not in this number.
     items: int
     # The automatic notices that the sidecar sends now. Empty for all events except a non-public ``Create`` that mentions or addresses an account.
@@ -1079,15 +1132,30 @@ _SHARED_INBOX = "shared"
 
 
 def _own_actor_address(conn: Any, iri: str, origin: str) -> str | None:
-    """RD30 (FEDERATION_REMOTE_READING_DESIGN.md Section 6.7): the actor of this server that owns the address ``iri`` (the actor address itself or its inbox) when the actor is active and has a USERNAME, ``"shared"`` for the shared inbox of this server, else ``None``."""
+    """RD30 (FEDERATION_REMOTE_READING_DESIGN.md Section 6.7): the actor of this server that owns the address ``iri`` (the actor address itself or its inbox) when the actor is active, ``"shared"`` for the shared inbox of this server, else ``None``."""
     base = origin.rstrip("/")
     if iri == f"{base}/ap/inbox":
         return _SHARED_INBOX
+    if iri in (f"{base}/ap/actors/{SCRIPTORIUM_ACTOR_ID}", f"{base}/ap/actors/{SCRIPTORIUM_ACTOR_ID}/inbox"):
+        return f"{base}/ap/actors/{SCRIPTORIUM_ACTOR_ID}"
+    if iri.startswith(f"{base}/ap/kb/"):
+        tail = iri[len(f"{base}/ap/kb/") :]
+        kb_raw = tail[:-6] if tail.endswith("/inbox") else tail
+        if kb_raw.isascii() and kb_raw.isdigit() and kb_raw[0] != "0" and len(kb_raw) <= 19:
+            kb_row = conn.execute("SELECT 1 FROM knowledge_bases WHERE number=? AND is_personal=0", (int(kb_raw),)).fetchone()
+            if kb_row is not None:
+                return f"{base}/ap/kb/{kb_raw}"
     number = portable.local_actor_public_id(conn, origin, iri, allow_inbox=True)
     if number is None:
         return None
     row = conn.execute("SELECT 1 FROM accounts WHERE public_id=? AND status='active' AND username IS NOT NULL", (int(number),)).fetchone()
     if row is None:
+        ag_row = conn.execute(
+            "SELECT a.id FROM agent_identities a JOIN accounts acc ON acc.id=a.owner_account_id WHERE a.public_id=? AND a.status='active' AND acc.status='active' AND acc.username IS NOT NULL",
+            (int(number),),
+        ).fetchone()
+        if ag_row is not None and iri.startswith(f"{base}/ap/actors/"):
+            return f"{base}/ap/actors/{number}"
         return None
     if iri.startswith(f"{base}/ap/actors/"):
         return f"{base}/ap/actors/{number}"
@@ -1158,12 +1226,31 @@ def object_too_large(obj: "TimelineObject") -> bool:
 
 
 def own_object_author(conn: Any, origin: str, iri: str, *, note_owner: Callable[[int | None], int | None]) -> str | None:
-    """The actor of the account of an object of this server (a published document object, a rendition object, or a note that is not deleted), or ``None``. ``note_owner`` gives the account of an own note that is not deleted."""
+    """The actor of the account of an object of this server (a published document object, a rendition object, a note that is not deleted, or a Scribe/Scriptorium object), or ``None``. ``note_owner`` gives the account of an own note that is not deleted."""
     public_id = _local_object_public_id(origin, iri, conn=conn)
     if public_id is None:
         return None
     owning = federation_store.owning_object(conn, public_id)
     account_id = int(owning[0].account_id) if owning is not None else note_owner(public_id)
+    if account_id is None:
+        entry = kb_cases.get_timeline_entry_by_public_id(conn, public_id)
+        if entry is not None and entry["deleted_at"] is None:
+            if entry["author_kind"] == "scriptorium":
+                return f"{origin.rstrip('/')}/ap/actors/{SCRIPTORIUM_ACTOR_ID}"
+            if entry["author_kind"] == "agent" and entry["author_agent_id"] is not None:
+                ag = kb_cases.get_agent_identity(conn, int(entry["author_agent_id"]))
+                if ag is not None and ag["status"] in ("active", "paused"):
+                    owner = conn.execute("SELECT 1 FROM accounts WHERE id=? AND status='active' AND username IS NOT NULL", (int(ag["owner_account_id"]),)).fetchone()
+                    if owner is not None:
+                        return f"{origin.rstrip('/')}/ap/actors/{ag['agent_id']}"
+                return None
+            if entry["author_kind"] == "account" and entry["author_account_id"] is not None:
+                account_id = int(entry["author_account_id"])
+        else:
+            post = kb_cases.get_scriptorium_post_by_object_public_id(conn, public_id)
+            if post is not None:
+                return f"{origin.rstrip('/')}/ap/actors/{SCRIPTORIUM_ACTOR_ID}"
+            return None
     if account_id is None:
         return None
     row = conn.execute("SELECT public_id, portable_did, portable_actor_path FROM accounts WHERE id=? AND status='active' AND username IS NOT NULL", (account_id,)).fetchone()
@@ -1434,10 +1521,10 @@ def allow_private_addresses(settings: Any) -> bool:
 
 def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time.time) -> list[BaseRoute]:
     """Make the route table for ``create_internal_federation_app``."""
-    from .federation_collection_routes import collection_internal_routes
+    from .federation_collection_routes import StructuredObjectCollectionResponse, collection_internal_routes
     from .federation_fill_routes import fill_internal_routes
     from .federation_opinion_routes import opinion_internal_routes
-    from .federation_note_routes import note_internal_routes
+    from .federation_note_routes import NoteAttachment, NoteMention, NoteRecord, NoteTag, note_internal_routes
     from .federation_quote_routes import quote_internal_routes
     from .knowledge_federation_internal import knowledge_internal_routes
     from .security import WebRuntimeConfig
@@ -1600,18 +1687,105 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             store.conn.close()
         return _not_found() if account is None else _json(_record(account, media_map))
 
+    def _has_scribe_tables(conn: Any) -> bool:
+        return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_identities'").fetchone() is not None
+
+    def _parse_kb_actor_target(raw_id: str) -> int | None:
+        if not raw_id.startswith("kb:"):
+            return None
+        return _parse_actor_id(raw_id[3:])
+
+    def _find_agent_actor(
+        conn: Any,
+        *,
+        public_id: str | None = None,
+        handle_local: str | None = None,
+        include_paused: bool = False,
+    ) -> tuple[dict[str, Any], accounts_store.Account] | None:
+        if not _has_scribe_tables(conn):
+            return None
+        ag: dict[str, Any] | None = None
+        if handle_local is not None:
+            norm = handle_local.strip().lower()
+            if norm:
+                ag = kb_cases.get_agent_by_handle_local(conn, norm)
+        elif public_id is not None:
+            num = _parse_actor_id(public_id)
+            if num is not None:
+                ag = kb_cases.get_agent_by_public_id(conn, num)
+        if ag is None:
+            return None
+        allowed_statuses = ("active", "paused") if include_paused else ("active",)
+        if ag["status"] not in allowed_statuses:
+            return None
+        try:
+            owner = accounts_store.AccountStore(conn).get(int(ag["owner_account_id"]))
+        except accounts_store.AccountNotFound:
+            return None
+        if owner.status != "active" or not owner.username:
+            return None
+        return ag, owner
+
+    def _agent_record(ag: dict[str, Any], owner: accounts_store.Account) -> AgentActorRecord:
+        assert owner.username is not None
+        fields = [ActorProfileField(name="Owner", value=f"@{owner.username}")]
+        if ag["model_name"]:
+            fields.append(ActorProfileField(name="Model", value=str(ag["model_name"])))
+        if ag["client_kind"]:
+            fields.append(ActorProfileField(name="Client", value=str(ag["client_kind"])))
+        if ag["persona_summary"]:
+            fields.append(ActorProfileField(name="Persona", value=str(ag["persona_summary"])[:512]))
+        return AgentActorRecord(
+            public_id=str(ag["agent_id"]),
+            handle_local=str(ag["handle_local"]),
+            display_name=str(ag["display_name"]),
+            owner_public_id=str(owner.public_id),
+            owner_username=owner.username,
+            model_name=str(ag["model_name"]),
+            client_kind=str(ag["client_kind"]),
+            persona_summary=str(ag["persona_summary"]),
+            status="paused" if ag["status"] == "paused" else "active",
+            created_at=float(ag["created_at"]),
+            updated_at=float(ag["updated_at"]),
+            fields=fields,
+        )
+
+    def agent_actor(request: Request) -> Response:
+        store = _open_store()
+        try:
+            found = _find_agent_actor(store.conn, public_id=request.path_params["public_id"])
+        finally:
+            store.conn.close()
+        return _not_found() if found is None else _json(_agent_record(*found))
+
+    def agent_actor_by_handle(request: Request) -> Response:
+        store = _open_store()
+        try:
+            found = _find_agent_actor(store.conn, handle_local=request.path_params["handle"])
+        finally:
+            store.conn.close()
+        return _not_found() if found is None else _json(_agent_record(*found))
+
     def keys(request: Request) -> Response:
         raw_id = request.path_params["public_id"]
         store = _open_store()
         account = None
+        agent_key_slot: int | None = None
         try:
             departing = None
             if raw_id == SERVER_ACTOR_ID:
-                key_owner = actor_keys.SERVER_ACTOR_ACCOUNT_ID
+                key_owner: int | None = actor_keys.SERVER_ACTOR_ACCOUNT_ID
+            elif raw_id == SCRIPTORIUM_ACTOR_ID:
+                key_owner = actor_keys.SCRIPTORIUM_ACTOR_ACCOUNT_ID
             else:
                 account = _find_actor(store, public_id=raw_id)
                 departing = _find_departing(store, raw_id) if account is None else None
                 key_owner = departing.id if departing is not None else None if account is None else account.id
+                if key_owner is None:
+                    agent_found = _find_agent_actor(store.conn, public_id=raw_id, include_paused=True)
+                    if agent_found is not None:
+                        agent_key_slot = int(agent_found[0]["key_slot"])
+                        key_owner = agent_key_slot
         finally:
             store.conn.close()
         if key_owner is None:
@@ -1620,23 +1794,30 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         secret_service = get_secret_service(data_dir / "auth" / "master.key")
         auth = auth_db.connect_auth_db(auth_db.auth_db_path(data_dir))
         try:
-            if departing is None:
-                actor_keys.ensure_actor_keys(auth, key_owner, secret_service, now=now())
-                if key_owner >= 1:
-                    did, _created = actor_keys.ensure_portable_key(auth, key_owner, secret_service, now=now())
-                    if account is not None and (account.portable_did is None or account.portable_actor_path is None or (bool(_runtime().public_origin) and not account.portable_gateways)):
-                        norm_origin = _runtime().public_origin.rstrip("/")
-                        wstore = accounts_store.AccountStore(dbm.connect_existing(settings.db_file))
-                        try:
-                            wstore.set_portable_identity(
-                                account.id,
-                                portable_did=account.portable_did or did,
-                                portable_actor_path=account.portable_actor_path or portable.default_portable_actor_path(account.public_id),
-                                gateways=list(account.portable_gateways) if account.portable_gateways else ([norm_origin] if norm_origin else []),
-                            )
-                        finally:
-                            wstore.conn.close()
-            pairs = actor_keys.load_actor_keys(auth, key_owner, secret_service)
+            if raw_id == SCRIPTORIUM_ACTOR_ID:
+                actor_keys.ensure_scriptorium_actor_keys(auth, secret_service, now=now())
+                pairs = actor_keys.load_scriptorium_actor_keys(auth, secret_service)
+            elif agent_key_slot is not None:
+                actor_keys.ensure_agent_actor_keys(auth, agent_key_slot, secret_service, now=now())
+                pairs = actor_keys.load_agent_actor_keys(auth, agent_key_slot, secret_service)
+            else:
+                if departing is None:
+                    actor_keys.ensure_actor_keys(auth, key_owner, secret_service, now=now())
+                    if key_owner >= 1:
+                        did, _created = actor_keys.ensure_portable_key(auth, key_owner, secret_service, now=now())
+                        if account is not None and (account.portable_did is None or account.portable_actor_path is None or (bool(_runtime().public_origin) and not account.portable_gateways)):
+                            norm_origin = _runtime().public_origin.rstrip("/")
+                            wstore = accounts_store.AccountStore(dbm.connect_existing(settings.db_file))
+                            try:
+                                wstore.set_portable_identity(
+                                    account.id,
+                                    portable_did=account.portable_did or did,
+                                    portable_actor_path=account.portable_actor_path or portable.default_portable_actor_path(account.public_id),
+                                    gateways=list(account.portable_gateways) if account.portable_gateways else ([norm_origin] if norm_origin else []),
+                                )
+                            finally:
+                                wstore.conn.close()
+                pairs = actor_keys.load_actor_keys(auth, key_owner, secret_service)
         finally:
             auth.close()
         return _json(ActorKeysResponse(public_id=raw_id, keys=[ActorKey(alg=p.alg, public_jwk=p.public_jwk, private_jwk=p.private_jwk) for p in pairs]))
@@ -1680,6 +1861,8 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             return InboxEventResponse(decision="ignored", reply=None, reason="unsupported_type")
         if kind == "delete_actor":
             federation_store.remove_followers_of_actor(conn, event.actor.iri)
+            if _has_scribe_tables(conn):
+                conn.execute("DELETE FROM scribe_followers WHERE actor_iri=?", (event.actor.iri,))
             # The federation of shared knowledge (KNOWLEDGE_FEDERATION_DESIGN.md Section 12.1 rule 4, CT7, CT19): the contributions of the account stay with the credit "deleted account", its pending contributions go, its offers without an answer are closed, and its grants end.
             from ..collaboration import contributions
             from ..federation.knowledge import grants as kf_grants
@@ -1691,13 +1874,72 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             return InboxEventResponse(decision="accepted", reply=None, reason=None)
         if kind == "update_actor":
             federation_store.update_follower_inboxes(conn, event.actor.iri, inbox_iri=event.actor.inbox, shared_inbox_iri=event.actor.shared_inbox, now=now())
+            if _has_scribe_tables(conn):
+                conn.execute("UPDATE scribe_followers SET inbox_iri=?, shared_inbox_iri=?, updated_at=? WHERE actor_iri=?", (event.actor.inbox, event.actor.shared_inbox, now(), event.actor.iri))
             return InboxEventResponse(decision="accepted", reply=None, reason=None)
+
+        base_origin = origin.rstrip("/")
+        if event.object_iri is not None and _has_scribe_tables(conn):
+            clean_obj_iri = event.object_iri.rstrip("/")
+            if clean_obj_iri == f"{base_origin}/ap/actors/{SCRIPTORIUM_ACTOR_ID}":
+                if event.recipient_public_id is not None and event.recipient_public_id != SCRIPTORIUM_ACTOR_ID:
+                    return rejected("recipient_mismatch")
+                if kind == "follow":
+                    kb_cases.upsert_scribe_follower(conn, target_kind="scriptorium", target_id=0, actor_iri=event.actor.iri, inbox_iri=event.actor.inbox, shared_inbox_iri=event.actor.shared_inbox, follow_iri=event.event_id, now=now())
+                    return InboxEventResponse(decision="accepted", reply="accept", reason=None)
+                kb_cases.remove_scribe_follower(conn, target_kind="scriptorium", target_id=0, actor_iri=event.actor.iri)
+                return InboxEventResponse(decision="accepted", reply=None, reason=None)
+            if clean_obj_iri.startswith(f"{base_origin}/ap/kb/"):
+                kb_raw = clean_obj_iri[len(f"{base_origin}/ap/kb/") :]
+                kb_num = _parse_actor_id(kb_raw)
+                kb_row = None if kb_num is None else conn.execute("SELECT id, state, scribe_federation_state, scribe_federation_scope FROM knowledge_bases WHERE number=? AND is_personal=0", (kb_num,)).fetchone()
+                if kb_row is None:
+                    return rejected("not_an_actor")
+                if kind == "undo_follow":
+                    kb_cases.remove_scribe_follower(conn, target_kind="kb", target_id=int(kb_row["id"]), actor_iri=event.actor.iri)
+                    return InboxEventResponse(decision="accepted", reply=None, reason=None)
+                s_state = str(kb_row["scribe_federation_state"] or "disabled")
+                if s_state == "terminated":
+                    return rejected("scribe_terminated")
+                if s_state != "active" or str(kb_row["state"] or "active") == "archived":
+                    return rejected("not_an_actor")
+                if str(kb_row["scribe_federation_scope"] or "local_only") == "local_only" and not _same_origin(event.actor.iri, origin):
+                    return rejected("scribe_external_disabled")
+                kb_cases.upsert_scribe_follower(conn, target_kind="kb", target_id=int(kb_row["id"]), actor_iri=event.actor.iri, inbox_iri=event.actor.inbox, shared_inbox_iri=event.actor.shared_inbox, follow_iri=event.event_id, now=now())
+                return InboxEventResponse(decision="accepted", reply="accept", reason=None)
 
         target = _local_actor_public_id(origin, event.object_iri, conn=store.conn)
         if target is None:
             return rejected("not_an_actor")
         if event.recipient_public_id is not None and event.recipient_public_id != target:
             return rejected("recipient_mismatch")
+        agent_match = _find_agent_actor(conn, public_id=target, include_paused=(kind == "undo_follow"))
+        if agent_match is not None:
+            ag_row, ag_owner = agent_match
+            if kind == "undo_follow":
+                kb_cases.remove_scribe_follower(conn, target_kind="agent", target_id=int(ag_row["id"]), actor_iri=event.actor.iri)
+                return InboxEventResponse(decision="accepted", reply=None, reason=None)
+            if client_db.client_db_path(settings.db_file).exists():
+                client = client_db.connect_client_existing(client_db.client_db_path(settings.db_file), readonly=True)
+                try:
+                    if blocks_store.is_actor_blocked(client, ag_owner.id, event.actor.iri):
+                        return InboxEventResponse(decision="ignored", reply=None, reason="not_an_actor")
+                finally:
+                    client.close()
+            allowed_kbs = ag_row.get("allowed_kb_numbers")
+            if allowed_kbs is not None and not _same_origin(event.actor.iri, origin):
+                ext_allowed = False
+                for kb_num_str in allowed_kbs:
+                    kb_num_val = _parse_actor_id(str(kb_num_str))
+                    if kb_num_val is not None:
+                        krow = conn.execute("SELECT scribe_federation_state, scribe_federation_scope FROM knowledge_bases WHERE number=? AND is_personal=0", (kb_num_val,)).fetchone()
+                        if krow is not None and str(krow["scribe_federation_state"] or "disabled") == "active" and str(krow["scribe_federation_scope"] or "local_only") == "external_allowed":
+                            ext_allowed = True
+                            break
+                if not ext_allowed:
+                    return rejected("scribe_external_disabled")
+            kb_cases.upsert_scribe_follower(conn, target_kind="agent", target_id=int(ag_row["id"]), actor_iri=event.actor.iri, inbox_iri=event.actor.inbox, shared_inbox_iri=event.actor.shared_inbox, follow_iri=event.event_id, now=now())
+            return InboxEventResponse(decision="accepted", reply="accept", reason=None)
         if kind == "follow":
             account = _find_actor(store, public_id=target)
             if account is None:
@@ -1900,12 +2142,132 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             client.close()
         return InboxEventResponse(decision="accepted", reply=None, reason=None)
 
+    def _scribe_signer_authorized(conn: Any, origin: str, *, kb_id: int, kb_num: int | None, kb_scope: str, visibility: str, author_kind: str, author_agent_id: int | None, author_account_id: int | None, author_actor_iri: str, mentions: Sequence[Any], signer: str | None) -> bool:
+        if visibility in ("public", "unlisted"):
+            return True
+        if not signer:
+            return False
+        same_srv = _same_origin(signer, origin)
+        if kb_scope == "local_only" and not same_srv:
+            return False
+        host = _remote_host(signer, origin)
+        if host is not None and federation_store.blocking_domain(conn, host) is not None:
+            return False
+        base = origin.rstrip("/")
+        if portable.same_actor_id(signer, author_actor_iri, conn=conn, origin=origin):
+            return True
+        if portable.same_actor_id(signer, f"{base}/ap/actors/{SCRIPTORIUM_ACTOR_ID}", conn=conn, origin=origin):
+            return True
+        if kb_num is not None and portable.same_actor_id(signer, f"{base}/ap/kb/{kb_num}", conn=conn, origin=origin):
+            return True
+        # Active human members and their active agents can read restricted/kb notes for that KB.
+        for (member_aid,) in conn.execute("SELECT account_id FROM kb_memberships WHERE kb_id=? AND state='active'", (kb_id,)).fetchall():
+            try:
+                m_acc = accounts_store.AccountStore(conn).get(int(member_aid))
+            except accounts_store.AccountNotFound:
+                continue
+            if m_acc.status != "active" or not m_acc.username:
+                continue
+            aliases = portable.actor_iri_aliases(origin, m_acc.public_id, portable_did=m_acc.portable_did, portable_actor_path=m_acc.portable_actor_path, gateways=m_acc.portable_gateways)
+            if any(portable.same_actor_id(signer, alias, conn=conn, origin=origin) for alias in aliases):
+                return True
+            for ag in kb_cases.list_agent_identities(conn, int(member_aid), include_revoked=False):
+                if ag["status"] in ("active", "paused") and portable.same_actor_id(signer, f"{base}/ap/actors/{ag['agent_id']}", conn=conn, origin=origin):
+                    return True
+        when = now()
+        if visibility == "kb":
+            if kb_num is not None and kb_scope == "external_allowed":
+                for (grant_iri,) in conn.execute("SELECT actor_iri FROM kf_grants WHERE kb_number=? AND revoked_at IS NULL AND published_at<=? AND end_time>?", (kb_num, when, when)).fetchall():
+                    if portable.same_actor_id(signer, str(grant_iri), conn=conn, origin=origin):
+                        return True
+            return False
+        if visibility == "followers":
+            for follower in kb_cases.list_scribe_followers(conn, target_kind="kb", target_id=kb_id):
+                if portable.same_actor_id(signer, str(follower["actor_iri"]), conn=conn, origin=origin):
+                    return True
+            if author_kind == "scriptorium":
+                for follower in kb_cases.list_scribe_followers(conn, target_kind="scriptorium", target_id=0):
+                    if portable.same_actor_id(signer, str(follower["actor_iri"]), conn=conn, origin=origin):
+                        return True
+            elif author_kind == "agent" and author_agent_id is not None:
+                for follower in kb_cases.list_scribe_followers(conn, target_kind="agent", target_id=int(author_agent_id)):
+                    if portable.same_actor_id(signer, str(follower["actor_iri"]), conn=conn, origin=origin):
+                        return True
+            elif author_kind == "account" and author_account_id is not None:
+                for (follower_iri,) in conn.execute("SELECT actor_iri FROM federation_followers WHERE account_id=?", (int(author_account_id),)).fetchall():
+                    if portable.same_actor_id(signer, str(follower_iri), conn=conn, origin=origin):
+                        return True
+            for m in mentions:
+                miri = m.get("iri") if isinstance(m, dict) else None
+                if miri and portable.same_actor_id(signer, str(miri), conn=conn, origin=origin):
+                    return True
+            return False
+        return False
+
+    def _scribe_reaction(store: accounts_store.AccountStore, origin: str, public_id: int, event: InboxEventRequest, kind: Literal["like", "announce"], undo: bool) -> InboxEventResponse:
+        conn = store.conn
+        if not _has_scribe_tables(conn):
+            return InboxEventResponse(decision="ignored", reply=None, reason="no_object")
+        entry = kb_cases.get_timeline_entry_by_public_id(conn, public_id)
+        if entry is None:
+            post = kb_cases.get_scriptorium_post_by_object_public_id(conn, public_id)
+            if post is not None and post["entry_id"] is not None:
+                entry = kb_cases.get_timeline_entry(conn, int(post["entry_id"]))
+        if entry is None:
+            return InboxEventResponse(decision="ignored", reply=None, reason="no_object")
+        kb_row = conn.execute(
+            "SELECT id, number, state, scribe_federation_state, scribe_note_visibility, scribe_federation_scope FROM knowledge_bases WHERE id=?",
+            (int(entry["kb_id"]),),
+        ).fetchone()
+        if kb_row is None:
+            return InboxEventResponse(decision="ignored", reply=None, reason="no_object")
+        s_state = str(kb_row["scribe_federation_state"] or "disabled")
+        s_scope = str(kb_row["scribe_federation_scope"] or "local_only")
+        if s_state == "terminated":
+            return InboxEventResponse(decision="rejected", reply=None, reason="scribe_terminated")
+        if s_state != "active" or str(kb_row["state"] or "active") == "archived":
+            return InboxEventResponse(decision="rejected", reply=None, reason="scribe_external_disabled")
+        if s_scope == "local_only" and not _same_origin(event.actor.iri, origin):
+            return InboxEventResponse(decision="rejected", reply=None, reason="scribe_external_disabled")
+        if not undo:
+            if entry["deleted_at"] is not None:
+                return InboxEventResponse(decision="ignored", reply=None, reason="no_object")
+            if not _scribe_signer_authorized(
+                conn,
+                origin,
+                kb_id=int(kb_row["id"]),
+                kb_num=None if kb_row["number"] is None else int(kb_row["number"]),
+                kb_scope=s_scope,
+                visibility=str(entry["visibility"]),
+                author_kind=str(entry["author_kind"]),
+                author_agent_id=None if entry["author_agent_id"] is None else int(entry["author_agent_id"]),
+                author_account_id=None if entry["author_account_id"] is None else int(entry["author_account_id"]),
+                author_actor_iri=str(entry["author_actor_iri"]),
+                mentions=entry.get("mentions") or (),
+                signer=event.actor.iri,
+            ):
+                return InboxEventResponse(decision="ignored", reply=None, reason="no_object")
+        handle = (event.actor.profile.handle if event.actor.profile else None) or event.actor.iri
+        kb_cases.set_reaction(
+            conn,
+            entry_id=int(entry["id"]),
+            kb_id=int(entry["kb_id"]),
+            kind=kind,
+            actor_iri=event.actor.iri,
+            actor_handle=handle,
+            active=not undo,
+            now=now(),
+        )
+        return InboxEventResponse(decision="accepted", reply=None, reason=None)
+
     def _note_reaction(store: accounts_store.AccountStore, origin: str, public_id: int, event: InboxEventRequest, kind: Literal["like", "announce"], undo: bool) -> InboxEventResponse:
         """``Like`` or ``Announce`` of an own note, or the ``Undo`` of one (Section 6.6 rule 3, unit FP4-9, decision GD7). A new reaction needs a note that is not deleted and whose account is an actor."""
         client = client_db.connect_client_existing(client_db.client_db_path(settings.db_file))
         try:
             note = notes_store.get_note(client, public_id)
-            if note is None or (not undo and (note.deleted_at is not None or note.account_id not in _actor_account_ids(store))):
+            if note is None:
+                return _scribe_reaction(store, origin, public_id, event, kind, undo)
+            if not undo and (note.deleted_at is not None or note.account_id not in _actor_account_ids(store)):
                 return InboxEventResponse(decision="ignored", reply=None, reason="no_object")
             if undo:
                 client_store.remove_object_reaction(client, object_public_id=public_id, kind=kind, actor_iri=event.actor.iri)
@@ -2129,6 +2491,172 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             )
         return cleaned
 
+    def _resolve_scribe_target(conn: Any, origin: str, event: TimelineEventRequest) -> tuple[dict[str, Any] | None, dict[str, Any] | None, Any | None]:
+        """Return ``(existing_entry, parent_entry, kb_row)`` if this timeline event targets a Scribe timeline."""
+        if not _has_scribe_tables(conn):
+            return None, None, None
+        existing = kb_cases.get_timeline_entry_by_object_iri(conn, event.object_iri)
+        if existing is not None:
+            kb_row = conn.execute("SELECT id, number, state, scribe_federation_state, scribe_note_visibility, scribe_federation_scope FROM knowledge_bases WHERE id=?", (int(existing["kb_id"]),)).fetchone()
+            return existing, None, kb_row
+        reply_iri = event.object.in_reply_to if event.object is not None and event.object.in_reply_to else event.in_reply_to
+        if event.type == "Create" and reply_iri:
+            parent = kb_cases.get_timeline_entry_by_object_iri(conn, reply_iri)
+            if parent is None:
+                pid = _local_object_public_id(origin, reply_iri, conn=conn)
+                if pid is not None:
+                    parent = kb_cases.get_timeline_entry_by_public_id(conn, pid)
+                    if parent is None:
+                        post = kb_cases.get_scriptorium_post_by_object_public_id(conn, pid)
+                        if post is not None:
+                            kb_row = conn.execute("SELECT id, number, state, scribe_federation_state, scribe_note_visibility, scribe_federation_scope FROM knowledge_bases WHERE id=?", (int(post["kb_id"]),)).fetchone()
+                            parent = {
+                                "id": None,
+                                "kb_id": int(post["kb_id"]),
+                                "case_id": post["case_id"],
+                                "visibility": str(kb_row["scribe_note_visibility"] or "public") if kb_row is not None else "public",
+                                "author_kind": "scriptorium",
+                                "author_agent_id": None,
+                                "author_account_id": None,
+                                "author_actor_iri": f"{origin.rstrip('/')}/ap/actors/{SCRIPTORIUM_ACTOR_ID}",
+                                "mentions": [],
+                                "deleted_at": None,
+                            }
+                            return None, parent, kb_row
+            if parent is not None and parent["deleted_at"] is None:
+                kb_row = conn.execute("SELECT id, number, state, scribe_federation_state, scribe_note_visibility, scribe_federation_scope FROM knowledge_bases WHERE id=?", (int(parent["kb_id"]),)).fetchone()
+                return None, parent, kb_row
+        return None, None, None
+
+    def _decide_scribe_timeline(store: accounts_store.AccountStore, origin: str, event: TimelineEventRequest, answer: Callable[..., TimelineEventResponse]) -> TimelineEventResponse | None:
+        conn = store.conn
+        existing, parent, kb_row = _resolve_scribe_target(conn, origin, event)
+        if kb_row is None:
+            return None
+        actor_iri = event.actor.iri
+        when = now()
+        s_state = str(kb_row["scribe_federation_state"] or "disabled")
+        s_scope = str(kb_row["scribe_federation_scope"] or "local_only")
+        if s_state == "terminated":
+            return answer("rejected", "scribe_terminated")
+        if s_state != "active" or str(kb_row["state"] or "active") == "archived":
+            return answer("rejected", "scribe_external_disabled")
+        if s_scope == "local_only" and not _same_origin(actor_iri, origin):
+            return answer("rejected", "scribe_external_disabled")
+        if event.type == "Delete":
+            if existing is None or existing["deleted_at"] is not None:
+                return answer("ignored", "no_item")
+            if not portable.same_actor_id(str(existing["author_actor_iri"]), actor_iri, conn=conn, origin=origin):
+                return answer("ignored", "no_item")
+            wconn = dbm.connect_existing(settings.db_file)
+            try:
+                changed = kb_cases.soft_delete_timeline_entry(wconn, int(existing["id"]), now=when)
+                wconn.commit()
+            finally:
+                wconn.close()
+            return answer("accepted", None, 1 if changed else 0)
+        obj = event.object
+        if obj is None or obj.object_iri != event.object_iri:
+            return answer("rejected", "invalid_object")
+        if not portable.same_actor_id(obj.author.iri, actor_iri, conn=conn, origin=origin):
+            return answer("rejected", "invalid_object")
+        refusal = _object_refusal(conn, origin, obj)
+        if refusal is not None:
+            return answer("rejected", refusal)
+        clean_html = usercontent.sanitize_remote_html(obj.content_html or "")
+        plain_text = usercontent.remote_item_text(clean_html) or ""
+        clean_summary = (usercontent.remote_item_text(usercontent.sanitize_remote_html(obj.summary)) or None) if obj.summary else None
+        if event.type == "Update":
+            if existing is None or existing["deleted_at"] is not None:
+                return answer("ignored", "no_item")
+            if not portable.same_actor_id(str(existing["author_actor_iri"]), actor_iri, conn=conn, origin=origin):
+                return answer("ignored", "no_item")
+            wconn = dbm.connect_existing(settings.db_file)
+            try:
+                wconn.execute(
+                    "UPDATE scribe_timeline_entries SET content_text=?, content_html=?, summary=?, updated_at=? WHERE id=? AND deleted_at IS NULL",
+                    (plain_text, clean_html, clean_summary, when, int(existing["id"])),
+                )
+                wconn.commit()
+            finally:
+                wconn.close()
+            return answer("accepted", None, 1)
+        if event.type != "Create" or parent is None:
+            return answer("ignored", "no_item")
+        kb_num = None if kb_row["number"] is None else int(kb_row["number"])
+        parent_vis = str(parent["visibility"] or "public")
+        if parent_vis in ("followers", "kb") and not _scribe_signer_authorized(
+            conn,
+            origin,
+            kb_id=int(kb_row["id"]),
+            kb_num=kb_num,
+            kb_scope=s_scope,
+            visibility=parent_vis,
+            author_kind=str(parent["author_kind"]),
+            author_agent_id=None if parent["author_agent_id"] is None else int(parent["author_agent_id"]),
+            author_account_id=None if parent["author_account_id"] is None else int(parent["author_account_id"]),
+            author_actor_iri=str(parent["author_actor_iri"]),
+            mentions=parent.get("mentions") or (),
+            signer=actor_iri,
+        ):
+            return answer("ignored", "not_public" if parent_vis == "kb" else "not_followed")
+        # Determine local vs remote author metadata.
+        author_kind = "remote"
+        author_account_id: int | None = None
+        author_agent_id: int | None = None
+        author_model = ""
+        author_persona_tag = ""
+        if _same_origin(obj.author.iri, origin):
+            if obj.author.iri.rstrip("/") == f"{origin.rstrip('/')}/ap/actors/{SCRIPTORIUM_ACTOR_ID}":
+                author_kind = "scriptorium"
+                author_persona_tag = "scriptorium"
+            else:
+                local_pid = _local_actor_public_id(origin, obj.author.iri, conn=conn)
+                if local_pid is not None:
+                    ag_match = _find_agent_actor(conn, public_id=local_pid)
+                    if ag_match is not None:
+                        author_kind = "agent"
+                        author_agent_id = int(ag_match[0]["id"])
+                        author_account_id = ag_match[1].id
+                        author_model = str(ag_match[0]["model_name"] or "")
+                    else:
+                        acc = _find_actor(store, public_id=local_pid)
+                        if acc is not None:
+                            author_kind = "account"
+                            author_account_id = acc.id
+        wconn = dbm.connect_existing(settings.db_file)
+        try:
+            dup = kb_cases.get_timeline_entry_by_object_iri(wconn, obj.object_iri)
+            if dup is not None:
+                return answer("accepted", None, 0)
+            kb_cases.create_timeline_entry(
+                wconn,
+                kb_id=int(kb_row["id"]),
+                case_id=None if parent["case_id"] is None else int(parent["case_id"]),
+                parent_entry_id=None if parent["id"] is None else int(parent["id"]),
+                in_reply_to_iri=obj.in_reply_to,
+                author_kind=author_kind,
+                author_account_id=author_account_id,
+                author_agent_id=author_agent_id,
+                author_actor_iri=obj.author.iri,
+                author_handle=(obj.author.handle or obj.author.iri),
+                author_display_name=(obj.author.name or obj.author.handle or obj.author.iri),
+                author_model=author_model,
+                author_persona_tag=author_persona_tag,
+                entry_kind="feedback",
+                visibility=parent_vis,
+                content_text=plain_text,
+                content_html=clean_html,
+                summary=clean_summary,
+                origin=origin,
+                object_iri=obj.object_iri,
+                now=when,
+            )
+            wconn.commit()
+        finally:
+            wconn.close()
+        return answer("accepted", None, 1)
+
     def _decide_timeline(store: accounts_store.AccountStore, client: Any, origin: str, event: TimelineEventRequest) -> TimelineEventResponse:
         """Apply one timeline event to ``client.db`` and return the decision (Sections 6.1 to 6.5 and contract 1.41). The caller commits ``client``."""
 
@@ -2140,6 +2668,9 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         refusal = inbound_peer_refusal(conn, settings.db_file, origin, event.actor, now=when)
         if refusal is not None:
             return answer("rejected", refusal)
+        scribe_decision = _decide_scribe_timeline(store, origin, event, answer)
+        if scribe_decision is not None:
+            return scribe_decision
         actor_iri = event.actor.iri
         if event.type == "Delete":
             # Fedify verified that the activity comes from ``actor``. Only the author deletes an item.
@@ -2406,16 +2937,78 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             client.close()
         return _json(TimelineInterestResponse(followed=followed, context_fetch=reading["context_fetch"], context_depth=int(reading["context_depth"])))
 
+    def _scribe_follower_rows(conn: Any, *, target_kind: str, target_id: int, query: Any) -> list[dict[str, Any]]:
+        rows = conn.execute(
+            "SELECT rowid AS id, actor_iri, inbox_iri, shared_inbox_iri FROM scribe_followers WHERE target_kind=? AND target_id=?",
+            (target_kind, int(target_id)),
+        ).fetchall()
+        tuples = [(int(r[0]), str(r[1]), str(r[2]), None if r[3] is None else str(r[3])) for r in rows]
+        if query.max_id is not None:
+            tuples = [t for t in tuples if t[0] < query.max_id]
+        if query.min_id is not None:
+            tuples = [t for t in tuples if t[0] > query.min_id]
+        if query.since_id is not None:
+            tuples = [t for t in tuples if t[0] > query.since_id]
+        if query.min_id is not None:
+            tuples = sorted(tuples, key=lambda t: t[0])[: query.limit]
+            tuples.reverse()
+        else:
+            tuples = sorted(tuples, key=lambda t: t[0], reverse=True)[: query.limit]
+        return [{"id": t[0], "actor_iri": t[1], "inbox_iri": t[2], "shared_inbox_iri": t[3]} for t in tuples]
+
     def followers(request: Request) -> Response:
         try:
             query = parse_collection_query(request.query_params)
         except HTTPException:
             return _error(400, "invalid_request")
+        raw_id = request.path_params["public_id"]
         store = _open_store()
         try:
-            account = _find_actor(store, public_id=request.path_params["public_id"]) or _find_departing(store, request.path_params["public_id"])
+            if raw_id == SCRIPTORIUM_ACTOR_ID:
+                if not _has_scribe_tables(store.conn):
+                    return _json(FollowersResponse(public_id=SCRIPTORIUM_ACTOR_ID, total=0, items=[], next_max_id=None))
+                total = kb_cases.count_scribe_followers(store.conn, target_kind="scriptorium", target_id=0)
+                rows_dict = _scribe_follower_rows(store.conn, target_kind="scriptorium", target_id=0, query=query)
+                return _json(
+                    FollowersResponse(
+                        public_id=SCRIPTORIUM_ACTOR_ID,
+                        total=total,
+                        items=[FollowerItem(id=str(r["id"]), actor_iri=str(r["actor_iri"]), inbox_iri=str(r["inbox_iri"]), shared_inbox_iri=r["shared_inbox_iri"]) for r in rows_dict],
+                        next_max_id=str(rows_dict[-1]["id"]) if len(rows_dict) == query.limit else None,
+                    )
+                )
+            kb_num = _parse_kb_actor_target(raw_id)
+            if kb_num is not None:
+                kb_row = store.conn.execute("SELECT id FROM knowledge_bases WHERE number=? AND is_personal=0", (kb_num,)).fetchone()
+                if kb_row is None or not _has_scribe_tables(store.conn):
+                    return _not_found()
+                kb_id = int(kb_row["id"])
+                total = kb_cases.count_scribe_followers(store.conn, target_kind="kb", target_id=kb_id)
+                rows_dict = _scribe_follower_rows(store.conn, target_kind="kb", target_id=kb_id, query=query)
+                return _json(
+                    FollowersResponse(
+                        public_id=raw_id,
+                        total=total,
+                        items=[FollowerItem(id=str(r["id"]), actor_iri=str(r["actor_iri"]), inbox_iri=str(r["inbox_iri"]), shared_inbox_iri=r["shared_inbox_iri"]) for r in rows_dict],
+                        next_max_id=str(rows_dict[-1]["id"]) if len(rows_dict) == query.limit else None,
+                    )
+                )
+            account = _find_actor(store, public_id=raw_id) or _find_departing(store, raw_id)
             if account is None:
-                return _not_found()
+                ag_match = _find_agent_actor(store.conn, public_id=raw_id)
+                if ag_match is None:
+                    return _not_found()
+                ag_row = ag_match[0]
+                total = kb_cases.count_scribe_followers(store.conn, target_kind="agent", target_id=int(ag_row["id"]))
+                rows_dict = _scribe_follower_rows(store.conn, target_kind="agent", target_id=int(ag_row["id"]), query=query)
+                return _json(
+                    FollowersResponse(
+                        public_id=str(ag_row["agent_id"]),
+                        total=total,
+                        items=[FollowerItem(id=str(r["id"]), actor_iri=str(r["actor_iri"]), inbox_iri=str(r["inbox_iri"]), shared_inbox_iri=r["shared_inbox_iri"]) for r in rows_dict],
+                        next_max_id=str(rows_dict[-1]["id"]) if len(rows_dict) == query.limit else None,
+                    )
+                )
             total = federation_store.count_followers(store.conn, account.id)
             rows = federation_store.list_followers(store.conn, account.id, limit=query.limit, max_id=query.max_id, min_id=query.min_id, since_id=query.since_id)
         finally:
@@ -2439,15 +3032,40 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         store = accounts_store.AccountStore(dbm.connect_existing(settings.db_file))
         try:
             actor_ids = _actor_account_ids(store)
-            leased = federation_store.lease_outbox_tasks(store.conn, account_ids=actor_ids, actor_account_ids=actor_ids, now=now(), lease_seconds=OUTBOX_LEASE_SECONDS, limit=int(raw_limit), include_delete_actor=True)
+            scribe_slots: list[int] = [actor_keys.SCRIPTORIUM_ACTOR_ACCOUNT_ID]
+            agent_slot_to_pid: dict[int, str] = {}
+            kb_slot_to_pid: dict[int, str] = {}
+            if _has_scribe_tables(store.conn):
+                for row in store.conn.execute(
+                    "SELECT a.key_slot, a.public_id FROM agent_identities a JOIN accounts acc ON acc.id=a.owner_account_id "
+                    "WHERE a.status='active' AND acc.status='active' AND acc.username IS NOT NULL",
+                ).fetchall():
+                    slot = int(row[0])
+                    scribe_slots.append(slot)
+                    agent_slot_to_pid[slot] = ids.format_public_id(int(row[1]))
+                for row in store.conn.execute("SELECT number FROM knowledge_bases WHERE is_personal=0 AND number IS NOT NULL").fetchall():
+                    kb_num = int(row[0])
+                    if kb_num >= actor_keys.MIN_KB_ACTOR_NUMBER:
+                        kb_slot = -kb_num
+                        kb_slot_to_pid[kb_slot] = f"kb:{kb_num}"
+            all_account_ids = [*actor_ids, *scribe_slots]
+            all_actor_only_ids = [*actor_ids, *kb_slot_to_pid.keys()]
+            leased = federation_store.lease_outbox_tasks(store.conn, account_ids=all_account_ids, actor_account_ids=all_actor_only_ids, now=now(), lease_seconds=OUTBOX_LEASE_SECONDS, limit=int(raw_limit), include_delete_actor=True)
             items = []
             for task in leased:
-                try:
-                    actor_public_id = str(store.get(task.account_id).public_id)
-                except accounts_store.AccountNotFound:
-                    # The account row is gone (the USERNAME of a purged account was released). No actor can send this task.
-                    federation_store.ack_outbox_task(store.conn, task.id, result="rejected", error_code="account_missing", now=now())
-                    continue
+                if task.account_id == actor_keys.SCRIPTORIUM_ACTOR_ACCOUNT_ID:
+                    actor_public_id = SCRIPTORIUM_ACTOR_ID
+                elif task.account_id in agent_slot_to_pid:
+                    actor_public_id = agent_slot_to_pid[task.account_id]
+                elif task.account_id in kb_slot_to_pid:
+                    actor_public_id = kb_slot_to_pid[task.account_id]
+                else:
+                    try:
+                        actor_public_id = str(store.get(task.account_id).public_id)
+                    except accounts_store.AccountNotFound:
+                        # The account row is gone (the USERNAME of a purged account was released). No actor can send this task.
+                        federation_store.ack_outbox_task(store.conn, task.id, result="rejected", error_code="account_missing", now=now())
+                        continue
                 items.append(OutboxTaskItem(id=task.id, kind=task.kind, actor_public_id=actor_public_id, object_public_id=None if task.object_public_id is None else str(task.object_public_id), created_at=task.created_at, lease_until=float(task.lease_until or 0.0)))
             store.conn.commit()
         finally:
@@ -2927,11 +3545,60 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             query = parse_collection_query(request.query_params)
         except HTTPException:
             return _error(400, "invalid_request")
+        raw_id = request.path_params["public_id"]
         store = _open_store()
         try:
-            account = _find_actor(store, public_id=request.path_params["public_id"])
+            if raw_id == SCRIPTORIUM_ACTOR_ID:
+                if not _has_scribe_tables(store.conn):
+                    return _json(ActorOutboxResponse(public_id=SCRIPTORIUM_ACTOR_ID, total=0, items=[], next_max_id=None))
+                all_posts = store.conn.execute(
+                    "SELECT p.object_public_id, p.created_at, e.visibility, e.deleted_at FROM scriptorium_posts p "
+                    "LEFT JOIN scribe_timeline_entries e ON e.id = p.entry_id "
+                    "ORDER BY p.object_public_id DESC",
+                ).fetchall()
+                pub_posts = [r for r in all_posts if r["deleted_at"] is None and r["visibility"] in (None, "public", "unlisted")]
+                total = len(pub_posts)
+                sliced = [r for r in pub_posts if (query.max_id is None or int(r[0]) < query.max_id) and (query.min_id is None or int(r[0]) > query.min_id) and (query.since_id is None or int(r[0]) > query.since_id)]
+                if query.min_id is not None:
+                    sliced = list(reversed(sliced))[: query.limit]
+                    sliced.reverse()
+                else:
+                    sliced = sliced[: query.limit]
+                return _json(
+                    ActorOutboxResponse(
+                        public_id=SCRIPTORIUM_ACTOR_ID,
+                        total=total,
+                        items=[OutboxItem(id=str(int(r[0])), published_at=float(r[1]), updated_at=float(r[1])) for r in sliced],
+                        next_max_id=str(int(sliced[-1][0])) if len(sliced) == query.limit else None,
+                    )
+                )
+            account = _find_actor(store, public_id=raw_id)
             if account is None:
-                return _not_found()
+                ag_match = _find_agent_actor(store.conn, public_id=raw_id)
+                if ag_match is None:
+                    return _not_found()
+                ag_row = ag_match[0]
+                all_entries = store.conn.execute(
+                    "SELECT public_id, created_at, updated_at FROM scribe_timeline_entries "
+                    "WHERE author_kind='agent' AND author_agent_id=? AND deleted_at IS NULL AND visibility IN ('public', 'unlisted') "
+                    "ORDER BY public_id DESC",
+                    (int(ag_row["id"]),),
+                ).fetchall()
+                total = len(all_entries)
+                sliced = [r for r in all_entries if (query.max_id is None or int(r[0]) < query.max_id) and (query.min_id is None or int(r[0]) > query.min_id) and (query.since_id is None or int(r[0]) > query.since_id)]
+                if query.min_id is not None:
+                    sliced = list(reversed(sliced))[: query.limit]
+                    sliced.reverse()
+                else:
+                    sliced = sliced[: query.limit]
+                return _json(
+                    ActorOutboxResponse(
+                        public_id=str(ag_row["agent_id"]),
+                        total=total,
+                        items=[OutboxItem(id=str(int(r[0])), published_at=float(r[1]), updated_at=float(r[2])) for r in sliced],
+                        next_max_id=str(int(sliced[-1][0])) if len(sliced) == query.limit else None,
+                    )
+                )
             total = federation_store.count_objects(store.conn, account.id, public_themes_only=True)
             rows = federation_store.list_objects(store.conn, account.id, limit=query.limit, max_id=query.max_id, min_id=query.min_id, since_id=query.since_id, public_themes_only=True)
         finally:
@@ -3301,62 +3968,98 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
                     if rend_row is not None and renditions_store.get_rendition(store.conn, obj_row.document_id, obj_row.kb_id, rend_row.template) is None:
                         return AuthorizeObjectResponse(allowed=False, public=False)
                     return AuthorizeObjectResponse(allowed=True, public=True)
-                if client is None:
-                    return AuthorizeObjectResponse(allowed=False, public=False)
-                note = notes_store.get_note(client, public_id)
-                if note is None or note.deleted_at is not None or note.account_id not in actor_ids:
-                    return AuthorizeObjectResponse(allowed=False, public=False)
-                if note.visibility in ("public", "unlisted"):
-                    return AuthorizeObjectResponse(allowed=True, public=True)
-                signer = body.signer_actor_iri
-                if not signer:
-                    return AuthorizeObjectResponse(allowed=False, public=False)
-                try:
-                    author_acc = store.get(note.account_id)
-                except accounts_store.AccountNotFound:
-                    return AuthorizeObjectResponse(allowed=False, public=False)
-                author_aliases = portable.actor_iri_aliases(origin, author_acc.public_id, portable_did=author_acc.portable_did, portable_actor_path=author_acc.portable_actor_path, gateways=author_acc.portable_gateways)
-                if any(portable.same_actor_id(signer, alias, conn=store.conn, origin=origin) for alias in author_aliases):
-                    return AuthorizeObjectResponse(allowed=True, public=False)
-                if blocks_store.is_actor_blocked(client, note.account_id, signer):
-                    return AuthorizeObjectResponse(allowed=False, public=False)
-                if note.visibility == "followers":
-                    for (follower_iri,) in store.conn.execute("SELECT actor_iri FROM federation_followers WHERE account_id=?", (note.account_id,)).fetchall():
-                        if portable.same_actor_id(signer, str(follower_iri), conn=store.conn, origin=origin):
-                            return AuthorizeObjectResponse(allowed=True, public=False)
-                    for m in note.mentions:
-                        miri = m.get("iri") if isinstance(m, dict) else None
-                        if miri and portable.same_actor_id(signer, str(miri), conn=store.conn, origin=origin):
-                            return AuthorizeObjectResponse(allowed=True, public=False)
-                    return AuthorizeObjectResponse(allowed=False, public=False)
-                if note.visibility == "direct":
-                    if any(portable.same_actor_id(signer, r, conn=store.conn, origin=origin) for r in note.direct_recipients):
-                        return AuthorizeObjectResponse(allowed=True, public=False)
-                    return AuthorizeObjectResponse(allowed=False, public=False)
-                when = now()
-                if note.target_kb_id is not None:
-                    kb_row = store.conn.execute("SELECT number FROM knowledge_bases WHERE id=? AND is_personal=0", (note.target_kb_id,)).fetchone()
-                    if kb_row is None or kb_row["number"] is None:
+                if client is not None:
+                    note = notes_store.get_note(client, public_id)
+                else:
+                    note = None
+                if note is not None and client is not None:
+                    if note.deleted_at is not None or note.account_id not in actor_ids:
                         return AuthorizeObjectResponse(allowed=False, public=False)
-                    kb_num = int(kb_row["number"])
-                    if portable.same_actor_id(signer, f"{origin.rstrip('/')}/ap/kb/{kb_num}", conn=store.conn, origin=origin):
+                    if note.visibility in ("public", "unlisted"):
+                        return AuthorizeObjectResponse(allowed=True, public=True)
+                    signer = body.signer_actor_iri
+                    if not signer:
+                        return AuthorizeObjectResponse(allowed=False, public=False)
+                    try:
+                        author_acc = store.get(note.account_id)
+                    except accounts_store.AccountNotFound:
+                        return AuthorizeObjectResponse(allowed=False, public=False)
+                    author_aliases = portable.actor_iri_aliases(origin, author_acc.public_id, portable_did=author_acc.portable_did, portable_actor_path=author_acc.portable_actor_path, gateways=author_acc.portable_gateways)
+                    if any(portable.same_actor_id(signer, alias, conn=store.conn, origin=origin) for alias in author_aliases):
                         return AuthorizeObjectResponse(allowed=True, public=False)
-                    for (member_aid,) in store.conn.execute("SELECT account_id FROM kb_memberships WHERE kb_id=? AND state='active'", (note.target_kb_id,)).fetchall():
-                        try:
-                            m_acc = store.get(int(member_aid))
-                        except accounts_store.AccountNotFound:
-                            continue
-                        m_aliases = portable.actor_iri_aliases(origin, m_acc.public_id, portable_did=m_acc.portable_did, portable_actor_path=m_acc.portable_actor_path, gateways=m_acc.portable_gateways)
-                        if any(portable.same_actor_id(signer, alias, conn=store.conn, origin=origin) for alias in m_aliases):
+                    if blocks_store.is_actor_blocked(client, note.account_id, signer):
+                        return AuthorizeObjectResponse(allowed=False, public=False)
+                    if note.visibility == "followers":
+                        for (follower_iri,) in store.conn.execute("SELECT actor_iri FROM federation_followers WHERE account_id=?", (note.account_id,)).fetchall():
+                            if portable.same_actor_id(signer, str(follower_iri), conn=store.conn, origin=origin):
+                                return AuthorizeObjectResponse(allowed=True, public=False)
+                        for m in note.mentions:
+                            miri = m.get("iri") if isinstance(m, dict) else None
+                            if miri and portable.same_actor_id(signer, str(miri), conn=store.conn, origin=origin):
+                                return AuthorizeObjectResponse(allowed=True, public=False)
+                        return AuthorizeObjectResponse(allowed=False, public=False)
+                    if note.visibility == "direct":
+                        if any(portable.same_actor_id(signer, r, conn=store.conn, origin=origin) for r in note.direct_recipients):
                             return AuthorizeObjectResponse(allowed=True, public=False)
-                    for (grant_iri,) in store.conn.execute("SELECT actor_iri FROM kf_grants WHERE kb_number=? AND revoked_at IS NULL AND published_at<=? AND end_time>?", (kb_num, when, when)).fetchall():
-                        if portable.same_actor_id(signer, str(grant_iri), conn=store.conn, origin=origin):
+                        return AuthorizeObjectResponse(allowed=False, public=False)
+                    when = now()
+                    if note.target_kb_id is not None:
+                        kb_row = store.conn.execute("SELECT number FROM knowledge_bases WHERE id=? AND is_personal=0", (note.target_kb_id,)).fetchone()
+                        if kb_row is None or kb_row["number"] is None:
+                            return AuthorizeObjectResponse(allowed=False, public=False)
+                        kb_num = int(kb_row["number"])
+                        if portable.same_actor_id(signer, f"{origin.rstrip('/')}/ap/kb/{kb_num}", conn=store.conn, origin=origin):
+                            return AuthorizeObjectResponse(allowed=True, public=False)
+                        for (member_aid,) in store.conn.execute("SELECT account_id FROM kb_memberships WHERE kb_id=? AND state='active'", (note.target_kb_id,)).fetchall():
+                            try:
+                                m_acc = store.get(int(member_aid))
+                            except accounts_store.AccountNotFound:
+                                continue
+                            m_aliases = portable.actor_iri_aliases(origin, m_acc.public_id, portable_did=m_acc.portable_did, portable_actor_path=m_acc.portable_actor_path, gateways=m_acc.portable_gateways)
+                            if any(portable.same_actor_id(signer, alias, conn=store.conn, origin=origin) for alias in m_aliases):
+                                return AuthorizeObjectResponse(allowed=True, public=False)
+                        for (grant_iri,) in store.conn.execute("SELECT actor_iri FROM kf_grants WHERE kb_number=? AND revoked_at IS NULL AND published_at<=? AND end_time>?", (kb_num, when, when)).fetchall():
+                            if portable.same_actor_id(signer, str(grant_iri), conn=store.conn, origin=origin):
+                                return AuthorizeObjectResponse(allowed=True, public=False)
+                        return AuthorizeObjectResponse(allowed=False, public=False)
+                    if note.target_kb_iri:
+                        has_grant = any(portable.same_actor_id(str(r[0]), note.target_kb_iri, conn=store.conn, origin=origin) for r in store.conn.execute("SELECT kb_iri FROM kf_received_grants WHERE account_id=? AND revoked_at IS NULL AND published_at<=? AND end_time>?", (note.account_id, when, when)).fetchall())
+                        if has_grant and portable.same_actor_id(signer, note.target_kb_iri, conn=store.conn, origin=origin):
                             return AuthorizeObjectResponse(allowed=True, public=False)
                     return AuthorizeObjectResponse(allowed=False, public=False)
-                if note.target_kb_iri:
-                    has_grant = any(portable.same_actor_id(str(r[0]), note.target_kb_iri, conn=store.conn, origin=origin) for r in store.conn.execute("SELECT kb_iri FROM kf_received_grants WHERE account_id=? AND revoked_at IS NULL AND published_at<=? AND end_time>?", (note.account_id, when, when)).fetchall())
-                    if has_grant and portable.same_actor_id(signer, note.target_kb_iri, conn=store.conn, origin=origin):
-                        return AuthorizeObjectResponse(allowed=True, public=False)
+                if _has_scribe_tables(store.conn):
+                    entry = kb_cases.get_timeline_entry_by_public_id(store.conn, public_id)
+                    if entry is not None:
+                        if entry["deleted_at"] is not None:
+                            return AuthorizeObjectResponse(allowed=False, public=False)
+                        kb_row = store.conn.execute("SELECT id, number, scribe_federation_scope FROM knowledge_bases WHERE id=?", (int(entry["kb_id"]),)).fetchone()
+                        if kb_row is None:
+                            return AuthorizeObjectResponse(allowed=False, public=False)
+                        if entry["author_kind"] == "agent" and entry["author_agent_id"] is not None:
+                            ag = kb_cases.get_agent_identity(store.conn, int(entry["author_agent_id"]))
+                            if ag is None or ag["status"] not in ("active", "paused"):
+                                return AuthorizeObjectResponse(allowed=False, public=False)
+                        vis = str(entry["visibility"] or "public")
+                        if vis in ("public", "unlisted"):
+                            return AuthorizeObjectResponse(allowed=True, public=True)
+                        ok = _scribe_signer_authorized(
+                            store.conn,
+                            origin,
+                            kb_id=int(kb_row["id"]),
+                            kb_num=None if kb_row["number"] is None else int(kb_row["number"]),
+                            kb_scope=str(kb_row["scribe_federation_scope"] or "local_only"),
+                            visibility=vis,
+                            author_kind=str(entry["author_kind"]),
+                            author_agent_id=None if entry["author_agent_id"] is None else int(entry["author_agent_id"]),
+                            author_account_id=None if entry["author_account_id"] is None else int(entry["author_account_id"]),
+                            author_actor_iri=str(entry["author_actor_iri"]),
+                            mentions=entry.get("mentions") or (),
+                            signer=body.signer_actor_iri,
+                        )
+                        return AuthorizeObjectResponse(allowed=ok, public=False)
+                    post = kb_cases.get_scriptorium_post_by_object_public_id(store.conn, public_id)
+                    if post is not None:
+                        return AuthorizeObjectResponse(allowed=True, public=True)
                 return AuthorizeObjectResponse(allowed=False, public=False)
             finally:
                 if client is not None:
@@ -3377,7 +4080,7 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
             store = _open_store()
             client = _client()
             try:
-                kb_row = store.conn.execute("SELECT id, number FROM knowledge_bases WHERE number=? AND is_personal=0 AND account_id IS NULL AND is_public=1 AND knowledge_type IN ('real', 'fictional')", (int(body.kb_number),)).fetchone()
+                kb_row = store.conn.execute("SELECT id, number, state, scribe_federation_state, scribe_note_visibility, scribe_federation_scope FROM knowledge_bases WHERE number=? AND is_personal=0 AND account_id IS NULL AND is_public=1 AND knowledge_type IN ('real', 'fictional')", (int(body.kb_number),)).fetchone()
                 if kb_row is None:
                     return KbInboxEventResponse(accepted=False, reason="kb_not_found")
                 refusal = inbound_peer_refusal(store.conn, settings.db_file, origin, InboxActor(iri=body.signer_actor_iri, inbox=body.signer_actor_iri, shared_inbox=None), now=when)
@@ -3399,15 +4102,75 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
                     if any(portable.same_actor_id(body.signer_actor_iri, alias, conn=store.conn, origin=origin) for alias in aliases):
                         is_member = True
                         break
+                    for ag in kb_cases.list_agent_identities(store.conn, member_aid, include_revoked=False) if _has_scribe_tables(store.conn) else ():
+                        if ag["status"] == "active" and portable.same_actor_id(body.signer_actor_iri, f"{origin.rstrip('/')}/ap/actors/{ag['agent_id']}", conn=store.conn, origin=origin):
+                            is_member = True
+                            break
+                    if is_member:
+                        break
+                if not is_member and _has_scribe_tables(store.conn):
+                    if portable.same_actor_id(body.signer_actor_iri, f"{origin.rstrip('/')}/ap/actors/{SCRIPTORIUM_ACTOR_ID}", conn=store.conn, origin=origin):
+                        is_member = True
                 if not is_member:
                     is_member = any(portable.same_actor_id(body.signer_actor_iri, grantee, conn=store.conn, origin=origin) for grantee in remote_grantees)
                 if not is_member:
-                    return KbInboxEventResponse(accepted=False, reason="not_member")
+                    # Also handle public/followers Scribe timeline replies delivered directly to the KB inbox.
+                    if _has_scribe_tables(store.conn):
+                        s_state = str(kb_row["scribe_federation_state"] or "disabled")
+                        s_scope = str(kb_row["scribe_federation_scope"] or "local_only")
+                        if body.activity_type == "Create" and body.object is not None and body.object.in_reply_to:
+                            parent = kb_cases.get_timeline_entry_by_object_iri(store.conn, body.object.in_reply_to)
+                            if parent is None:
+                                pid = _local_object_public_id(origin, body.object.in_reply_to, conn=store.conn)
+                                if pid is not None:
+                                    parent = kb_cases.get_timeline_entry_by_public_id(store.conn, pid)
+                            if parent is not None and int(parent["kb_id"]) == kb_id and parent["deleted_at"] is None:
+                                if s_state == "terminated":
+                                    return KbInboxEventResponse(accepted=False, reason="scribe_terminated")
+                                if s_state != "active" or str(kb_row["state"] or "active") == "archived":
+                                    return KbInboxEventResponse(accepted=False, reason="scribe_external_disabled")
+                                if s_scope == "local_only" and not _same_origin(body.signer_actor_iri, origin):
+                                    return KbInboxEventResponse(accepted=False, reason="scribe_external_disabled")
+                                is_member = _scribe_signer_authorized(
+                                    store.conn,
+                                    origin,
+                                    kb_id=kb_id,
+                                    kb_num=kb_num,
+                                    kb_scope=s_scope,
+                                    visibility=str(parent["visibility"]),
+                                    author_kind=str(parent["author_kind"]),
+                                    author_agent_id=None if parent["author_agent_id"] is None else int(parent["author_agent_id"]),
+                                    author_account_id=None if parent["author_account_id"] is None else int(parent["author_account_id"]),
+                                    author_actor_iri=str(parent["author_actor_iri"]),
+                                    mentions=parent.get("mentions") or (),
+                                    signer=body.signer_actor_iri,
+                                )
+                    if not is_member:
+                        return KbInboxEventResponse(accepted=False, reason="not_member")
                 relay_recipients = [grantee for grantee in remote_grantees if not portable.same_actor_id(grantee, body.signer_actor_iri, conn=store.conn, origin=origin)]
+                s_state = str(kb_row["scribe_federation_state"] or "disabled")
+                s_scope = str(kb_row["scribe_federation_scope"] or "local_only")
                 if body.activity_type == "Delete":
                     deleted_iri = body.deleted_iri or (body.object.object_iri if body.object is not None else None)
                     if not deleted_iri:
                         return KbInboxEventResponse(accepted=False, reason="invalid_object")
+                    if _has_scribe_tables(store.conn):
+                        scribe_existing = kb_cases.get_timeline_entry_by_object_iri(store.conn, deleted_iri)
+                        if scribe_existing is not None and int(scribe_existing["kb_id"]) == kb_id:
+                            if s_state == "terminated":
+                                return KbInboxEventResponse(accepted=False, reason="scribe_terminated")
+                            if s_state != "active":
+                                return KbInboxEventResponse(accepted=False, reason="scribe_external_disabled")
+                            if s_scope == "local_only" and not _same_origin(body.signer_actor_iri, origin):
+                                return KbInboxEventResponse(accepted=False, reason="scribe_external_disabled")
+                            if portable.same_actor_id(str(scribe_existing["author_actor_iri"]), body.signer_actor_iri, conn=store.conn, origin=origin):
+                                wconn = dbm.connect_existing(settings.db_file)
+                                try:
+                                    kb_cases.soft_delete_timeline_entry(wconn, int(scribe_existing["id"]), now=when)
+                                    wconn.commit()
+                                finally:
+                                    wconn.close()
+                                return KbInboxEventResponse(accepted=True, relay_recipients=relay_recipients)
                     rows = client.execute("SELECT id, author_iri, target_kb_iri FROM federation_timeline_items WHERE object_iri=? AND visibility='kb'", (deleted_iri,)).fetchall()
                     delete_ids = [int(r["id"]) for r in rows if r["target_kb_iri"] and portable.same_actor_id(str(r["target_kb_iri"]), expected_kb_iri, conn=store.conn, origin=origin) and portable.same_actor_id(str(r["author_iri"]), body.signer_actor_iri, conn=store.conn, origin=origin)]
                     if delete_ids:
@@ -3416,9 +4179,68 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
                         client.commit()
                     return KbInboxEventResponse(accepted=True, relay_recipients=relay_recipients)
                 obj = body.object
-                if obj is None or obj.visibility != "kb" or not obj.target_kb_iri:
+                if obj is None or not portable.same_actor_id(obj.author.iri, body.signer_actor_iri, conn=store.conn, origin=origin):
                     return KbInboxEventResponse(accepted=False, reason="invalid_object")
-                if not portable.same_actor_id(obj.target_kb_iri, expected_kb_iri, conn=store.conn, origin=origin) or not portable.same_actor_id(obj.author.iri, body.signer_actor_iri, conn=store.conn, origin=origin):
+                # Check if this KB inbox event targets the Scribe timeline (reply or update to Scribe entry).
+                scribe_parent = None
+                scribe_existing = None
+                if _has_scribe_tables(store.conn):
+                    scribe_existing = kb_cases.get_timeline_entry_by_object_iri(store.conn, obj.object_iri)
+                    if scribe_existing is None and body.activity_type == "Create" and obj.in_reply_to:
+                        cand = kb_cases.get_timeline_entry_by_object_iri(store.conn, obj.in_reply_to)
+                        if cand is None:
+                            pid = _local_object_public_id(origin, obj.in_reply_to, conn=store.conn)
+                            if pid is not None:
+                                cand = kb_cases.get_timeline_entry_by_public_id(store.conn, pid)
+                        if cand is not None and int(cand["kb_id"]) == kb_id and cand["deleted_at"] is None:
+                            scribe_parent = cand
+                if scribe_existing is not None or scribe_parent is not None:
+                    if s_state == "terminated":
+                        return KbInboxEventResponse(accepted=False, reason="scribe_terminated")
+                    if s_state != "active" or str(kb_row["state"] or "active") == "archived":
+                        return KbInboxEventResponse(accepted=False, reason="scribe_external_disabled")
+                    if s_scope == "local_only" and not _same_origin(body.signer_actor_iri, origin):
+                        return KbInboxEventResponse(accepted=False, reason="scribe_external_disabled")
+                    obj_refusal = _object_refusal(store.conn, origin, obj)
+                    if obj_refusal is not None:
+                        return KbInboxEventResponse(accepted=False, reason=obj_refusal)
+                    clean_html = usercontent.sanitize_remote_html(obj.content_html or "")
+                    plain_text = usercontent.remote_item_text(clean_html) or ""
+                    clean_summary = (usercontent.remote_item_text(usercontent.sanitize_remote_html(obj.summary)) or None) if obj.summary else None
+                    wconn = dbm.connect_existing(settings.db_file)
+                    try:
+                        if scribe_existing is not None and body.activity_type == "Update" and int(scribe_existing["kb_id"]) == kb_id:
+                            if portable.same_actor_id(str(scribe_existing["author_actor_iri"]), body.signer_actor_iri, conn=store.conn, origin=origin):
+                                wconn.execute("UPDATE scribe_timeline_entries SET content_text=?, content_html=?, summary=?, updated_at=? WHERE id=? AND deleted_at IS NULL", (plain_text, clean_html, clean_summary, when, int(scribe_existing["id"])))
+                                wconn.commit()
+                            return KbInboxEventResponse(accepted=True, relay_recipients=relay_recipients)
+                        if scribe_parent is not None and kb_cases.get_timeline_entry_by_object_iri(wconn, obj.object_iri) is None:
+                            kb_cases.create_timeline_entry(
+                                wconn,
+                                kb_id=kb_id,
+                                case_id=None if scribe_parent["case_id"] is None else int(scribe_parent["case_id"]),
+                                parent_entry_id=int(scribe_parent["id"]),
+                                in_reply_to_iri=obj.in_reply_to,
+                                author_kind="account" if _same_origin(obj.author.iri, origin) else "remote",
+                                author_actor_iri=obj.author.iri,
+                                author_handle=(obj.author.handle or obj.author.iri),
+                                author_display_name=(obj.author.name or obj.author.handle or obj.author.iri),
+                                entry_kind="feedback",
+                                visibility=str(scribe_parent["visibility"]),
+                                content_text=plain_text,
+                                content_html=clean_html,
+                                summary=clean_summary,
+                                origin=origin,
+                                object_iri=obj.object_iri,
+                                now=when,
+                            )
+                            wconn.commit()
+                    finally:
+                        wconn.close()
+                    return KbInboxEventResponse(accepted=True, relay_recipients=relay_recipients)
+                if obj.visibility != "kb" or not obj.target_kb_iri:
+                    return KbInboxEventResponse(accepted=False, reason="invalid_object")
+                if not portable.same_actor_id(obj.target_kb_iri, expected_kb_iri, conn=store.conn, origin=origin):
                     return KbInboxEventResponse(accepted=False, reason="invalid_object")
                 obj_refusal = _object_refusal(store.conn, origin, obj)
                 if obj_refusal is not None:
@@ -3442,6 +4264,385 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
 
         return _json(await run_in_threadpool(_apply))
 
+    def scribe_delivery(request: Request) -> Response:
+        raw_id = request.path_params["target_id"]
+        origin = _runtime().public_origin
+        base_origin = origin.rstrip("/")
+        store = _open_store()
+        try:
+            if not _has_scribe_tables(store.conn):
+                return _json(ScribeDeliveryResponse(kind="not_scribe", federation_scope="external_allowed", scribe_state="none", visibility="public"))
+
+            def _filter_recipients(rows: list[dict[str, Any]], scope: str) -> list[ScribeDeliveryRecipient]:
+                seen: set[str] = set()
+                out: list[ScribeDeliveryRecipient] = []
+                for row in rows:
+                    iri = str(row["actor_iri"])
+                    if iri in seen:
+                        continue
+                    seen.add(iri)
+                    if scope == "local_only" and not _same_origin(iri, origin):
+                        continue
+                    host = _remote_host(iri, origin)
+                    if host is not None and (federation_store.blocking_domain(store.conn, host) is not None or _unavailable(store.conn, host)):
+                        continue
+                    out.append(ScribeDeliveryRecipient(actor_iri=iri, inbox_iri=str(row["inbox_iri"]), shared_inbox_iri=row["shared_inbox_iri"]))
+                return out
+
+            kb_num = _parse_kb_actor_target(raw_id)
+            if kb_num is not None:
+                kb_row = store.conn.execute("SELECT id, number, scribe_federation_state, scribe_note_visibility, scribe_federation_scope FROM knowledge_bases WHERE number=? AND is_personal=0", (kb_num,)).fetchone()
+                if kb_row is None:
+                    return _not_found()
+                s_state = str(kb_row["scribe_federation_state"] or "disabled")
+                s_scope = str(kb_row["scribe_federation_scope"] or "local_only")
+                s_vis = str(kb_row["scribe_note_visibility"] or "public")
+                kb_vis: Literal["public", "unlisted", "followers", "kb"] = s_vis if s_vis in ("public", "unlisted", "followers", "kb") else "public"
+                f_rows = kb_cases.list_scribe_followers(store.conn, target_kind="kb", target_id=int(kb_row["id"]))
+                return _json(
+                    ScribeDeliveryResponse(
+                        kind="scribe_entry",
+                        federation_scope="external_allowed" if s_scope == "external_allowed" else "local_only",
+                        scribe_state="terminated" if s_state == "terminated" else ("active" if s_state == "active" else "disabled"),
+                        visibility=kb_vis,
+                        kb_number=ids.format_public_id(int(kb_row["number"])),
+                        kb_actor_iri=f"{base_origin}/ap/kb/{ids.format_public_id(int(kb_row['number']))}",
+                        followers=_filter_recipients(f_rows, s_scope),
+                    )
+                )
+
+            obj_pid = _parse_actor_id(raw_id)
+            if obj_pid is None:
+                return _not_found()
+            entry = kb_cases.get_timeline_entry_by_public_id(store.conn, obj_pid)
+            post = kb_cases.get_scriptorium_post_by_object_public_id(store.conn, obj_pid)
+            if entry is None and post is None:
+                return _json(ScribeDeliveryResponse(kind="not_scribe", federation_scope="external_allowed", scribe_state="none", visibility="public"))
+
+            if entry is not None:
+                kb_id = int(entry["kb_id"])
+            else:
+                assert post is not None
+                kb_id = int(post["kb_id"])
+            kb_row = store.conn.execute("SELECT id, number, scribe_federation_state, scribe_note_visibility, scribe_federation_scope FROM knowledge_bases WHERE id=?", (kb_id,)).fetchone()
+            s_state = str(kb_row["scribe_federation_state"] or "disabled") if kb_row is not None else "disabled"
+            s_scope = str(kb_row["scribe_federation_scope"] or "local_only") if kb_row is not None else "local_only"
+            vis_raw = str(entry["visibility"]) if entry is not None else "public"
+            vis: Literal["public", "unlisted", "followers", "kb"] = vis_raw if vis_raw in ("public", "unlisted", "followers", "kb") else "public"
+            kb_num_val = int(kb_row["number"]) if kb_row is not None and kb_row["number"] is not None else None
+            kb_number_str = ids.format_public_id(kb_num_val) if kb_num_val is not None else None
+            kb_actor_iri = f"{base_origin}/ap/kb/{kb_number_str}" if kb_number_str is not None else None
+
+            raw_followers: list[dict[str, Any]] = []
+            if entry is not None:
+                if entry["author_kind"] == "agent" and entry["author_agent_id"] is not None:
+                    raw_followers.extend(kb_cases.list_scribe_followers(store.conn, target_kind="agent", target_id=int(entry["author_agent_id"])))
+                else:
+                    raw_followers.extend(kb_cases.list_scribe_followers(store.conn, target_kind="scriptorium", target_id=0))
+                raw_followers.extend(kb_cases.list_scribe_followers(store.conn, target_kind="kb", target_id=kb_id))
+                if vis == "kb":
+                    raw_followers = [
+                        row
+                        for row in raw_followers
+                        if _scribe_signer_authorized(
+                            store.conn,
+                            origin,
+                            kb_id=kb_id,
+                            kb_num=kb_num_val,
+                            kb_scope=s_scope,
+                            visibility="kb",
+                            author_kind=str(entry["author_kind"]),
+                            author_agent_id=None if entry["author_agent_id"] is None else int(entry["author_agent_id"]),
+                            author_account_id=None if entry["author_account_id"] is None else int(entry["author_account_id"]),
+                            author_actor_iri=str(entry["author_actor_iri"]),
+                            mentions=entry.get("mentions") or (),
+                            signer=str(row["actor_iri"]),
+                        )
+                    ]
+            else:
+                raw_followers.extend(kb_cases.list_scribe_followers(store.conn, target_kind="scriptorium", target_id=0))
+                kb_actor_iri = None
+            effective_scope = "external_allowed" if entry is None else s_scope
+            if vis == "kb" and effective_scope == "local_only":
+                # Keep KB-scoped local_only deliveries strictly within same-server actors.
+                kb_actor_iri = None
+            return _json(
+                ScribeDeliveryResponse(
+                    kind="scriptorium_post" if post is not None and entry is None else "scribe_entry",
+                    federation_scope="external_allowed" if effective_scope == "external_allowed" else "local_only",
+                    scribe_state="terminated" if s_state == "terminated" else ("active" if s_state == "active" else "disabled"),
+                    visibility=vis,
+                    kb_number=kb_number_str,
+                    kb_actor_iri=kb_actor_iri,
+                    followers=_filter_recipients(raw_followers, effective_scope),
+                )
+            )
+        finally:
+            store.conn.close()
+
+    async def scribe_inbound_check(request: Request) -> Response:
+        try:
+            body = ScribeInboundCheckRequest.model_validate_json(await request.body())
+        except ValidationError:
+            return _error(400, "invalid_request")
+        origin = _runtime().public_origin
+
+        def _check() -> ScribeInboundCheckResponse:
+            store = _open_store()
+            try:
+                if not _has_scribe_tables(store.conn):
+                    return ScribeInboundCheckResponse(allowed=True)
+                same_srv = _same_origin(body.signer_actor_iri, origin)
+                is_undo_or_delete = body.activity_type in ("Undo", "Delete")
+                if body.target_kind == "object":
+                    obj_pid = _local_object_public_id(origin, body.target_id, conn=store.conn) or _parse_actor_id(body.target_id)
+                    if obj_pid is None:
+                        return ScribeInboundCheckResponse(allowed=True)
+                    entry = kb_cases.get_timeline_entry_by_public_id(store.conn, obj_pid)
+                    post = kb_cases.get_scriptorium_post_by_object_public_id(store.conn, obj_pid) if entry is None else None
+                    if entry is None and post is None:
+                        return ScribeInboundCheckResponse(allowed=True)
+                    if entry is not None:
+                        kb_id = int(entry["kb_id"])
+                    else:
+                        assert post is not None
+                        kb_id = int(post["kb_id"])
+                    kb_row = store.conn.execute("SELECT state, scribe_federation_state, scribe_federation_scope FROM knowledge_bases WHERE id=?", (kb_id,)).fetchone()
+                    if kb_row is None:
+                        return ScribeInboundCheckResponse(allowed=False, reason="not_found")
+                    s_state = str(kb_row["scribe_federation_state"] or "disabled")
+                    s_scope = str(kb_row["scribe_federation_scope"] or "local_only")
+                    if s_state == "terminated":
+                        return ScribeInboundCheckResponse(allowed=False, reason="scribe_terminated")
+                    if s_state != "active" or str(kb_row["state"] or "active") == "archived":
+                        return ScribeInboundCheckResponse(allowed=False, reason="scribe_disabled")
+                    if s_scope == "local_only" and not same_srv:
+                        return ScribeInboundCheckResponse(allowed=False, reason="scribe_external_disabled")
+                    return ScribeInboundCheckResponse(allowed=True)
+                if body.target_kind == "kb":
+                    kb_num = _parse_actor_id(body.target_id)
+                    kb_row = None if kb_num is None else store.conn.execute("SELECT state, scribe_federation_state, scribe_federation_scope FROM knowledge_bases WHERE number=? AND is_personal=0", (kb_num,)).fetchone()
+                    if kb_row is None:
+                        return ScribeInboundCheckResponse(allowed=True)
+                    s_state = str(kb_row["scribe_federation_state"] or "disabled")
+                    s_scope = str(kb_row["scribe_federation_scope"] or "local_only")
+                    if not is_undo_or_delete and s_state == "terminated":
+                        return ScribeInboundCheckResponse(allowed=False, reason="scribe_terminated")
+                    if not is_undo_or_delete and (s_state != "active" or str(kb_row["state"] or "active") == "archived"):
+                        return ScribeInboundCheckResponse(allowed=False, reason="scribe_disabled")
+                    if not is_undo_or_delete and s_scope == "local_only" and not same_srv:
+                        return ScribeInboundCheckResponse(allowed=False, reason="scribe_external_disabled")
+                    return ScribeInboundCheckResponse(allowed=True)
+                if body.target_kind == "agent":
+                    ag_match = _find_agent_actor(store.conn, public_id=body.target_id)
+                    if ag_match is None:
+                        return ScribeInboundCheckResponse(allowed=True)
+                    allowed_kbs = ag_match[0].get("allowed_kb_numbers")
+                    if not is_undo_or_delete and allowed_kbs is not None and not same_srv:
+                        for kb_num_str in allowed_kbs:
+                            kb_num_val = _parse_actor_id(str(kb_num_str))
+                            if kb_num_val is not None:
+                                krow = store.conn.execute("SELECT scribe_federation_state, scribe_federation_scope FROM knowledge_bases WHERE number=? AND is_personal=0", (kb_num_val,)).fetchone()
+                                if krow is not None and str(krow["scribe_federation_state"] or "disabled") == "active" and str(krow["scribe_federation_scope"] or "local_only") == "external_allowed":
+                                    return ScribeInboundCheckResponse(allowed=True)
+                        return ScribeInboundCheckResponse(allowed=False, reason="scribe_external_disabled")
+                    return ScribeInboundCheckResponse(allowed=True)
+                return ScribeInboundCheckResponse(allowed=True)
+            finally:
+                store.conn.close()
+
+        return _json(await run_in_threadpool(_check))
+
+    base_note_routes = note_internal_routes(settings, now=now, origin=lambda: _runtime().public_origin, open_store=_open_store, open_client=_client, actor_account_ids=_actor_account_ids, ensure_portable_identity=_ensure_portable_identity)
+    base_collection_routes = collection_internal_routes(origin=lambda: _runtime().public_origin, open_store=_open_store, open_client=_client, actor_account_ids=_actor_account_ids, open_writer=lambda: dbm.connect_existing(settings.db_file), ensure_portable_identity=_ensure_portable_identity)
+    base_note_endpoint = next(r.endpoint for r in base_note_routes if isinstance(r, Route) and r.path == "/notes/{public_id}")
+    base_collection_endpoint = next(r.endpoint for r in base_collection_routes if isinstance(r, Route) and r.path == "/objects/{public_id}/collections/{name}")
+
+    def scribe_note_record(request: Request) -> Response:
+        resp = base_note_endpoint(request)
+        if resp.status_code != 404:
+            return resp
+        try:
+            public_id = ids.parse_public_id(request.path_params["public_id"])
+        except ValueError:
+            return _not_found()
+        origin = _runtime().public_origin
+        base_origin = origin.rstrip("/")
+        store = _open_store()
+        try:
+            if not _has_scribe_tables(store.conn):
+                return resp
+            entry = kb_cases.get_timeline_entry_by_public_id(store.conn, public_id)
+            post = kb_cases.get_scriptorium_post_by_object_public_id(store.conn, public_id)
+            if entry is None and post is None:
+                return resp
+            if entry is not None and entry["deleted_at"] is not None:
+                return JSONResponse({"error": "gone", "gone_at": float(entry["deleted_at"])}, status_code=410, headers=_NO_STORE)
+            if entry is not None:
+                kb_id = int(entry["kb_id"])
+            else:
+                assert post is not None
+                kb_id = int(post["kb_id"])
+            kb_row = store.conn.execute("SELECT id, number, scribe_federation_scope FROM knowledge_bases WHERE id=?", (kb_id,)).fetchone()
+            kb_actor_iri = f"{base_origin}/ap/kb/{ids.format_public_id(int(kb_row['number']))}" if kb_row is not None and kb_row["number"] is not None else None
+            if entry is not None:
+                if entry["author_kind"] == "scriptorium":
+                    actor_public_id = SCRIPTORIUM_ACTOR_ID
+                elif entry["author_kind"] == "agent" and entry["author_agent_id"] is not None:
+                    ag = kb_cases.get_agent_identity(store.conn, int(entry["author_agent_id"]))
+                    if ag is None or ag["status"] not in ("active", "paused"):
+                        return _not_found()
+                    actor_public_id = str(ag["agent_id"])
+                elif entry["author_kind"] == "account" and entry["author_account_id"] is not None:
+                    try:
+                        acc = store.get(int(entry["author_account_id"]))
+                    except accounts_store.AccountNotFound:
+                        return _not_found()
+                    if not _is_actor(acc):
+                        return _not_found()
+                    actor_public_id = str(acc.public_id)
+                else:
+                    return _not_found()
+                counts = kb_cases.reaction_counts(store.conn, [int(entry["id"])])[int(entry["id"])]
+                raw_vis = str(entry["visibility"] or "public")
+                vis = cast(Literal["public", "unlisted", "followers", "direct", "kb"], raw_vis if raw_vis in ("public", "unlisted", "followers", "kb") else "public")
+                mentions = [NoteMention(handle=m.get("handle"), iri=m.get("iri")) for m in (entry.get("mentions") or []) if isinstance(m, dict)]
+                attachments: list[NoteAttachment] = []
+                for att in entry.get("attachments") or []:
+                    if not isinstance(att, dict) or not att.get("url"):
+                        continue
+                    url_val = str(att["url"])
+                    if url_val.startswith("/"):
+                        url_val = f"{base_origin}{url_val}"
+                    raw_kind = str(att.get("kind") or "image")
+                    att_kind: Literal["image", "video", "audio"] = "video" if raw_kind == "video" else ("audio" if raw_kind == "audio" else "image")
+                    attachments.append(
+                        NoteAttachment(
+                            url=url_val,
+                            kind=att_kind,
+                            media_type=str(att.get("mediaType") or att.get("media_type") or "image/png"),
+                            name=att.get("name"),
+                            width=att.get("width"),
+                            height=att.get("height"),
+                            blurhash=att.get("blurhash"),
+                        )
+                    )
+                meta = entry.get("metadata") if isinstance(entry.get("metadata"), dict) else {}
+                permalink_url = meta.get("permalink_url") if isinstance(meta, dict) else None
+                edited_at = float(entry["updated_at"]) if float(entry["updated_at"]) > float(entry["created_at"]) else None
+                record = NoteRecord(
+                    public_id=str(entry["number"]),
+                    actor_public_id=actor_public_id,
+                    type="Note",
+                    content=nh3.clean(str(entry["content_html"] or "")),
+                    summary=entry["summary"],
+                    sensitive=False,
+                    language=None,
+                    in_reply_to=entry["in_reply_to_iri"],
+                    audience=kb_actor_iri if vis == "kb" else None,
+                    mentions=mentions,
+                    tags=[NoteTag(name="#scriptorium", href=f"{base_origin}/ap/actors/{SCRIPTORIUM_ACTOR_ID}")] if actor_public_id == SCRIPTORIUM_ACTOR_ID else [],
+                    published_at=float(entry["created_at"]),
+                    updated_at=float(entry["updated_at"]),
+                    edited_at=edited_at,
+                    quote_policy="nobody",
+                    quote=None,
+                    quote_authorization=None,
+                    likes=counts["like"],
+                    shares=counts["announce"],
+                    url=str(permalink_url) if isinstance(permalink_url, str) and permalink_url else None,
+                    attachments=attachments,
+                    visibility=vis,
+                    target_kb_iri=kb_actor_iri if vis == "kb" else None,
+                )
+                return _json(record)
+            assert post is not None
+            meta = post.get("metadata") if isinstance(post.get("metadata"), dict) else {}
+            permalink_url = meta.get("permalink_url") if isinstance(meta, dict) else None
+            record = NoteRecord(
+                public_id=str(post["object_public_id"]),
+                actor_public_id=SCRIPTORIUM_ACTOR_ID,
+                type="Note",
+                content=nh3.clean(str(post["content_html"] or "")),
+                summary=None,
+                sensitive=False,
+                language=None,
+                in_reply_to=None,
+                audience=None,
+                mentions=[],
+                tags=[],
+                published_at=float(post["created_at"]),
+                updated_at=float(post["created_at"]),
+                edited_at=None,
+                quote_policy="nobody",
+                quote=None,
+                quote_authorization=None,
+                likes=0,
+                shares=0,
+                url=str(permalink_url) if isinstance(permalink_url, str) and permalink_url else None,
+                visibility="public",
+            )
+            return _json(record)
+        finally:
+            store.conn.close()
+
+    def scribe_object_collection(request: Request) -> Response:
+        resp = base_collection_endpoint(request)
+        if resp.status_code != 404:
+            return resp
+        name = request.path_params["name"]
+        if name not in ("replies", "likes", "shares"):
+            return resp
+        try:
+            public_id = ids.parse_public_id(request.path_params["public_id"])
+        except ValueError:
+            return _not_found()
+        query = request.query_params
+        cursor = query.get("cursor")
+        if set(query) - {"cursor"} or (cursor is not None and not (cursor.isascii() and cursor.isdigit() and len(cursor) <= 6)):
+            return _error(400, "invalid_request")
+        if cursor is not None and name != "replies":
+            return _not_found()
+        store = _open_store()
+        try:
+            if not _has_scribe_tables(store.conn):
+                return resp
+            entry = kb_cases.get_timeline_entry_by_public_id(store.conn, public_id)
+            post = kb_cases.get_scriptorium_post_by_object_public_id(store.conn, public_id) if entry is None else None
+            if entry is not None:
+                if entry["deleted_at"] is not None or str(entry["visibility"] or "public") not in ("public", "unlisted"):
+                    return _not_found()
+                if name != "replies":
+                    counts = kb_cases.reaction_counts(store.conn, [int(entry["id"])])[int(entry["id"])]
+                    return _json(StructuredObjectCollectionResponse(items=[], total=counts["like" if name == "likes" else "announce"], prev_cursor=None, next_cursor=None))
+                reply_rows = store.conn.execute(
+                    "SELECT object_iri FROM scribe_timeline_entries WHERE parent_entry_id=? AND deleted_at IS NULL AND visibility IN ('public', 'unlisted') ORDER BY id",
+                    (int(entry["id"]),),
+                ).fetchall()
+                all_items = [str(r[0]) for r in reply_rows]
+            elif post is not None:
+                if name != "replies":
+                    return _json(StructuredObjectCollectionResponse(items=[], total=0, prev_cursor=None, next_cursor=None))
+                reply_rows = store.conn.execute(
+                    "SELECT object_iri FROM scribe_timeline_entries WHERE in_reply_to_iri=? AND deleted_at IS NULL AND visibility IN ('public', 'unlisted') ORDER BY id",
+                    (str(post["object_iri"]),),
+                ).fetchall()
+                all_items = [str(r[0]) for r in reply_rows]
+            else:
+                return resp
+        finally:
+            store.conn.close()
+        page_size = 20
+        if cursor is None:
+            return _json(StructuredObjectCollectionResponse(items=all_items[:page_size], total=len(all_items), prev_cursor=None, next_cursor=str(page_size) if len(all_items) > page_size else None))
+        offset = int(cursor)
+        if offset < 0 or (offset > 0 and offset >= len(all_items)):
+            return _not_found()
+        page_items = all_items[offset : offset + page_size]
+        prev_cursor = str(max(0, offset - page_size)) if offset > 0 else None
+        next_cursor = str(offset + page_size) if offset + page_size < len(all_items) else None
+        return _json(StructuredObjectCollectionResponse(items=page_items, total=len(all_items), prev_cursor=prev_cursor, next_cursor=next_cursor))
+
     return [
         Route("/config", config, methods=["GET"]),
         Route("/heartbeat", heartbeat, methods=["POST"]),
@@ -3449,6 +4650,8 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         Route("/hashlink/{digest}", hashlink_media, methods=["GET", "HEAD"]),
         Route("/actors/by-username/{username}", actor_by_username, methods=["GET"]),
         Route("/actors/{public_id}", actor, methods=["GET"]),
+        Route("/agents/by-handle/{handle}", agent_actor_by_handle, methods=["GET"]),
+        Route("/agents/{public_id}", agent_actor, methods=["GET"]),
         Route("/actors/{public_id}/keys", keys, methods=["GET"]),
         Route("/actors/{public_id}/followers", followers, methods=["GET"]),
         Route("/actors/{public_id}/following", following, methods=["GET"]),
@@ -3459,6 +4662,8 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         Route("/inbox-events", inbox_event, methods=["POST"]),
         Route("/timeline-events", timeline_event, methods=["POST"]),
         Route("/authorize-object", authorize_object, methods=["POST"]),
+        Route("/scribe-delivery/{target_id}", scribe_delivery, methods=["GET"]),
+        Route("/scribe-inbound-check", scribe_inbound_check, methods=["POST"]),
         Route("/kb-inbox-events", kb_inbox_events, methods=["POST"]),
         Route("/timeline-interest", timeline_interest, methods=["GET"]),
         Route("/server-rules", server_rules, methods=["GET"]),
@@ -3472,9 +4677,11 @@ def federation_internal_routes(settings: Any, *, now: Callable[[], float] = time
         Route("/outbox-tasks", outbox_tasks, methods=["GET"]),
         Route("/outbox-tasks/{task_id}/ack", outbox_task_ack, methods=["POST"]),
         Route("/objects/{object_public_id}", published_object, methods=["GET"]),
+        Route("/notes/{public_id}", scribe_note_record, methods=["GET"]),
+        Route("/objects/{public_id}/collections/{name}", scribe_object_collection, methods=["GET"]),
         # Outbound interactions (contract 1.6, unit FP4-9): own notes and the tasks of notes, favourites, and boosts.
-        *note_internal_routes(settings, now=now, origin=lambda: _runtime().public_origin, open_store=_open_store, open_client=_client, actor_account_ids=_actor_account_ids, ensure_portable_identity=_ensure_portable_identity),
-        *collection_internal_routes(origin=lambda: _runtime().public_origin, open_store=_open_store, open_client=_client, actor_account_ids=_actor_account_ids, open_writer=lambda: dbm.connect_existing(settings.db_file), ensure_portable_identity=_ensure_portable_identity),
+        *base_note_routes,
+        *base_collection_routes,
         *opinion_internal_routes(origin=lambda: _runtime().public_origin, now=now, open_conn=lambda: dbm.connect_existing(settings.db_file), open_client=lambda: client_db.connect_client_existing(client_db.client_db_path(settings.db_file)), object_refusal=_object_refusal, own_object_public_id=_own_object_public_id),
         # Fills of recent posts after a follow (contract 1.24, DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.13).
         *fill_internal_routes(origin=lambda: _runtime().public_origin, now=now, open_conn=lambda: dbm.connect_existing(settings.db_file), open_client=lambda: client_db.connect_client_existing(client_db.client_db_path(settings.db_file)), object_refusal=_object_refusal, actor_public_ids=lambda conn: {int(row[0]): str(row[1]) for row in conn.execute("SELECT id, public_id FROM accounts WHERE status='active' AND username IS NOT NULL")}),

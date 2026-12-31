@@ -416,3 +416,44 @@ Deno.test("Contract 1.42 accepts unlisted note visibility and exports version 1.
   assert.equal(record?.state, "found");
   if (record?.state === "found") assert.equal(record.record.visibility, "unlisted");
 });
+
+Deno.test("agent actor, scribe delivery, and scribe inbound check calls validate sealed shapes", async () => {
+  const { api, fake } = client();
+  const agentPayload = {
+    public_id: "716412345678901234",
+    handle_local: "reviewer.alice",
+    display_name: "Alice Reviewer",
+    owner_public_id: "116412345678901234",
+    owner_username: "alice",
+    model_name: "claude-sonnet",
+    client_kind: "claude_code",
+    persona_summary: "Critical source verifier",
+    status: "active",
+    created_at: 1800000000.0,
+    updated_at: 1800000050.0,
+    fields: [{ name: "Owner", value: "@alice" }, { name: "Model", value: "claude-sonnet" }],
+  };
+  fake.overrides.set("GET /internal/federation/v1/agents/716412345678901234", { status: 200, response: agentPayload });
+  fake.overrides.set("GET /internal/federation/v1/agents/by-handle/reviewer.alice", { status: 200, response: agentPayload });
+  assert.deepEqual(await api.agentActor("716412345678901234"), agentPayload);
+  assert.deepEqual(await api.agentActorByHandle("reviewer.alice"), agentPayload);
+  assert.equal(await api.agentActor("999"), null);
+
+  fake.overrides.set("GET /internal/federation/v1/agents/716412345678901234", { status: 200, response: { ...agentPayload, extra: true } });
+  await assert.rejects(api.agentActor("716412345678901234"), ContractError);
+
+  const deliveryPayload = {
+    kind: "scribe_entry",
+    federation_scope: "external_allowed",
+    scribe_state: "active",
+    visibility: "public",
+    kb_number: "916412345678901234",
+    kb_actor_iri: "https://claire.example.com/ap/kb/916412345678901234",
+    followers: [{ actor_iri: "https://remote.example/users/u1", inbox_iri: "https://remote.example/users/u1/inbox", shared_inbox_iri: "https://remote.example/inbox" }],
+  };
+  fake.overrides.set("GET /internal/federation/v1/scribe-delivery/816412345678901240", { status: 200, response: deliveryPayload });
+  assert.deepEqual(await api.scribeDelivery("816412345678901240"), deliveryPayload);
+
+  fake.overrides.set("POST /internal/federation/v1/scribe-inbound-check", { status: 200, response: { allowed: false, reason: "scribe_external_disabled" } });
+  assert.deepEqual(await api.scribeInboundCheck({ target_kind: "object", target_id: "816412345678901240", signer_actor_iri: "https://remote.example/users/u1", activity_type: "Create" }), { allowed: false, reason: "scribe_external_disabled" });
+});

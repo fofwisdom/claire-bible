@@ -267,8 +267,8 @@ def test_sealed_feature_spec_validates_its_fields() -> None:
 
 
 def test_baseline_schema_versions_stay_unchanged() -> None:
-    assert BASELINE_SCHEMAS == {"claire_db": 99, "client_db": 28, "auth_db": 12}
-    assert SCHEMA_VERSION == 99 == BASELINE_SCHEMAS["claire_db"]
+    assert BASELINE_SCHEMAS == {"claire_db": 100, "client_db": 28, "auth_db": 12}
+    assert SCHEMA_VERSION == 100 == BASELINE_SCHEMAS["claire_db"]
     assert CLIENT_SCHEMA_VERSION == 28 == BASELINE_SCHEMAS["client_db"]
     assert AUTH_DB_SCHEMA_VERSION == 12 == BASELINE_SCHEMAS["auth_db"]
 

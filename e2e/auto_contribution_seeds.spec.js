@@ -207,6 +207,9 @@ async function installApi(page, state) {
     if (path === '/kb/101/' && method === 'GET') return [{ knowledge_base: state.kb101 }];
     if (path === '/kb/101/graph' && method === 'GET') return [{ nodes: [], edges: [], entities: [], relations: [] }];
     if (path === '/kb/101/documents' && method === 'GET') return [{ documents: [], next_before: null, total: 0 }];
+    if (path === '/kb/101/cases' && method === 'GET') return [{ cases: [], next_cursor: null }];
+    if (path === '/kb/101/timeline' && method === 'GET') return [{ entries: [], next_cursor: null }];
+    if (path === '/kb/101/timeline/permissions' && method === 'GET') return [{ permissions: { scribe_state: 'disabled', can_post: false, can_reply: false, can_react: false, can_upload_media: false, can_create_case: false, can_link_case_item: false, can_terminate: false } }];
     if (path === '/kb/101/' && method === 'PATCH') {
       const updatedSeeds = (body.seed_entities || []).map((s) => ({ type: s.type, name: s.name, norm_name: String(s.name).toLowerCase(), aliases: [] }));
       Object.assign(state.kb101, body, body.seed_entities ? { seed_entities: updatedSeeds } : {});

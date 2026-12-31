@@ -81,7 +81,7 @@ def test_zero_backfill_migration_from_pre_v99_and_pre_v28(tmp_path: Path) -> Non
     migrated = dbm.connect(pre_v99_path)
     try:
         dbm.init_db(migrated)
-        assert dbm.stored_schema_version(migrated) == 99
+        assert dbm.stored_schema_version(migrated) == dbm.SCHEMA_VERSION
         row = migrated.execute("SELECT lang, summary_lang, detail_lang FROM documents WHERE id='old-ko-doc'").fetchone()
         assert tuple(row) == (None, None, None)
         rrow = migrated.execute("SELECT language FROM document_renditions WHERE document_id='old-ko-doc' AND template='concise'").fetchone()
