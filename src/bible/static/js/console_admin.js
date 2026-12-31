@@ -377,6 +377,8 @@
     var entries = Array.isArray(bootstrap.idp_providers) ? bootstrap.idp_providers.slice() : [];
     // The state of the status check at the IdP (accounts outside the check, failed checks, accounts that the check suspended).
     var statusCheck = bootstrap.idp_status_check && typeof bootstrap.idp_status_check === "object" ? bootstrap.idp_status_check : null;
+    // Issuer URLs that still have linked accounts in auth.db but are not served by any current IdP entry.
+    var orphanedIssuers = Array.isArray(bootstrap.idp_orphaned_issuers) ? bootstrap.idp_orphaned_issuers.slice() : [];
     // The fields that `PUT /api/admin/idp` takes. The other fields of an entry (secret state, linked accounts, URLs) come from the server and do not go back.
     var STORED_FIELDS = ["id", "type", "display_name", "client_id", "enabled", "allow_signup", "trusted_signup", "signup_claim", "signup_claim_values", "issuer", "scopes", "tenant_id", "reauth_max_age", "reauth_session"];
     var CHECK_ERRORS = { unreachable: true, not_json: true, no_jwks_uri: true, not_https: true, invalid_url: true, too_large: true, timeout: true };
@@ -394,7 +396,9 @@
     function errorText(res) {
       var code = res.body && typeof res.body.error === "string" ? res.body.error : "";
       var key = "console.js.admin.idp.error." + code;
-      var text = code && /^[a-z0-9_]+$/.test(code) && tr(key) !== key ? tr(key) : tr("console.js.admin.idp.save_failed") + " " + (code || res.status);
+      var params = {};
+      if (res.body && typeof res.body.conflict_count === "number") params.count = res.body.conflict_count;
+      var text = code && /^[a-z0-9_]+$/.test(code) && tr(key, params) !== key ? tr(key, params) : tr("console.js.admin.idp.save_failed") + " " + (code || res.status);
       // An entry check error names the entry by its place in the list.
       if (res.body && typeof res.body.index === "number" && res.sent && res.sent[res.body.index]) text += " (" + res.sent[res.body.index].id + ")";
       return text;
@@ -429,6 +433,7 @@
         if (res.status !== 200 || !Array.isArray(res.body.providers)) return false;
         entries = res.body.providers;
         statusCheck = res.body.status_check && typeof res.body.status_check === "object" ? res.body.status_check : null;
+        orphanedIssuers = Array.isArray(res.body.orphaned_issuers) ? res.body.orphaned_issuers : [];
         render();
         return true;
       }).catch(function () { return false; });
@@ -441,32 +446,59 @@
       });
     }
 
-    // Save the full list. A 401 opens the step-up dialog, and a 409 asks for the confirmation of XI1; the two send the same list again.
-    function saveList(next, message, scopeId, confirmOrphans) {
+    // Save the full list. A 401 opens the step-up dialog, and a 409 asks for the confirmation of XI1 (with an option to migrate issuer changes); both send the same list again.
+    function saveList(next, message, scopeId, confirmOrphans, migrateIssuers) {
       var payload = { providers: next.map(stored) };
       if (confirmOrphans) payload.confirm_orphans = true;
+      if (migrateIssuers) payload.migrate_issuers = true;
       setBusy(true);
       return send("PUT", "/api/admin/idp", payload).then(function (res) {
         res.sent = payload.providers;
         if (res.status === 200) {
-          return afterStored(message, scopeId);
+          var doneMessage = res.body && typeof res.body.migrated_identities === "number" && res.body.migrated_identities > 0
+            ? tr("console.js.admin.idp.saved_migrated", { count: res.body.migrated_identities, sessions: res.body.ended_sessions || 0 })
+            : message;
+          return afterStored(doneMessage, scopeId);
         }
         // The save did not occur: the switches show the saved state again. The forms keep what the administrator typed.
         restoreSwitches();
         if (res.status === 401 && res.body && res.body.error === "reauth_required") {
-          openReauthModal(function () { saveList(next, message, scopeId, confirmOrphans); });
+          openReauthModal(function () { saveList(next, message, scopeId, confirmOrphans, migrateIssuers); });
           return;
         }
         if (res.status === 409 && res.body && res.body.error === "idp_entry_has_links" && window.ClaireUi) {
-          var names = (Array.isArray(res.body.entries) ? res.body.entries : []).map(function (entry) { return entry.id; }).join(", ");
+          var orphanEntries = Array.isArray(res.body.entries) ? res.body.entries : [];
+          var names = orphanEntries.map(function (entry) { return entry.id; }).join(", ");
+          var issuerChanges = orphanEntries.filter(function (entry) { return entry.change === "issuer"; });
+          var otherChanges = orphanEntries.filter(function (entry) { return entry.change !== "issuer"; });
+          var bodyHtml = '<div class="claire-note danger"><span>' + window.ClaireUi.esc(tr("console.js.admin.idp.orphan_warn", { entries: names, count: res.body.linked_accounts })) + "</span></div>";
+          if (issuerChanges.length) {
+            var changeList = issuerChanges.map(function (entry) {
+              return "<li>" + window.ClaireUi.esc(tr("console.js.admin.idp.migrate_dialog_item", { id: entry.id, old_issuer: entry.old_issuer || "", new_issuer: entry.new_issuer || "", count: entry.linked_accounts })) + "</li>";
+            }).join("");
+            bodyHtml += "<ul>" + changeList + "</ul>" +
+              ui.toggleRow({
+                id: "idp-migrate-issuers-toggle",
+                label: tr("console.js.admin.idp.migrate_toggle_label"),
+                desc: tr("console.js.admin.idp.migrate_toggle_desc"),
+                checked: false,
+                attrs: { "data-idp-migrate-toggle": "" }
+              });
+          }
           window.ClaireUi.openDialog({
             title: tr("console.js.admin.idp.orphan_title"),
             icon: "alert",
             danger: true,
-            bodyHtml: '<div class="claire-note danger"><span>' + window.ClaireUi.esc(tr("console.js.admin.idp.orphan_warn", { entries: names, count: res.body.linked_accounts })) + "</span></div>",
+            bodyHtml: bodyHtml,
             submitLabel: tr("console.js.admin.idp.orphan_submit"),
-            onSubmit: function () {
-              saveList(next, message, scopeId, true);
+            onSubmit: function (_dlg, body) {
+              var toggle = body ? body.querySelector("[data-idp-migrate-toggle]") : null;
+              var shouldMigrate = Boolean(toggle && toggle.checked);
+              if (shouldMigrate) {
+                saveList(next, message, scopeId, otherChanges.length > 0, true);
+              } else {
+                saveList(next, message, scopeId, true, false);
+              }
               return true;
             }
           });
@@ -476,6 +508,27 @@
       }).catch(function () {
         restoreSwitches();
         showStatusBanner(statusOf(cardOf(scopeId)), tr("console.js.admin.idp.save_network_error"), true);
+      }).then(function () {
+        setBusy(false);
+      });
+    }
+
+    // Migrate orphaned identity links from an old issuer URL to a configured OIDC entry.
+    function migrateIssuer(targetId, fromIssuer) {
+      setBusy(true);
+      return send("POST", "/api/admin/idp/" + encodeURIComponent(targetId) + "/migrate-issuer", { from_issuer: fromIssuer }).then(function (res) {
+        if (res.status === 200) {
+          var migrated = res.body && typeof res.body.migrated_identities === "number" ? res.body.migrated_identities : 0;
+          var sessions = res.body && typeof res.body.ended_sessions === "number" ? res.body.ended_sessions : 0;
+          return afterStored(tr("console.js.admin.idp.orphaned.migrated", { count: migrated, sessions: sessions, target: targetId }), targetId);
+        }
+        if (res.status === 401 && res.body && res.body.error === "reauth_required") {
+          openReauthModal(function () { migrateIssuer(targetId, fromIssuer); });
+          return;
+        }
+        showStatusBanner(statusOf(host.querySelector("[data-idp-orphaned]")), errorText(res), true);
+      }).catch(function () {
+        showStatusBanner(statusOf(host.querySelector("[data-idp-orphaned]")), tr("console.js.admin.idp.save_network_error"), true);
       }).then(function () {
         setBusy(false);
       });
@@ -620,6 +673,30 @@
       return ui.card({ title: tr("console.js.admin.idp.status.title"), icon: "restore", hint: tr("console.js.admin.idp.status.hint", { minutes: Math.round(Number(statusCheck.interval_seconds) / 60) }), bodyHtml: body, attrs: { "data-idp-status": "" } });
     }
 
+    function orphanedIssuersCard() {
+      if (!orphanedIssuers.length) return "";
+      var oidcEntries = entries.filter(function (entry) { return entry.type === "oidc"; });
+      var noTargetNotice = oidcEntries.length ? "" : ui.notice(ui.esc(tr("console.js.admin.idp.orphaned.no_target")), "info");
+      var rows = orphanedIssuers.map(function (item) {
+        var meta = tr("console.js.admin.idp.orphaned.item_meta", { count: item.linked_accounts, identities: item.identities });
+        var providersText = Array.isArray(item.provider_ids) && item.provider_ids.length
+          ? " · " + tr("console.js.admin.idp.orphaned.item_providers", { providers: item.provider_ids.join(", ") })
+          : "";
+        var optionsHtml = oidcEntries.map(function (entry) {
+          return '<option value="' + ui.esc(entry.id) + '">' + ui.esc(entry.display_name + " (" + entry.id + ")") + "</option>";
+        }).join("");
+        var disabledAttr = oidcEntries.length ? "" : " disabled";
+        return '<form class="pref-row" data-idp-orphan-row data-orphan-issuer="' + ui.esc(item.issuer) + '">' +
+          '<div class="pref-row-label"><strong><code class="pref-mono">' + ui.esc(item.issuer) + "</code></strong><span>" + ui.esc(meta + providersText) + "</span></div>" +
+          '<div class="console-actions">' +
+          '<select name="target_entry" class="pref-select" aria-label="' + ui.esc(tr("console.js.admin.idp.orphaned.target_label", { issuer: item.issuer })) + '"' + disabledAttr + ">" + optionsHtml + "</select>" +
+          ui.btn(tr("console.js.admin.idp.orphaned.migrate_btn"), { type: "submit", variant: "accent", disabled: !oidcEntries.length, attrs: { "data-idp-migrate-submit": "" } }) +
+          "</div></form>";
+      }).join("");
+      var body = ui.notice(ui.esc(tr("console.js.admin.idp.orphaned.notice")), "warn") + noTargetNotice + rows + ui.result(null, { "data-idp-result": "" });
+      return ui.card({ title: tr("console.js.admin.idp.orphaned.title"), icon: "alert", bodyHtml: body, attrs: { "data-idp-orphaned": "" } });
+    }
+
     function addCard() {
       var blank = { id: "", type: "oidc", display_name: "", issuer: "", client_id: "", scopes: ["openid", "email", "profile", "offline_access"], signup_claim: null, signup_claim_values: [], tenant_id: null, reauth_max_age: null, reauth_session: null };
       return ui.card({ tag: "form", title: tr("console.js.admin.idp.add_title"), icon: "plus", hint: tr("console.js.admin.idp.add_hint"), attrs: { "data-idp-add": "" }, bodyHtml: fieldsHtml(blank, true) + ui.actions(ui.btn(tr("console.js.admin.idp.add_submit"), { type: "submit", variant: "accent" })) + ui.result(null, { "data-idp-result": "" }) });
@@ -629,7 +706,7 @@
       // The cards are drawn again: an open edit form stays open, and the focus goes back to the same switch.
       var open = Array.prototype.map.call(host.querySelectorAll("[data-idp-entry] details[open]"), function (node) { return node.closest("[data-idp-entry]").getAttribute("data-idp-entry"); });
       var focusId = document.activeElement && host.contains(document.activeElement) ? document.activeElement.id : "";
-      host.innerHTML = (entries.length ? entries.map(entryCard).join("") : ui.notice(ui.esc(tr("console.js.admin.idp.empty")), "info", "", { "data-idp-empty": "" })) + statusCard() + addCard();
+      host.innerHTML = orphanedIssuersCard() + (entries.length ? entries.map(entryCard).join("") : ui.notice(ui.esc(tr("console.js.admin.idp.empty")), "info", "", { "data-idp-empty": "" })) + statusCard() + addCard();
       open.forEach(function (id) {
         var card = cardOf(id);
         var details = card && card.getAttribute("data-idp-entry") === id ? card.querySelector("details[data-idp-edit]") : null;
@@ -758,6 +835,27 @@
       ev.preventDefault();
       if (busy) return;
       var card = ev.target.closest("[data-idp-entry]");
+      if (ev.target.matches("[data-idp-orphan-row]")) {
+        var fromIssuer = ev.target.getAttribute("data-orphan-issuer") || "";
+        var targetId = ev.target.elements.target_entry ? String(ev.target.elements.target_entry.value || "") : "";
+        var targetEntry = entries.filter(function (entry) { return entry.id === targetId; })[0];
+        if (!fromIssuer || !targetEntry || !window.ClaireUi) return;
+        var orphanItem = orphanedIssuers.filter(function (item) { return item.issuer === fromIssuer; })[0];
+        var orphanCount = orphanItem ? orphanItem.linked_accounts : 0;
+        var esc = window.ClaireUi.esc;
+        window.ClaireUi.openDialog({
+          title: tr("console.js.admin.idp.orphaned.confirm_title"),
+          icon: "alert",
+          bodyHtml: '<div class="claire-note warn"><span>' + esc(tr("console.js.admin.idp.orphaned.confirm_warn", { from_issuer: fromIssuer, to_issuer: targetEntry.issuer, target: targetEntry.display_name + " (" + targetEntry.id + ")", count: orphanCount })) + "</span></div>" +
+            "<p>" + esc(tr("console.js.admin.idp.orphaned.confirm_detail")) + "</p>",
+          submitLabel: tr("console.js.admin.idp.orphaned.confirm_submit"),
+          onSubmit: function () {
+            migrateIssuer(targetEntry.id, fromIssuer);
+            return true;
+          }
+        });
+        return;
+      }
       if (ev.target.matches("[data-idp-add]")) {
         // A new entry is off: the administrator sets its secret and checks it, then turns it on. The sign-in page shows only an entry that is on.
         var added = readFields(ev.target, { enabled: false, allow_signup: false, trusted_signup: false });

@@ -97,7 +97,7 @@ SYSTEM = {
     "/api/admin/federation/reports", "/api/admin/federation/reports/{report_id}/resolve", "/api/admin/federation/reports/{report_id}/dismiss",
     # Knowledge federation (KNOWLEDGE_FEDERATION_DESIGN.md Section 13, unit KF1)
     "/api/admin/federation/journal", "/api/admin/federation/journal/{entry_id}", "/api/admin/federation/journal/{entry_id}/replay",
-    "/auth/oidc/{id}/start", "/auth/oidc/{id}/callback", "/auth/oidc/{id}/backchannel-logout", "/auth/oidc/signup", "/api/auth/reauth/oidc/{id}/start", "/admin/idp", "/api/admin/idp", "/api/admin/idp/{id}/secret", "/api/admin/idp/{id}/check",
+    "/auth/oidc/{id}/start", "/auth/oidc/{id}/callback", "/auth/oidc/{id}/backchannel-logout", "/auth/oidc/signup", "/api/auth/reauth/oidc/{id}/start", "/admin/idp", "/api/admin/idp", "/api/admin/idp/{id}/secret", "/api/admin/idp/{id}/check", "/api/admin/idp/{id}/migrate-issuer",
     "/admin", "/admin/providers", "/admin/limits", "/admin/audit", "/admin/mcp", "/admin/webmcp",
     "/api/admin/mcp/telemetry",
     "/admin/backups", "/api/admin/account-backups", "/api/admin/account-backups/restore",
@@ -180,6 +180,7 @@ ADMIN_KEYS = {
     *((m, "/api/admin/idp") for m in ("GET", "HEAD", "PUT")),
     *((m, "/api/admin/idp/{id}/secret") for m in ("PUT", "DELETE")),
     ("POST", "/api/admin/idp/{id}/check"),
+    ("POST", "/api/admin/idp/{id}/migrate-issuer"),
     *((m, p) for p in ("/admin", "/admin/providers", "/admin/limits", "/admin/audit", "/admin/mcp", "/admin/webmcp", "/api/admin/mcp/telemetry") for m in ("GET", "HEAD")),
     *((m, p) for p in ("/admin/backups", "/api/admin/account-backups") for m in ("GET", "HEAD")),
     ("POST", "/api/admin/account-backups/restore"),

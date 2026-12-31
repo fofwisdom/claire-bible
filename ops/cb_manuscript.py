@@ -188,6 +188,7 @@ APP_ONE_OFF_COMMANDS = {
     "media",
     "reset-password",
     "setup-link",
+    "idp-migrate-issuer",
 }
 APP_GUARDED_COMMANDS = {
     "migrate": "Schema lifecycle command owned by install/update",
@@ -4728,7 +4729,7 @@ def _app_guard_reason(args: Sequence[str]) -> str | None:
         and "--apply".startswith(token)
         for token in args[1:]
     )
-    if command in {"recanonicalize", "tbox-reconcile"} and applies:
+    if command in {"recanonicalize", "tbox-reconcile", "idp-migrate-issuer"} and applies:
         return "maintenance command that modifies persistent data"
     if command in APP_ONE_OFF_COMMANDS:
         return None

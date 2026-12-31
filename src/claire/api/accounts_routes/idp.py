@@ -555,7 +555,10 @@ def orphaned_idp_entries(old: list[IdpProviderMeta], new: list[IdpProviderMeta],
             continue
         replacement = new_by_id.get(entry.id)
         change = "removed" if replacement is None else ("type" if replacement.type != entry.type else "issuer")
-        orphans.append({"id": entry.id, "change": change, "linked_accounts": len(accounts)})
+        orphan_item: dict[str, Any] = {"id": entry.id, "change": change, "linked_accounts": len(accounts), "old_issuer": entry.issuer}
+        if change == "issuer" and replacement is not None:
+            orphan_item["new_issuer"] = replacement.issuer
+        orphans.append(orphan_item)
         orphaned_accounts |= accounts
     return orphans, len(orphaned_accounts)
 
@@ -1709,17 +1712,25 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
         return JSONResponse({"ok": True})
 
-    def _admin_entries(request: Request) -> tuple[list[IdpProviderMeta], list[dict[str, Any]], str]:
-        """The stored IdP entries, their payloads for the administrator, and the public origin."""
+    def _delete_sessions(nonces: list[str]) -> None:
+        conn = open_db(ctx)
+        try:
+            accounts_store.delete_sessions_by_nonce(conn, nonces)
+        finally:
+            conn.close()
+
+    def _admin_entries(request: Request) -> tuple[list[IdpProviderMeta], list[dict[str, Any]], str, list[dict[str, Any]]]:
+        """The stored IdP entries, their payloads for the administrator, the public origin, and orphaned issuer summaries."""
         data_dir = ctx.data_dir or ctx.auth_db_file.parent.parent
         entries = auth_db.load_idp_providers(data_dir, include_secrets=False)
         origin = ctx.config.public_origin.rstrip("/") if ctx.config.public_origin else str(request.base_url).rstrip("/")
         auth_conn = open_auth_db(ctx)
         try:
             linked = auth_db.linked_account_ids_by_issuer(auth_conn)
+            orphaned_issuers = auth_db.orphaned_issuer_summaries(auth_conn, entries)
         finally:
             auth_conn.close()
-        return entries, [idp_entry_payload(entry, origin=origin, linked=linked, entries=entries) for entry in entries], origin
+        return entries, [idp_entry_payload(entry, origin=origin, linked=linked, entries=entries) for entry in entries], origin, orphaned_issuers
 
     async def admin_idp_page(request: Request) -> Response:
         principal = request_principal(request)
@@ -1727,7 +1738,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             return not_found()
 
         raw_theme = request.query_params.get("kb") if "kb" in request.query_params else None
-        _entries, providers_payload, _origin = await asyncio.to_thread(_admin_entries, request)
+        _entries, providers_payload, _origin, orphaned_issuers = await asyncio.to_thread(_admin_entries, request)
         body_html = _render_admin_idp_section_html()
         return await asyncio.to_thread(
             _render_console_section,
@@ -1739,6 +1750,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             extra_bootstrap={
                 "idp_providers": providers_payload,
                 "idp_status_check": await asyncio.to_thread(idp_status.status_report, ctx),
+                "idp_orphaned_issuers": orphaned_issuers,
             },
         )
 
@@ -1746,8 +1758,8 @@ def routes(ctx: AccountsContext) -> list[Route]:
         principal = request_principal(request)
         if not _is_admin(principal):
             return not_found()
-        _entries, payload, _origin = await asyncio.to_thread(_admin_entries, request)
-        return JSONResponse({"providers": payload, "status_check": await asyncio.to_thread(idp_status.status_report, ctx)})
+        _entries, payload, _origin, orphaned_issuers = await asyncio.to_thread(_admin_entries, request)
+        return JSONResponse({"providers": payload, "status_check": await asyncio.to_thread(idp_status.status_report, ctx), "orphaned_issuers": orphaned_issuers})
 
     async def admin_idp_put(request: Request) -> Response:
         principal = request_principal(request)
@@ -1764,6 +1776,9 @@ def routes(ctx: AccountsContext) -> list[Route]:
         confirm_orphans = body.get("confirm_orphans", False)
         if not isinstance(confirm_orphans, bool):
             return json_error(400, "invalid_request", detail="confirm_orphans must be a JSON boolean")
+        migrate_issuers = body.get("migrate_issuers", False)
+        if not isinstance(migrate_issuers, bool):
+            return json_error(400, "invalid_request", detail="migrate_issuers must be a JSON boolean")
         try:
             entries = parse_idp_entries(items, environment=ctx.config.environment)
         except IdpEntryError as exc:
@@ -1771,35 +1786,232 @@ def routes(ctx: AccountsContext) -> list[Route]:
 
         data_dir = ctx.data_dir or ctx.auth_db_file.parent.parent
 
-        def _check_and_save() -> tuple[list[dict[str, Any]], int] | None:
+        def _check_and_save() -> tuple[str, dict[str, Any]]:
             auth_conn = open_auth_db(ctx)
             try:
                 with _IDP_SAVE_LOCK:
                     current = auth_db.load_idp_providers(data_dir, include_secrets=False)
-                    orphans, orphaned_accounts = orphaned_idp_entries(current, entries, auth_db.linked_account_ids_by_issuer(auth_conn))
-                    if orphans and not confirm_orphans:
-                        return orphans, orphaned_accounts
-                    auth_db.save_idp_providers(data_dir, entries)
+                    linked = auth_db.linked_account_ids_by_issuer(auth_conn)
+                    orphans, orphaned_accounts = orphaned_idp_entries(current, entries, linked)
+                    issuer_orphans: list[dict[str, Any]] = []
+                    remaining_orphans = orphans
+                    if migrate_issuers:
+                        issuer_orphans = [orphan for orphan in orphans if orphan["change"] == "issuer"]
+                        remaining_orphans = [orphan for orphan in orphans if orphan["change"] != "issuer"]
+                    if remaining_orphans and not confirm_orphans:
+                        if migrate_issuers:
+                            remaining_accounts: set[int] = set()
+                            current_by_id = {entry.id: entry for entry in current}
+                            for orphan in remaining_orphans:
+                                old_entry = current_by_id.get(orphan["id"])
+                                if old_entry is not None:
+                                    remaining_accounts |= linked.get(auth_db.served_issuer(old_entry), set())
+                            return "orphans", {"linked_accounts": len(remaining_accounts), "entries": remaining_orphans}
+                        return "orphans", {"linked_accounts": orphaned_accounts, "entries": orphans}
+                    if issuer_orphans:
+                        deduped_orphans: list[dict[str, Any]] = []
+                        target_by_old_key: dict[str, str] = {}
+                        for orphan in issuer_orphans:
+                            old_key = auth_db.issuer_key(orphan["old_issuer"])
+                            new_key = auth_db.issuer_key(orphan["new_issuer"])
+                            seen_target = target_by_old_key.get(old_key)
+                            if seen_target is None:
+                                target_by_old_key[old_key] = new_key
+                                deduped_orphans.append(orphan)
+                            elif seen_target != new_key:
+                                return "conflict", {"conflict_count": 1, "entry_id": orphan["id"]}
+                        issuer_orphans = deduped_orphans
+                    migrated_identities = 0
+                    ended_sessions = 0
+                    cleared_grants = 0
+                    migrated_results: list[auth_db.IdpIssuerMigrationResult] = []
+                    pending_nonces: list[str] = []
+                    if issuer_orphans:
+                        auth_conn.execute("BEGIN IMMEDIATE")
+                        try:
+                            for orphan in issuer_orphans:
+                                try:
+                                    result = auth_db.migrate_idp_issuer(
+                                        auth_conn,
+                                        from_issuer=orphan["old_issuer"],
+                                        to_issuer=orphan["new_issuer"],
+                                        target_provider_id=orphan["id"],
+                                        delete_sessions=pending_nonces.extend,
+                                        dry_run=False,
+                                    )
+                                except auth_db.IdpIssuerMigrationConflictError as exc:
+                                    auth_conn.rollback()
+                                    return "conflict", {"conflict_count": exc.conflict_count, "entry_id": orphan["id"]}
+                                migrated_results.append(result)
+                                migrated_identities += result.migrated_identities
+                                ended_sessions += result.ended_sessions
+                                cleared_grants += result.cleared_grants
+                            auth_db.save_idp_providers(data_dir, entries)
+                            if pending_nonces:
+                                _delete_sessions(list(dict.fromkeys(pending_nonces)))
+                            auth_conn.commit()
+                        except BaseException:
+                            if auth_conn.in_transaction:
+                                auth_conn.rollback()
+                            raise
+                    else:
+                        auth_db.save_idp_providers(data_dir, entries)
                     # A stored client secret stays only with the same IdP: an entry that is removed, that is new under an ID, or whose issuer or type changes keeps no secret, so Claire never sends the secret of one IdP to another. The administrator sets the secret again.
                     current_by_id = {entry.id: entry for entry in current}
                     same_idp = [entry.id for entry in entries if entry.id in current_by_id and current_by_id[entry.id].type == entry.type and auth_db.served_issuer(current_by_id[entry.id]) == auth_db.served_issuer(entry)]
                     auth_db.delete_idp_client_secrets_except(auth_conn, same_idp)
                     for entry_id in {entry.id for entry in current} | {entry.id for entry in entries}:
                         forget_auth_client(entry_id)
+                    for result in migrated_results:
+                        if result.migrated_identities == 0:
+                            continue
+                        auth_db.record_admin_audit(
+                            auth_conn,
+                            actor_account_id=actor_account_id,
+                            action="idp.issuer_migrate",
+                            detail={
+                                "provider": result.provider_id,
+                                "from_issuer": result.from_issuer,
+                                "to_issuer": result.to_issuer,
+                                "migrated_identities": result.migrated_identities,
+                                "affected_accounts": result.affected_accounts,
+                                "cleared_grants": result.cleared_grants,
+                                "updated_suspended_grants": result.updated_suspended_grants,
+                                "ended_sessions": result.ended_sessions,
+                            },
+                        )
                     auth_db.record_admin_audit(
                         auth_conn,
                         actor_account_id=actor_account_id,
                         action="idp.update",
-                        detail={"count": len(entries), "orphaned": [orphan["id"] for orphan in orphans]},
+                        detail={"count": len(entries), "orphaned": [orphan["id"] for orphan in remaining_orphans]},
                     )
-                return None
+                if migrate_issuers:
+                    return "ok", {
+                        "ok": True,
+                        "count": len(entries),
+                        "migrated_identities": migrated_identities,
+                        "ended_sessions": ended_sessions,
+                        "cleared_grants": cleared_grants,
+                    }
+                return "ok", {"ok": True, "count": len(entries)}
             finally:
                 auth_conn.close()
 
-        refused = await asyncio.to_thread(_check_and_save)
-        if refused is not None:
-            return json_error(409, "idp_entry_has_links", linked_accounts=refused[1], entries=refused[0])
-        return JSONResponse({"ok": True, "count": len(entries)})
+        outcome, result_payload = await asyncio.to_thread(_check_and_save)
+        if outcome == "orphans":
+            return json_error(409, "idp_entry_has_links", linked_accounts=result_payload["linked_accounts"], entries=result_payload["entries"])
+        if outcome == "conflict":
+            return json_error(409, "issuer_migration_conflict", conflict_count=result_payload["conflict_count"], entry_id=result_payload["entry_id"])
+        return JSONResponse(result_payload)
+
+    async def admin_idp_migrate_issuer(request: Request) -> Response:
+        """Migrate stored identities, suspended grants, and sessions from an orphaned issuer URL to an existing OIDC entry."""
+        principal = request_principal(request)
+        actor_account_id = principal.account_id
+        if not _is_admin(principal) or actor_account_id is None:
+            return not_found()
+        denied = require_recent_auth(principal)
+        if denied is not None:
+            return denied
+        entry_id = request.path_params.get("id", "")
+        initial_target = await asyncio.to_thread(find_provider, ctx, entry_id, include_secrets=False)
+        if initial_target is None or initial_target.type != "oidc":
+            return not_found()
+        body = await read_json_body(request)
+        if not isinstance(body, dict):
+            return json_error(400, "invalid_request")
+        raw_from_issuer = body.get("from_issuer")
+        if (
+            not isinstance(raw_from_issuer, str)
+            or not raw_from_issuer
+            or len(raw_from_issuer) > IDP_ISSUER_MAX_LENGTH
+            or any(ch.isspace() or ord(ch) < 0x21 or ord(ch) == 0x7F for ch in raw_from_issuer)
+        ):
+            return json_error(400, "invalid_request", detail="from_issuer must be a non-empty URL string")
+        dry_run = body.get("dry_run", False)
+        if not isinstance(dry_run, bool):
+            return json_error(400, "invalid_request", detail="dry_run must be a JSON boolean")
+
+        data_dir = ctx.data_dir or ctx.auth_db_file.parent.parent
+        no_store = {"Cache-Control": "no-store"}
+
+        def _migrate() -> tuple[str, dict[str, Any]]:
+            auth_conn = open_auth_db(ctx)
+            try:
+                with _IDP_SAVE_LOCK:
+                    current = auth_db.load_idp_providers(data_dir, include_secrets=False)
+                    target = next((entry for entry in current if entry.id == entry_id and entry.type == "oidc"), None)
+                    if target is None:
+                        return "not_found", {}
+                    from_key = auth_db.issuer_key(raw_from_issuer)
+                    if not from_key:
+                        return "invalid_request", {}
+                    if from_key == auth_db.served_issuer(target):
+                        return "same_issuer", {}
+                    if any(auth_db.served_issuer(entry) == from_key for entry in current):
+                        return "issuer_still_configured", {}
+                    try:
+                        result = auth_db.migrate_idp_issuer(
+                            auth_conn,
+                            from_issuer=raw_from_issuer,
+                            to_issuer=target.issuer,
+                            target_provider_id=target.id,
+                            delete_sessions=_delete_sessions,
+                            dry_run=dry_run,
+                        )
+                    except auth_db.IdpIssuerMigrationConflictError as exc:
+                        return "conflict", {"conflict_count": exc.conflict_count}
+                    except ValueError as exc:
+                        code = "same_issuer" if str(exc) == "same_issuer" else "invalid_request"
+                        return code, {}
+                    if result.migrated_identities == 0:
+                        return "no_links_for_issuer", {}
+                    if not dry_run:
+                        auth_db.record_admin_audit(
+                            auth_conn,
+                            actor_account_id=actor_account_id,
+                            action="idp.issuer_migrate",
+                            detail={
+                                "provider": target.id,
+                                "from_issuer": result.from_issuer,
+                                "to_issuer": result.to_issuer,
+                                "migrated_identities": result.migrated_identities,
+                                "affected_accounts": result.affected_accounts,
+                                "cleared_grants": result.cleared_grants,
+                                "updated_suspended_grants": result.updated_suspended_grants,
+                                "ended_sessions": result.ended_sessions,
+                            },
+                        )
+                    return "ok", {
+                        "ok": True,
+                        "dry_run": result.dry_run,
+                        "provider_id": target.id,
+                        "from_issuer": result.from_issuer,
+                        "to_issuer": result.to_issuer,
+                        "migrated_identities": result.migrated_identities,
+                        "affected_accounts": result.affected_accounts,
+                        "cleared_grants": result.cleared_grants,
+                        "updated_suspended_grants": result.updated_suspended_grants,
+                        "ended_sessions": result.ended_sessions,
+                    }
+            finally:
+                auth_conn.close()
+
+        outcome, result_payload = await asyncio.to_thread(_migrate)
+        if outcome == "not_found":
+            return not_found()
+        if outcome == "invalid_request":
+            return json_error(400, "invalid_request", headers=no_store)
+        if outcome == "same_issuer":
+            return json_error(400, "same_issuer", headers=no_store)
+        if outcome == "issuer_still_configured":
+            return json_error(409, "issuer_still_configured", headers=no_store)
+        if outcome == "conflict":
+            return json_error(409, "issuer_migration_conflict", conflict_count=result_payload["conflict_count"], headers=no_store)
+        if outcome == "no_links_for_issuer":
+            return json_error(404, "no_links_for_issuer", headers=no_store)
+        return JSONResponse(result_payload, status_code=200, headers=no_store)
 
     async def admin_idp_check(request: Request) -> Response:
         """Check one stored IdP entry against its IdP now: discovery, issuer, endpoints, logout support, signing algorithms, keys (Section 12.2)."""
@@ -1948,6 +2160,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
     return [
         Route("/api/admin/idp/{id}/secret", admin_idp_secret, methods=["PUT", "DELETE"]),
         Route("/api/admin/idp/{id}/check", admin_idp_check, methods=["POST"]),
+        Route("/api/admin/idp/{id}/migrate-issuer", admin_idp_migrate_issuer, methods=["POST"]),
         Route("/auth/oidc/{id}/backchannel-logout", backchannel_logout, methods=["POST"]),
         Route("/auth/oidc/{id}/start", oidc_start, methods=["GET"]),
         Route("/auth/oidc/{id}/callback", oidc_callback, methods=["GET"]),

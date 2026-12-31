@@ -896,7 +896,10 @@ def test_admin_idp_put_orphan_change_needs_confirmation(test_env):
         body = resp.json()
         assert body["error"] == "idp_entry_has_links"
         assert body["linked_accounts"] == 1
-        assert body["entries"] == [{"id": "google2", "change": change, "linked_accounts": 1}]
+        expected_entry: dict[str, Any] = {"id": "google2", "change": change, "linked_accounts": 1, "old_issuer": "https://accounts.google.com"}
+        if change == "issuer":
+            expected_entry["new_issuer"] = "https://other.example.org"
+        assert body["entries"] == [expected_entry]
         assert _stored() == [("google2", "https://accounts.google.com"), ("keycloak", "https://keycloak.example.com/realms/claire")]
 
     # Two orphaned entries with links of the same account: the total is the number of accounts.
@@ -3188,3 +3191,270 @@ def test_oauth_and_device_step_up_through_login_uses_oidc_reauth_and_blocks_sile
     dev_cb = _finish_reauth(member, dev_state, ExternalIdentity(iss="https://accounts.google.com", sub="oauth-reauth-sub", auth_time=time.time()))
     assert dev_cb.status_code == 303 and dev_cb.headers["location"] == f"/device?user_code={user_code}"
     assert member.get(dev_cb.headers["location"], follow_redirects=False).status_code == 200
+
+
+def test_admin_idp_get_reports_orphaned_issuers(test_env):
+    """GET /api/admin/idp includes orphaned_issuers for identities whose issuer is no longer configured."""
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        auth_db.link_account_identity(auth_conn, iss="https://old-kc.example.org/realms/claire", sub="sub-1", account_id=1, provider_id="old-kc", created_account=False)
+        auth_db.link_account_identity(auth_conn, iss="https://accounts.google.com", sub="sub-active", account_id=1, provider_id="google", created_account=False)
+    finally:
+        auth_conn.close()
+    _login_admin(test_env)
+    resp = test_env.client.get("/api/admin/idp")
+    assert resp.status_code == 200
+    assert resp.json()["orphaned_issuers"] == [
+        {"issuer": "https://old-kc.example.org/realms/claire", "linked_accounts": 1, "identities": 1, "provider_ids": ["old-kc"]},
+    ]
+
+
+def test_admin_idp_migrate_issuer_endpoint_and_login(test_env):
+    """POST /api/admin/idp/{id}/migrate-issuer enforces auth/step-up, checks conflicts, migrates cleanly, and lets users sign in via the new issuer."""
+    from claire.store.secrets import SecretService
+
+    old_issuer = "https://old-kc.example.org/realms/claire"
+    new_issuer = "https://keycloak.example.com/realms/claire"
+
+    # Unauthenticated request returns 401/404.
+    anon_resp = test_env.client.post("/api/admin/idp/keycloak/migrate-issuer", json={"from_issuer": old_issuer}, headers=_SAME_ORIGIN)
+    assert anon_resp.status_code in (401, 404)
+
+    _login_admin(test_env)
+
+    # Stale session is rejected by step-up check.
+    conn = dbm.connect_existing(test_env.settings.db_file)
+    try:
+        conn.execute("UPDATE auth_sessions SET authenticated_at = authenticated_at - 3600 WHERE account_id = 1")
+        conn.commit()
+    finally:
+        conn.close()
+    stale_resp = test_env.client.post("/api/admin/idp/keycloak/migrate-issuer", json={"from_issuer": old_issuer}, headers=_SAME_ORIGIN)
+    assert stale_resp.status_code == 401 and stale_resp.json()["error"] == "reauth_required"
+
+    _login_admin(test_env)
+    member_id = _insert_member(test_env, "migrated_user", 222222291)
+    sec = SecretService(key_path=test_env.settings.data_dir / "auth" / "master.key")
+    member_conn = dbm.connect_existing(test_env.settings.db_file)
+    try:
+        member_session_token = accounts_store.create_account_session(member_conn, account_id=member_id, scope="owner", max_age_seconds=43200.0)
+        member_nonce = accounts_store.session_nonce(member_conn, member_session_token)
+        assert member_nonce is not None
+    finally:
+        member_conn.close()
+
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        auth_db.link_account_identity(auth_conn, iss=old_issuer, sub="sub-mig-1", account_id=member_id, provider_id="keycloak-old", created_account=True)
+        auth_db.store_idp_account_grant(auth_conn, account_id=member_id, provider_id="keycloak-old", iss=old_issuer, sub="sub-mig-1", token="old-rt", secret_service=sec)
+        auth_db.record_idp_session(auth_conn, session_nonce=member_nonce, account_id=member_id, provider_id="keycloak-old", iss=old_issuer, sub="sub-mig-1", sid="sid-old", id_token="tok", expires_at=time.time() + 3600)
+    finally:
+        auth_conn.close()
+
+    # Ensure target keycloak entry exists.
+    assert test_env.client.put("/api/admin/idp", json={"providers": [_entry(), _keycloak_entry()]}, headers=_SAME_ORIGIN).status_code == 200
+
+    # Validation and guard errors.
+    assert test_env.client.post("/api/admin/idp/missing/migrate-issuer", json={"from_issuer": old_issuer}, headers=_SAME_ORIGIN).status_code == 404
+    assert test_env.client.post("/api/admin/idp/keycloak/migrate-issuer", json={"from_issuer": "   "}, headers=_SAME_ORIGIN).status_code == 400
+    assert test_env.client.post("/api/admin/idp/keycloak/migrate-issuer", json={"from_issuer": old_issuer, "dry_run": "yes"}, headers=_SAME_ORIGIN).status_code == 400
+    same_resp = test_env.client.post("/api/admin/idp/keycloak/migrate-issuer", json={"from_issuer": new_issuer + "/"}, headers=_SAME_ORIGIN)
+    assert same_resp.status_code == 400 and same_resp.json()["error"] == "same_issuer"
+    still_resp = test_env.client.post("/api/admin/idp/keycloak/migrate-issuer", json={"from_issuer": "https://accounts.google.com/"}, headers=_SAME_ORIGIN)
+    assert still_resp.status_code == 409 and still_resp.json()["error"] == "issuer_still_configured"
+    none_resp = test_env.client.post("/api/admin/idp/keycloak/migrate-issuer", json={"from_issuer": "https://absent.example.org"}, headers=_SAME_ORIGIN)
+    assert none_resp.status_code == 404 and none_resp.json()["error"] == "no_links_for_issuer"
+
+    # Conflict returns 409 with conflict_count and leaves DB untouched.
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        auth_db.link_account_identity(auth_conn, iss=new_issuer, sub="sub-mig-1", account_id=1, provider_id="keycloak", created_account=False)
+    finally:
+        auth_conn.close()
+    conflict_resp = test_env.client.post("/api/admin/idp/keycloak/migrate-issuer", json={"from_issuer": old_issuer}, headers=_SAME_ORIGIN)
+    assert conflict_resp.status_code == 409 and conflict_resp.json()["error"] == "issuer_migration_conflict" and conflict_resp.json()["conflict_count"] == 1
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        auth_conn.execute("DELETE FROM account_identities WHERE iss = ? AND sub = ?", (new_issuer, "sub-mig-1"))
+        auth_conn.commit()
+    finally:
+        auth_conn.close()
+
+    # Dry-run succeeds with counts and no session deletion.
+    dry_resp = test_env.client.post("/api/admin/idp/keycloak/migrate-issuer", json={"from_issuer": old_issuer, "dry_run": True}, headers=_SAME_ORIGIN)
+    assert dry_resp.status_code == 200
+    assert dry_resp.headers["cache-control"] == "no-store"
+    assert dry_resp.json() == {
+        "ok": True,
+        "dry_run": True,
+        "provider_id": "keycloak",
+        "from_issuer": old_issuer,
+        "to_issuer": new_issuer,
+        "migrated_identities": 1,
+        "affected_accounts": 1,
+        "cleared_grants": 1,
+        "updated_suspended_grants": 0,
+        "ended_sessions": 1,
+    }
+    member_conn = dbm.connect_existing(test_env.settings.db_file)
+    try:
+        assert accounts_store.validate_session_binding(member_conn, member_session_token, scopes=("owner",), readonly=True) is not None
+    finally:
+        member_conn.close()
+
+    # Apply migrates, clears active grant, ends session, and records audit without username.
+    apply_resp = test_env.client.post("/api/admin/idp/keycloak/migrate-issuer", json={"from_issuer": old_issuer}, headers=_SAME_ORIGIN)
+    assert apply_resp.status_code == 200
+    assert apply_resp.json()["dry_run"] is False and apply_resp.json()["migrated_identities"] == 1 and apply_resp.json()["ended_sessions"] == 1
+    member_conn = dbm.connect_existing(test_env.settings.db_file)
+    try:
+        assert accounts_store.validate_session_binding(member_conn, member_session_token, scopes=("owner",), readonly=True) is None
+    finally:
+        member_conn.close()
+    assert _audit_details(test_env, "idp.issuer_migrate")[0] == {
+        "provider": "keycloak",
+        "from_issuer": old_issuer,
+        "to_issuer": new_issuer,
+        "migrated_identities": 1,
+        "affected_accounts": 1,
+        "cleared_grants": 1,
+        "updated_suspended_grants": 0,
+        "ended_sessions": 1,
+    }
+
+    # User logs in via new issuer without hitting signup prompt.
+    with patch.object(OidcClient, "create_authorization_url", new_callable=AsyncMock, return_value=f"{new_issuer}/auth?state=s"):
+        start = test_env.client.get("/auth/oidc/keycloak/start", follow_redirects=False)
+    assert start.status_code == 302
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        state_val = str(auth_conn.execute("SELECT state FROM oidc_states WHERE key = ?", (test_env.client.cookies.get("claire_oidc_state"),)).fetchone()["state"])
+    finally:
+        auth_conn.close()
+    with patch.object(OidcClient, "exchange_code", new_callable=AsyncMock, return_value={"id_token": "new.id.tok", **_OFFLINE}), patch.object(OidcClient, "verify_id_token", new_callable=AsyncMock, return_value=ExternalIdentity(iss=new_issuer, sub="sub-mig-1")):
+        cb = test_env.client.get(f"/auth/oidc/keycloak/callback?state={state_val}&code=abc", follow_redirects=False)
+    assert cb.status_code == 302 and cb.headers["location"] == "/@migrated_user/"
+
+
+def test_admin_idp_put_migrate_issuers_atomic_and_conflict(test_env):
+    """PUT /api/admin/idp with migrate_issuers=True aborts before saving on conflict and migrates cleanly otherwise."""
+    old_kc = "https://keycloak.example.com/realms/claire"
+    new_kc = "https://keycloak-new.example.com/realms/claire"
+    member_id = _insert_member(test_env, "put_mig_user", 222222292)
+
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        auth_db.link_account_identity(auth_conn, iss=old_kc, sub="sub-put-1", account_id=member_id, provider_id="keycloak", created_account=False)
+        auth_db.link_account_identity(auth_conn, iss=new_kc, sub="sub-put-1", account_id=1, provider_id="other", created_account=False)
+    finally:
+        auth_conn.close()
+    _login_admin(test_env)
+
+    # Bad type for migrate_issuers returns 400.
+    assert test_env.client.put("/api/admin/idp", json={"providers": [_entry()], "migrate_issuers": "yes"}, headers=_SAME_ORIGIN).status_code == 400
+
+    # Conflict aborts cleanly without changing idp_providers.json.
+    conflict_resp = test_env.client.put("/api/admin/idp", json={"providers": [_entry(), {**_keycloak_entry(), "issuer": new_kc}], "migrate_issuers": True}, headers=_SAME_ORIGIN)
+    assert conflict_resp.status_code == 409
+    assert conflict_resp.json()["error"] == "issuer_migration_conflict"
+    assert conflict_resp.json()["conflict_count"] == 1
+    assert conflict_resp.json()["entry_id"] == "keycloak"
+    stored_issuers = {p["id"]: p["issuer"] for p in test_env.client.get("/api/admin/idp").json()["providers"]}
+    assert stored_issuers["keycloak"] == old_kc
+
+    # Clear conflict and migrate on save.
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        auth_conn.execute("DELETE FROM account_identities WHERE iss = ? AND sub = ?", (new_kc, "sub-put-1"))
+        auth_conn.commit()
+    finally:
+        auth_conn.close()
+    ok_resp = test_env.client.put("/api/admin/idp", json={"providers": [_entry(), {**_keycloak_entry(), "issuer": new_kc}], "migrate_issuers": True}, headers=_SAME_ORIGIN)
+    assert ok_resp.status_code == 200
+    assert ok_resp.json() == {"ok": True, "count": 2, "migrated_identities": 1, "ended_sessions": 0, "cleared_grants": 0}
+    stored_issuers = {p["id"]: p["issuer"] for p in test_env.client.get("/api/admin/idp").json()["providers"]}
+    assert stored_issuers["keycloak"] == new_kc
+    assert _audit_details(test_env, "idp.issuer_migrate")[0]["to_issuer"] == new_kc
+    assert _audit_details(test_env, "idp.update")[0] == {"count": 2, "orphaned": []}
+
+
+def test_admin_idp_put_migrate_issuers_cross_orphan_conflict_and_shared_old_issuer(test_env):
+    """Cross-orphan sub collisions and ambiguous shared old-issuer splits abort atomically without modifying auth.db, sessions, or idp_providers.json."""
+    old_g = "https://accounts.google.com"
+    old_kc = "https://keycloak.example.com/realms/claire"
+    shared_new = "https://unified.example.com/realms/claire"
+    member_a = _insert_member(test_env, "cross_mig_a", 222222293)
+    member_b = _insert_member(test_env, "cross_mig_b", 222222294)
+
+    member_conn = dbm.connect_existing(test_env.settings.db_file)
+    try:
+        token_a = accounts_store.create_account_session(member_conn, account_id=member_a, scope="owner", max_age_seconds=43200.0)
+        nonce_a = accounts_store.session_nonce(member_conn, token_a)
+        assert nonce_a is not None
+    finally:
+        member_conn.close()
+
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        auth_db.link_account_identity(auth_conn, iss=old_g, sub="shared-sub", account_id=member_a, provider_id="google", created_account=False)
+        auth_db.link_account_identity(auth_conn, iss=old_kc, sub="shared-sub", account_id=member_b, provider_id="keycloak", created_account=False)
+        auth_db.record_idp_session(auth_conn, session_nonce=nonce_a, account_id=member_a, provider_id="google", iss=old_g, sub="shared-sub", sid="sid-a", id_token="tok-a", expires_at=time.time() + 3600)
+    finally:
+        auth_conn.close()
+
+    _login_admin(test_env)
+    resp = test_env.client.put(
+        "/api/admin/idp",
+        json={"providers": [_entry(issuer=shared_new), {**_keycloak_entry(), "issuer": shared_new}], "migrate_issuers": True},
+        headers=_SAME_ORIGIN,
+    )
+    assert resp.status_code == 409
+    assert resp.json()["error"] == "issuer_migration_conflict"
+    assert resp.json()["conflict_count"] == 1
+
+    # Neither auth.db, claire.db sessions, nor idp_providers.json was modified.
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        assert auth_db.find_account_identity(auth_conn, iss=old_g, sub="shared-sub") is not None
+        assert auth_db.find_account_identity(auth_conn, iss=old_kc, sub="shared-sub") is not None
+        assert auth_db.find_account_identity(auth_conn, iss=shared_new, sub="shared-sub") is None
+        assert auth_db.get_idp_session(auth_conn, nonce_a) is not None
+    finally:
+        auth_conn.close()
+    member_conn = dbm.connect_existing(test_env.settings.db_file)
+    try:
+        assert accounts_store.validate_session_binding(member_conn, token_a, scopes=("owner",), readonly=True) is not None
+    finally:
+        member_conn.close()
+    stored_issuers = {p["id"]: p["issuer"] for p in test_env.client.get("/api/admin/idp").json()["providers"]}
+    assert stored_issuers == {"google": old_g, "keycloak": old_kc}
+
+    # Ambiguous split of two entries sharing old_issuer to different targets returns 409 without mutating anything.
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        auth_conn.execute("DELETE FROM account_identities WHERE iss = ? AND sub = ?", (old_kc, "shared-sub"))
+        auth_conn.commit()
+    finally:
+        auth_conn.close()
+    assert test_env.client.put("/api/admin/idp", json={"providers": [_entry(issuer=old_g), {**_keycloak_entry(), "issuer": old_g}]}, headers=_SAME_ORIGIN).status_code == 200
+    split_resp = test_env.client.put(
+        "/api/admin/idp",
+        json={"providers": [_entry(issuer="https://split-a.example.com"), {**_keycloak_entry(), "issuer": "https://split-b.example.com"}], "migrate_issuers": True},
+        headers=_SAME_ORIGIN,
+    )
+    assert split_resp.status_code == 409 and split_resp.json()["error"] == "issuer_migration_conflict"
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        assert auth_db.find_account_identity(auth_conn, iss=old_g, sub="shared-sub") is not None
+    finally:
+        auth_conn.close()
+
+    # Shared old_issuer migrating both entries to the same new target deduplicates cleanly and writes one audit row.
+    dedup_resp = test_env.client.put(
+        "/api/admin/idp",
+        json={"providers": [_entry(issuer=shared_new), {**_keycloak_entry(), "issuer": shared_new}], "migrate_issuers": True},
+        headers=_SAME_ORIGIN,
+    )
+    assert dedup_resp.status_code == 200
+    assert dedup_resp.json() == {"ok": True, "count": 2, "migrated_identities": 1, "ended_sessions": 1, "cleared_grants": 0}
+    assert len(_audit_details(test_env, "idp.issuer_migrate")) == 1

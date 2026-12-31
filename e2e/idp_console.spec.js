@@ -507,4 +507,143 @@ test.describe.serial('External IdP console pages', () => {
     await admin.context.close();
     await context.close();
   });
+
+  test('04. proactive issuer migration via the 409 dialog preserves existing accounts without signup', async ({ browser }) => {
+    test.setTimeout(90_000);
+    const idp2 = await startMockIdp(PEOPLE);
+    const admin = await openPage(browser, adminState);
+    const alice = await openPage(browser);
+    try {
+      await admin.page.goto('/admin/idp', { waitUntil: 'domcontentloaded' });
+      const card = entryCard(admin.page, 'mock');
+      await expect(card.locator('[data-idp-linked]')).toHaveText('2');
+      await expect(admin.page.locator('#admin-idp-host [data-idp-orphaned]')).toHaveCount(0);
+
+      // Test 03 ran seedState('old-sessions'), so re-authenticate admin via the current IdP before saving.
+      idp.person = 'admin';
+      const modal = admin.page.locator('#console-reauth-modal');
+      expect((await editEntry(admin.page, 'mock', 'issuer', idp2.issuer)).status()).toBe(401);
+      await expect(modal).toBeVisible();
+      await stepUpThroughIdp(admin.page, modal, '/admin/idp');
+      await expect(modal).toBeHidden();
+
+      // Change the issuer URL to the second mock IdP (same sub values, new issuer URL).
+      expect((await editEntry(admin.page, 'mock', 'issuer', idp2.issuer)).status()).toBe(409);
+      const dialog = admin.page.locator('dialog[open]');
+      await expect(dialog).toBeVisible();
+      await expect(dialog).toContainText(idp.issuer);
+      await expect(dialog).toContainText(idp2.issuer);
+      await expectNoRawKeys(admin.page, 'dialog[open]');
+      const migrateToggle = dialog.locator('[data-idp-migrate-toggle]');
+      await expect(migrateToggle).toBeVisible();
+      await expect(migrateToggle).not.toBeChecked();
+      await migrateToggle.check();
+      await expect(migrateToggle).toBeChecked();
+
+      const migrateRes = await saveOf(admin.page, 'PUT', '/api/admin/idp', () => dialog.locator('.claire-dlg-foot button.claire-btn.danger').click());
+      expect(migrateRes.status()).toBe(200);
+      expect((await migrateRes.json()).migrated_identities).toBe(2);
+
+      await expect(dialog).toHaveCount(0);
+      await expect(admin.page.locator('#admin-idp-host [data-idp-orphaned]')).toHaveCount(0);
+      await expect(card).toContainText(idp2.issuer);
+      await expect(card.locator('[data-idp-linked]')).toHaveText('2');
+      await expect(card.locator('[data-idp-result]')).toHaveAttribute('data-state', 'ok');
+      await expect(admin.page.locator('#admin-idp-host [data-idp-status-checked]')).toHaveText('0');
+      await expect(admin.page.locator('#admin-idp-host [style]')).toHaveCount(0);
+      await expectNoRawKeys(admin.page, '#console-main');
+
+      // Set the client secret on the migrated entry.
+      await card.locator('form[data-idp-secret-form] input[name="client_secret"]').fill(SECRET);
+      expect((await saveOf(admin.page, 'PUT', '/api/admin/idp/mock/secret', () => card.locator('form[data-idp-secret-form] button[type="submit"]').click())).status()).toBe(200);
+
+      // Alice signs in through the new issuer directly into her existing account (not signup).
+      idp2.person = 'alice';
+      await alice.page.goto('/auth/oidc/mock/start', { waitUntil: 'domcontentloaded' });
+      await expect(alice.page).not.toHaveURL(/\/auth\/oidc\/signup$/);
+      await expectOwner(alice.page);
+      const meRes = await alice.context.request.get('/api/me');
+      expect(meRes.status()).toBe(200);
+      expect((await meRes.json()).username).toBe('aliceidp2');
+
+      // The fresh offline grant brings Alice back into the status check.
+      await admin.page.reload({ waitUntil: 'domcontentloaded' });
+      await expectStatusCheck(admin.page, 1);
+
+      expect(admin.errors).toEqual([]);
+      expect(alice.errors).toEqual([]);
+      adminState = await admin.context.storageState();
+    } finally {
+      await alice.context.close();
+      await admin.context.close();
+      await idp2.close();
+    }
+  });
+
+  test('05. orphaned issuer card recovers already-orphaned links without signup', async ({ browser }) => {
+    test.setTimeout(90_000);
+    const idp3 = await startMockIdp(PEOPLE);
+    const admin = await openPage(browser, adminState);
+    const alice = await openPage(browser);
+    try {
+      await admin.page.goto('/admin/idp', { waitUntil: 'domcontentloaded' });
+      const card = entryCard(admin.page, 'mock');
+      const oldIssuer = (await storedEntry(admin.context, 'mock')).entry.issuer;
+      await expect(card.locator('[data-idp-linked]')).toHaveText('2');
+
+      // Change the issuer URL while leaving the migrate toggle unchecked (orphan-only confirm).
+      expect((await editEntry(admin.page, 'mock', 'issuer', idp3.issuer)).status()).toBe(409);
+      const orphanDlg = admin.page.locator('dialog[open]');
+      await expect(orphanDlg).toBeVisible();
+      await expect(orphanDlg.locator('[data-idp-migrate-toggle]')).not.toBeChecked();
+      expect((await saveOf(admin.page, 'PUT', '/api/admin/idp', () => orphanDlg.locator('.claire-dlg-foot button.claire-btn.danger').click())).status()).toBe(200);
+
+      // The orphaned-issuer card appears as a top-level subcard with no nested cards or inline styles.
+      await expect(card.locator('[data-idp-linked]')).toHaveText('0');
+      const orphanCard = admin.page.locator('#admin-idp-host [data-idp-orphaned]');
+      await expect(orphanCard).toBeVisible();
+      await expect(orphanCard.locator('.console-subcard')).toHaveCount(0);
+      await expect(admin.page.locator('#admin-idp-host [style]')).toHaveCount(0);
+      await expectNoRawKeys(admin.page, '#console-main');
+
+      const orphanRow = orphanCard.locator(`[data-idp-orphan-row][data-orphan-issuer="${oldIssuer}"]`);
+      await expect(orphanRow).toBeVisible();
+      await orphanRow.locator('select[name="target_entry"]').selectOption('mock');
+      await orphanRow.locator('[data-idp-migrate-submit]').click();
+
+      const confirmDlg = admin.page.locator('dialog[open]');
+      await expect(confirmDlg).toBeVisible();
+      await expect(confirmDlg).toContainText(oldIssuer);
+      await expect(confirmDlg).toContainText(idp3.issuer);
+      await expectNoRawKeys(admin.page, 'dialog[open]');
+
+      const recoverRes = await saveOf(admin.page, 'POST', '/api/admin/idp/mock/migrate-issuer', () => confirmDlg.locator('.claire-dlg-foot button.claire-btn.pri').click());
+      expect(recoverRes.status()).toBe(200);
+      expect(await recoverRes.json()).toMatchObject({ ok: true, provider_id: 'mock', from_issuer: oldIssuer, to_issuer: idp3.issuer, migrated_identities: 2 });
+
+      await expect(orphanCard).toHaveCount(0);
+      await expect(card.locator('[data-idp-linked]')).toHaveText('2');
+      await expect(card.locator('[data-idp-result]')).toHaveAttribute('data-state', 'ok');
+      await expectNoRawKeys(admin.page, '#console-main');
+
+      // Set the client secret and verify Alice signs in through the recovered issuer without signup.
+      await card.locator('form[data-idp-secret-form] input[name="client_secret"]').fill(SECRET);
+      expect((await saveOf(admin.page, 'PUT', '/api/admin/idp/mock/secret', () => card.locator('form[data-idp-secret-form] button[type="submit"]').click())).status()).toBe(200);
+
+      idp3.person = 'alice';
+      await alice.page.goto('/auth/oidc/mock/start', { waitUntil: 'domcontentloaded' });
+      await expect(alice.page).not.toHaveURL(/\/auth\/oidc\/signup$/);
+      await expectOwner(alice.page);
+      const meRes = await alice.context.request.get('/api/me');
+      expect(meRes.status()).toBe(200);
+      expect((await meRes.json()).username).toBe('aliceidp2');
+
+      expect(admin.errors).toEqual([]);
+      expect(alice.errors).toEqual([]);
+    } finally {
+      await alice.context.close();
+      await admin.context.close();
+      await idp3.close();
+    }
+  });
 });

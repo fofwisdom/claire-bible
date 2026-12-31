@@ -37,7 +37,7 @@ from .store.vectors import probe_sqlite_vec
 
 
 EXECUTION_SURFACE_KEY = "CLAIRE_EXECUTION_SURFACE"
-ADVANCED_APPLY_SUBCOMMANDS: frozenset[str] = frozenset({"tbox-reconcile", "recanonicalize"})
+ADVANCED_APPLY_SUBCOMMANDS: frozenset[str] = frozenset({"tbox-reconcile", "recanonicalize", "idp-migrate-issuer"})
 ADVANCED_ALWAYS_SUBCOMMANDS: frozenset[str] = frozenset({"reextract"})
 
 
@@ -5471,6 +5471,227 @@ def cmd_reset_password(args) -> int:
     return 0
 
 
+def _idp_migrate_error(code: str, message: str, *, as_json: bool, extra: dict[str, Any] | None = None) -> int:
+    if as_json:
+        payload: dict[str, Any] = {"ok": False, "error": code, "message": message}
+        if extra:
+            payload.update(extra)
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        print(f"idp-migrate-issuer: {message}", file=sys.stderr)
+    return 1
+
+
+def _valid_cli_issuer_arg(value: str) -> bool:
+    if not value or len(value) > 512:
+        return False
+    return all(ord(ch) >= 0x20 and ord(ch) != 0x7F and not ch.isspace() for ch in value)
+
+
+def cmd_idp_migrate_issuer(args: Any) -> int:
+    """List orphaned IdP issuers or migrate linked identities to a configured OIDC entry (default: dry-run)."""
+    from .store import accounts as accounts_store
+    from .store import auth_db
+
+    s = get_settings()
+    as_json = bool(getattr(args, "json", False))
+    list_orphans = bool(getattr(args, "list_orphans", False))
+    raw_from_issuer = getattr(args, "from_issuer", None)
+    raw_to_entry = getattr(args, "to_entry", None)
+    apply = bool(getattr(args, "apply", False)) and not bool(getattr(args, "dry_run", False))
+
+    entries = auth_db.load_idp_providers(s.data_dir, include_secrets=False)
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(s.data_dir))
+    try:
+        if list_orphans:
+            if apply or raw_from_issuer is not None or raw_to_entry is not None:
+                return _idp_migrate_error(
+                    "invalid_request",
+                    "--list-orphans cannot be combined with --from-issuer, --to-entry, or --apply",
+                    as_json=as_json,
+                )
+            orphans = auth_db.orphaned_issuer_summaries(auth_conn, entries)
+            configured = [
+                {
+                    "id": entry.id,
+                    "display_name": entry.display_name,
+                    "issuer": entry.issuer,
+                    "enabled": bool(entry.enabled),
+                }
+                for entry in entries
+                if entry.type == "oidc"
+            ]
+            if as_json:
+                print(
+                    json.dumps(
+                        {
+                            "ok": True,
+                            "orphaned_issuers": orphans,
+                            "configured_entries": configured,
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                )
+            else:
+                if not orphans:
+                    print("Orphaned issuers: none")
+                else:
+                    print(f"Orphaned issuers ({len(orphans)}):")
+                    for item in orphans:
+                        provider_ids = ", ".join(item.get("provider_ids") or []) or "-"
+                        print(
+                            f"  {item['issuer']}  accounts={item['linked_accounts']}  "
+                            f"identities={item['identities']}  provider_ids={provider_ids}"
+                        )
+                if not configured:
+                    print("Configured OIDC entries: none")
+                else:
+                    print(f"Configured OIDC entries ({len(configured)}):")
+                    for item in configured:
+                        state = "enabled" if item["enabled"] else "disabled"
+                        print(f"  {item['id']} ({item['display_name']}, {state})  issuer={item['issuer']}")
+                if orphans and configured:
+                    hint = cli_surface_command(
+                        "idp-migrate-issuer",
+                        "--from-issuer",
+                        orphans[0]["issuer"],
+                        "--to-entry",
+                        configured[0]["id"],
+                    )
+                    print(f"Preview a migration with: {hint}")
+            return 0
+
+        from_issuer = str(raw_from_issuer or "").strip()
+        to_entry_id = str(raw_to_entry or "").strip()
+        if not from_issuer or not to_entry_id:
+            return _idp_migrate_error(
+                "invalid_request",
+                "pass --list-orphans, or pass both --from-issuer and --to-entry",
+                as_json=as_json,
+            )
+        if not _valid_cli_issuer_arg(from_issuer):
+            return _idp_migrate_error(
+                "invalid_issuer",
+                "--from-issuer must be a non-empty URL of at most 512 characters with no whitespace or control characters",
+                as_json=as_json,
+            )
+
+        target = next((entry for entry in entries if entry.id == to_entry_id), None)
+        if target is None or target.type != "oidc" or not target.issuer:
+            return _idp_migrate_error(
+                "entry_not_found",
+                f"configured OIDC IdP entry not found: {to_entry_id}",
+                as_json=as_json,
+            )
+
+        from_key = auth_db.issuer_key(from_issuer)
+        if not from_key:
+            return _idp_migrate_error("invalid_issuer", "invalid --from-issuer value", as_json=as_json)
+        if from_key == auth_db.served_issuer(target):
+            return _idp_migrate_error(
+                "same_issuer",
+                f"--from-issuer already matches target entry '{target.id}' ({target.issuer})",
+                as_json=as_json,
+            )
+        if any(auth_db.served_issuer(entry) == from_key for entry in entries):
+            return _idp_migrate_error(
+                "issuer_still_configured",
+                f"issuer is still served by a configured IdP entry: {from_issuer}",
+                as_json=as_json,
+            )
+
+        def _delete_sessions(nonces: list[str]) -> None:
+            conn = dbm.connect_existing(s.db_file)
+            try:
+                accounts_store.delete_sessions_by_nonce(conn, nonces)
+                conn.commit()
+            finally:
+                conn.close()
+
+        try:
+            result = auth_db.migrate_idp_issuer(
+                auth_conn,
+                from_issuer=from_issuer,
+                to_issuer=target.issuer,
+                target_provider_id=target.id,
+                delete_sessions=_delete_sessions if apply else None,
+                dry_run=not apply,
+            )
+        except auth_db.IdpIssuerMigrationConflictError as exc:
+            return _idp_migrate_error(
+                "issuer_migration_conflict",
+                f"migration aborted: {exc.conflict_count} conflicting subject(s) already linked under target issuer",
+                as_json=as_json,
+                extra={"conflict_count": exc.conflict_count},
+            )
+        except ValueError as exc:
+            return _idp_migrate_error(str(exc) or "invalid_request", f"migration rejected: {exc}", as_json=as_json)
+
+        if apply and result.migrated_identities > 0:
+            auth_db.record_admin_audit(
+                auth_conn,
+                actor_account_id=accounts_store.ADMIN_ACCOUNT_ID,
+                action="idp.issuer_migrate",
+                detail={
+                    "provider": target.id,
+                    "from_issuer": result.from_issuer,
+                    "to_issuer": result.to_issuer,
+                    "migrated_identities": result.migrated_identities,
+                    "affected_accounts": result.affected_accounts,
+                    "cleared_grants": result.cleared_grants,
+                    "updated_suspended_grants": result.updated_suspended_grants,
+                    "ended_sessions": result.ended_sessions,
+                    "via": "cli",
+                },
+            )
+    finally:
+        auth_conn.close()
+
+    if as_json:
+        print(
+            json.dumps(
+                {
+                    "ok": True,
+                    "dry_run": result.dry_run,
+                    "provider_id": result.provider_id,
+                    "from_issuer": result.from_issuer,
+                    "to_issuer": result.to_issuer,
+                    "migrated_identities": result.migrated_identities,
+                    "affected_accounts": result.affected_accounts,
+                    "cleared_grants": result.cleared_grants,
+                    "updated_suspended_grants": result.updated_suspended_grants,
+                    "ended_sessions": result.ended_sessions,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+    elif result.migrated_identities == 0:
+        print(f"idp-migrate-issuer: no linked identities found for issuer: {from_issuer}")
+    else:
+        apply_hint = cli_surface_command(
+            "idp-migrate-issuer",
+            "--from-issuer",
+            from_issuer,
+            "--to-entry",
+            target.id,
+            "--apply",
+            apply=True,
+        )
+        mode = "[applied]" if apply else f"[dry-run; use `{apply_hint}` to apply]"
+        print(
+            f"{mode} IdP issuer migration: provider={result.provider_id} "
+            f"from={result.from_issuer} to={result.to_issuer} "
+            f"migrated_identities={result.migrated_identities} "
+            f"affected_accounts={result.affected_accounts} "
+            f"cleared_grants={result.cleared_grants} "
+            f"updated_suspended_grants={result.updated_suspended_grants} "
+            f"ended_sessions={result.ended_sessions}"
+        )
+    return 0
+
+
 def _parse_reembed_target_space(raw_target: str, default_provider: str) -> tuple[str, str, int, str]:
     """Parse --target-space value (canonical space_id or model shorthand) into (provider, model, dim, space_id)."""
     from .extract.gemini_provider import classify_gemini_embed_model
@@ -7461,6 +7682,19 @@ def build_parser() -> argparse.ArgumentParser:
     prp.add_argument("--keep-sessions", action="store_true", help="do not revoke active auth_sessions or oauth_tokens")
     prp.add_argument("--json", action="store_true", help="output reset summary in JSON format")
     prp.set_defaults(func=cmd_reset_password)
+
+    pidp = sub.add_parser(
+        "idp-migrate-issuer",
+        help="list orphaned IdP issuers or migrate linked identities to a configured OIDC entry (default: dry-run)",
+        description="List orphaned IdP issuer URLs in auth.db or migrate linked account identities from an old issuer URL to a configured OIDC entry when the IdP keeps the same user sub values (default: dry-run; pass --apply to execute).",
+    )
+    pidp.add_argument("--list-orphans", action="store_true", help="list orphaned issuers in auth.db and configured OIDC entries (read-only)")
+    pidp.add_argument("--from-issuer", default=None, help="old issuer URL whose linked identities should be migrated")
+    pidp.add_argument("--to-entry", default=None, help="target configured OIDC IdP entry ID in idp_providers.json")
+    pidp.add_argument("--apply", action="store_true", help="execute the migration, end old IdP browser sessions, and write an admin_audit record (default: dry-run)")
+    pidp.add_argument("--dry-run", action="store_true", help="simulate the migration without modifying auth.db or claire.db (default)")
+    pidp.add_argument("--json", action="store_true", help="output result in JSON format")
+    pidp.set_defaults(func=cmd_idp_migrate_issuer)
 
     ptbox = sub.add_parser(
         "tbox-reconcile",

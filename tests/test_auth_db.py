@@ -996,3 +996,120 @@ def test_idp_account_grant_store(tmp_path):
         assert adb.get_idp_account_grant(conn, 8, secret_service=sec) is None
     finally:
         conn.close()
+
+
+def test_identity_lookup_and_login_trailing_slash_normalization(conn):
+    """Exact iss matches first, then the trailing-slash normalized sibling matches for lookup, login update, and unlink."""
+    adb.link_account_identity(conn, iss="https://ak.example.org/application/o/claire/", sub="sub-ak", account_id=1, provider_id="authentik", created_account=False)
+    adb.link_account_identity(conn, iss="https://kc.example.org/realms/claire", sub="sub-kc", account_id=1, provider_id="keycloak", created_account=False)
+    adb.set_password(conn, 1, "ValidPassphrase!123", username="owner")
+
+    found_ak = adb.find_account_identity(conn, iss="https://ak.example.org/application/o/claire", sub="sub-ak")
+    assert found_ak is not None and found_ak.account_id == 1 and found_ak.iss == "https://ak.example.org/application/o/claire/"
+    found_kc = adb.find_account_identity(conn, iss="https://kc.example.org/realms/claire/", sub="sub-kc")
+    assert found_kc is not None and found_kc.account_id == 1 and found_kc.iss == "https://kc.example.org/realms/claire"
+
+    adb.record_identity_login(conn, iss="https://ak.example.org/application/o/claire", sub="sub-ak", now=1234.0)
+    adb.record_identity_login(conn, iss="https://kc.example.org/realms/claire/", sub="sub-kc", now=5678.0)
+    assert adb.find_account_identity(conn, iss="https://ak.example.org/application/o/claire/", sub="sub-ak").last_login_at == 1234.0
+    assert adb.find_account_identity(conn, iss="https://kc.example.org/realms/claire", sub="sub-kc").last_login_at == 5678.0
+
+    assert adb.unlink_account_identity(conn, account_id=1, provider_id="authentik", iss="https://ak.example.org/application/o/claire", sub="sub-ak") is True
+    assert adb.find_account_identity(conn, iss="https://ak.example.org/application/o/claire/", sub="sub-ak") is None
+
+
+def test_orphaned_issuer_summaries(conn):
+    """Summaries group by issuer_key and exclude issuers currently served by configured entries."""
+    adb.link_account_identity(conn, iss="https://old-kc.example.org/realms/a", sub="s1", account_id=1, provider_id="kc-old", created_account=True)
+    adb.link_account_identity(conn, iss="https://old-kc.example.org/realms/a/", sub="s2", account_id=2, provider_id="keycloak", created_account=False)
+    adb.link_account_identity(conn, iss="https://old-kc.example.org/realms/a", sub="s3", account_id=2, provider_id="keycloak", created_account=False)
+    adb.link_account_identity(conn, iss="https://active.example.org/realms/a/", sub="s4", account_id=3, provider_id="active", created_account=False)
+
+    entries = [adb.IdpProviderMeta(id="active", type="oidc", display_name="Active", client_id="c", issuer="https://active.example.org/realms/a")]
+    assert adb.orphaned_issuer_summaries(conn, entries) == [
+        {"issuer": "https://old-kc.example.org/realms/a", "linked_accounts": 2, "identities": 3, "provider_ids": ["kc-old", "keycloak"]},
+    ]
+
+
+def test_migrate_idp_issuer_dry_run_apply_and_conflict(tmp_path):
+    """Migration updates identities, clears active grants, preserves suspended grants, ends sessions, and rolls back on conflict."""
+    from claire.store.secrets import SecretService
+
+    sec = SecretService(key_path=tmp_path / "auth" / "master.key")
+    conn = adb.connect_auth_db(adb.auth_db_path(tmp_path))
+    try:
+        old_iss = "https://old-id.example.org/realms/claire"
+        new_iss = "https://new-id.example.org/realms/claire"
+
+        # Two accounts on old issuer (account 1 has active grant; account 2 is suspended by IdP).
+        adb.link_account_identity(conn, iss=old_iss, sub="sub-1", account_id=1, provider_id="old-kc", created_account=True, now=10.0)
+        adb.record_identity_login(conn, iss=old_iss, sub="sub-1", now=20.0)
+        adb.link_account_identity(conn, iss=old_iss + "/", sub="sub-2", account_id=2, provider_id="old-kc", created_account=True, now=30.0)
+        adb.store_idp_account_grant(conn, account_id=1, provider_id="old-kc", iss=old_iss, sub="sub-1", token="active-rt", secret_service=sec, now=40.0)
+        adb.record_idp_grant_check(conn, 1, "ok", now=41.0)
+        adb.store_idp_account_grant(conn, account_id=2, provider_id="old-kc", iss=old_iss + "/", sub="sub-2", token="susp-rt", secret_service=sec, now=50.0)
+        adb.record_idp_grant_check(conn, 2, "invalid_grant", now=51.0)
+        adb.set_idp_grant_suspended(conn, 2, 52.0)
+        adb.record_idp_session(conn, session_nonce="sha256:n1", account_id=1, provider_id="old-kc", iss=old_iss, sub="sub-1", sid="sid1", id_token="id1", expires_at=9999999999.0)
+        adb.record_idp_session(conn, session_nonce="sha256:n2", account_id=2, provider_id="old-kc", iss=old_iss + "/", sub="sub-2", sid="sid2", id_token="id2", expires_at=9999999999.0)
+
+        with pytest.raises(ValueError, match="invalid_issuer"):
+            adb.migrate_idp_issuer(conn, from_issuer="", to_issuer=new_iss, target_provider_id="new-kc")
+        with pytest.raises(ValueError, match="same_issuer"):
+            adb.migrate_idp_issuer(conn, from_issuer=old_iss, to_issuer=old_iss + "/", target_provider_id="new-kc")
+
+        empty = adb.migrate_idp_issuer(conn, from_issuer="https://none.example.org", to_issuer=new_iss, target_provider_id="new-kc")
+        assert empty.migrated_identities == 0 and empty.affected_accounts == 0
+
+        # Dry-run reports exact counts without mutating DB or calling delete_sessions.
+        deleted_batches: list[list[str]] = []
+        dry = adb.migrate_idp_issuer(conn, from_issuer=old_iss, to_issuer=new_iss, target_provider_id="new-kc", delete_sessions=deleted_batches.append, dry_run=True)
+        assert dry == adb.IdpIssuerMigrationResult(
+            from_issuer=old_iss,
+            to_issuer=new_iss,
+            provider_id="new-kc",
+            migrated_identities=2,
+            affected_accounts=2,
+            cleared_grants=1,
+            updated_suspended_grants=1,
+            ended_sessions=2,
+            dry_run=True,
+        )
+        assert deleted_batches == []
+        assert adb.find_account_identity(conn, iss=old_iss, sub="sub-1") is not None
+
+        # Conflict check aborts atomically before any update.
+        adb.link_account_identity(conn, iss=new_iss + "/", sub="sub-2", account_id=99, provider_id="new-kc", created_account=False)
+        with pytest.raises(adb.IdpIssuerMigrationConflictError) as exc_info:
+            adb.migrate_idp_issuer(conn, from_issuer=old_iss, to_issuer=new_iss, target_provider_id="new-kc", delete_sessions=deleted_batches.append, dry_run=False)
+        assert exc_info.value.conflict_count == 1
+        assert exc_info.value.conflicts == ({"sub": "sub-2", "account_id": 2, "existing_account_id": 99},)
+        assert deleted_batches == []
+        assert adb.find_account_identity(conn, iss=old_iss, sub="sub-1") is not None
+        assert adb.get_idp_account_grant(conn, 1, secret_service=sec) is not None
+        assert adb.get_idp_session(conn, "sha256:n1") is not None
+        conn.execute("DELETE FROM account_identities WHERE iss = ? AND sub = ?", (new_iss + "/", "sub-2"))
+        conn.commit()
+
+        # Apply migrates identities, deletes active grant, repoints suspended grant, and ends sessions.
+        applied = adb.migrate_idp_issuer(conn, from_issuer=old_iss, to_issuer=new_iss, target_provider_id="new-kc", delete_sessions=deleted_batches.append, dry_run=False)
+        assert applied.dry_run is False
+        assert applied.migrated_identities == 2
+        assert applied.affected_accounts == 2
+        assert applied.cleared_grants == 1
+        assert applied.updated_suspended_grants == 1
+        assert applied.ended_sessions == 2
+        assert len(deleted_batches) == 1 and sorted(deleted_batches[0]) == ["sha256:n1", "sha256:n2"]
+
+        id1 = adb.find_account_identity(conn, iss=new_iss, sub="sub-1")
+        assert id1 is not None and (id1.iss, id1.provider_id, id1.account_id, id1.linked_at, id1.last_login_at, id1.created_account) == (new_iss, "new-kc", 1, 10.0, 20.0, True)
+        id2 = adb.find_account_identity(conn, iss=new_iss, sub="sub-2")
+        assert id2 is not None and (id2.iss, id2.provider_id, id2.account_id, id2.linked_at, id2.created_account) == (new_iss, "new-kc", 2, 30.0, True)
+
+        assert adb.get_idp_account_grant(conn, 1, secret_service=sec) is None
+        grant2 = adb.get_idp_account_grant(conn, 2, secret_service=sec)
+        assert grant2 is not None and grant2.iss == new_iss and grant2.provider_id == "new-kc" and grant2.last_check_result is None and grant2.suspended_by_idp_at == 52.0
+        assert adb.get_idp_session(conn, "sha256:n1") is None
+        assert adb.get_idp_session(conn, "sha256:n2") is None
+    finally:
+        conn.close()

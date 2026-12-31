@@ -1699,13 +1699,13 @@ def _identity_record(row: sqlite3.Row) -> AccountIdentityRecord:
     )
 
 
-def find_account_identity(
+def _find_identity_row(
     conn: sqlite3.Connection,
     *,
     iss: str,
     sub: str,
-) -> AccountIdentityRecord | None:
-    """(iss, sub)로 연결된 계정 신원을 조회한다."""
+) -> sqlite3.Row | None:
+    """Find an identity row by exact iss first, then by its trailing-slash sibling."""
     row = conn.execute(
         """
         SELECT iss, sub, account_id, provider_id, linked_at, last_login_at, created_account
@@ -1713,6 +1713,34 @@ def find_account_identity(
         """,
         (iss, sub),
     ).fetchone()
+    if row is not None:
+        return row
+    key = issuer_key(iss)
+    if not key:
+        return None
+    for candidate in (key, f"{key}/"):
+        if candidate == iss:
+            continue
+        row = conn.execute(
+            """
+            SELECT iss, sub, account_id, provider_id, linked_at, last_login_at, created_account
+            FROM account_identities WHERE iss = ? AND sub = ?
+            """,
+            (candidate, sub),
+        ).fetchone()
+        if row is not None:
+            return row
+    return None
+
+
+def find_account_identity(
+    conn: sqlite3.Connection,
+    *,
+    iss: str,
+    sub: str,
+) -> AccountIdentityRecord | None:
+    """Return the linked account identity for (iss, sub), matching exact iss first or its trailing-slash sibling."""
+    row = _find_identity_row(conn, iss=iss, sub=sub)
     if row is None:
         return None
     return _identity_record(row)
@@ -1958,6 +1986,185 @@ def linked_account_ids_by_issuer(conn: sqlite3.Connection) -> dict[str, set[int]
     return accounts
 
 
+def orphaned_issuer_summaries(conn: sqlite3.Connection, entries: list["IdpProviderMeta"]) -> list[dict[str, Any]]:
+    """Summarize stored identities whose issuer key is not served by any configured IdP entry."""
+    active_keys = {served_issuer(entry) for entry in entries}
+    groups: dict[str, dict[str, Any]] = {}
+    for row in conn.execute("SELECT iss, account_id, provider_id FROM account_identities"):
+        stored_iss = str(row[0])
+        key = issuer_key(stored_iss)
+        if key in active_keys:
+            continue
+        group = groups.get(key)
+        if group is None:
+            group = {"issuers": set(), "accounts": set(), "identities": 0, "provider_ids": set()}
+            groups[key] = group
+        group["issuers"].add(stored_iss)
+        group["accounts"].add(int(row[1]))
+        group["identities"] += 1
+        group["provider_ids"].add(str(row[2]))
+    summaries = [
+        {
+            "issuer": sorted(group["issuers"])[0],
+            "linked_accounts": len(group["accounts"]),
+            "identities": group["identities"],
+            "provider_ids": sorted(group["provider_ids"]),
+        }
+        for group in groups.values()
+    ]
+    summaries.sort(key=lambda item: item["issuer"])
+    return summaries
+
+
+class IdpIssuerMigrationConflictError(ValueError):
+    """Raised when migrating an IdP issuer would collide with an existing identity at the target issuer."""
+
+    def __init__(self, conflicts: list[dict[str, Any]] | tuple[dict[str, Any], ...]) -> None:
+        self.conflicts: tuple[dict[str, Any], ...] = tuple(conflicts)
+        self.conflict_count: int = len(self.conflicts)
+        super().__init__(f"issuer_migration_conflict: {self.conflict_count} conflicting identity row(s)")
+
+
+@dataclass(frozen=True, slots=True)
+class IdpIssuerMigrationResult:
+    from_issuer: str
+    to_issuer: str
+    provider_id: str
+    migrated_identities: int
+    affected_accounts: int
+    cleared_grants: int
+    updated_suspended_grants: int
+    ended_sessions: int
+    dry_run: bool
+
+
+def migrate_idp_issuer(
+    conn: sqlite3.Connection,
+    *,
+    from_issuer: str,
+    to_issuer: str,
+    target_provider_id: str,
+    delete_sessions: Callable[[list[str]], None] | None = None,
+    dry_run: bool = False,
+    now: float | None = None,
+) -> IdpIssuerMigrationResult:
+    """Repoint identities, suspended grants, and sessions from `from_issuer` to `to_issuer` for the same IdP."""
+    _ = now
+    src = from_issuer.strip()
+    dst = to_issuer.strip()
+    from_key = issuer_key(src)
+    to_key = issuer_key(dst)
+    if not from_key or not to_key:
+        raise ValueError("invalid_issuer")
+    if from_key == to_key:
+        raise ValueError("same_issuer")
+
+    nested = conn.in_transaction
+    if not dry_run and not nested:
+        conn.execute("BEGIN IMMEDIATE")
+    try:
+        all_identities = conn.execute("SELECT iss, sub, account_id FROM account_identities").fetchall()
+        source_rows: list[tuple[str, str, int]] = []
+        target_by_sub: dict[str, int] = {}
+        for row in all_identities:
+            row_iss = str(row["iss"])
+            row_sub = str(row["sub"])
+            row_account_id = int(row["account_id"])
+            row_key = issuer_key(row_iss)
+            if row_key == from_key:
+                source_rows.append((row_iss, row_sub, row_account_id))
+            elif row_key == to_key:
+                target_by_sub[row_sub] = row_account_id
+
+        if not source_rows:
+            if not dry_run and not nested and conn.in_transaction:
+                conn.rollback()
+            return IdpIssuerMigrationResult(
+                from_issuer=src,
+                to_issuer=dst,
+                provider_id=target_provider_id,
+                migrated_identities=0,
+                affected_accounts=0,
+                cleared_grants=0,
+                updated_suspended_grants=0,
+                ended_sessions=0,
+                dry_run=dry_run,
+            )
+
+        conflicts: list[dict[str, Any]] = []
+        seen_src_subs: dict[str, int] = {}
+        for _row_iss, row_sub, row_account_id in source_rows:
+            if row_sub in target_by_sub:
+                conflicts.append({"sub": row_sub, "account_id": row_account_id, "existing_account_id": target_by_sub[row_sub]})
+            elif row_sub in seen_src_subs:
+                conflicts.append({"sub": row_sub, "account_id": row_account_id, "existing_account_id": seen_src_subs[row_sub]})
+            else:
+                seen_src_subs[row_sub] = row_account_id
+        if conflicts:
+            if not dry_run and not nested and conn.in_transaction:
+                conn.rollback()
+            raise IdpIssuerMigrationConflictError(conflicts)
+
+        session_nonces = [
+            str(row["session_nonce"])
+            for row in conn.execute("SELECT session_nonce, iss FROM idp_sessions")
+            if issuer_key(str(row["iss"])) == from_key
+        ]
+
+        clear_grant_accounts: list[int] = []
+        update_grant_accounts: list[int] = []
+        for row in conn.execute("SELECT account_id, iss, suspended_by_idp_at FROM idp_account_grants"):
+            if issuer_key(str(row["iss"])) != from_key:
+                continue
+            if row["suspended_by_idp_at"] is None:
+                clear_grant_accounts.append(int(row["account_id"]))
+            else:
+                update_grant_accounts.append(int(row["account_id"]))
+
+        result = IdpIssuerMigrationResult(
+            from_issuer=src,
+            to_issuer=dst,
+            provider_id=target_provider_id,
+            migrated_identities=len(source_rows),
+            affected_accounts=len({account_id for _row_iss, _row_sub, account_id in source_rows}),
+            cleared_grants=len(clear_grant_accounts),
+            updated_suspended_grants=len(update_grant_accounts),
+            ended_sessions=len(session_nonces),
+            dry_run=dry_run,
+        )
+        if dry_run:
+            return result
+
+        conn.executemany(
+            "UPDATE account_identities SET iss = ?, provider_id = ? WHERE iss = ? AND sub = ?",
+            [(dst, target_provider_id, row_iss, row_sub) for row_iss, row_sub, _account_id in source_rows],
+        )
+        if clear_grant_accounts:
+            conn.executemany(
+                "DELETE FROM idp_account_grants WHERE account_id = ?",
+                [(account_id,) for account_id in clear_grant_accounts],
+            )
+        if update_grant_accounts:
+            conn.executemany(
+                "UPDATE idp_account_grants SET iss = ?, provider_id = ?, last_check_result = NULL WHERE account_id = ?",
+                [(dst, target_provider_id, account_id) for account_id in update_grant_accounts],
+            )
+        if session_nonces:
+            if delete_sessions is not None:
+                delete_sessions(session_nonces)
+            conn.executemany(
+                "DELETE FROM idp_sessions WHERE session_nonce = ?",
+                [(nonce,) for nonce in session_nonces],
+            )
+        if not nested:
+            conn.commit()
+        return result
+    except BaseException:
+        if not dry_run and not nested and conn.in_transaction:
+            conn.rollback()
+        raise
+
+
 @dataclass(frozen=True, slots=True)
 class IdpSessionRecord:
     """The IdP side of one browser session that came from a sign-in through an IdP entry (completion design XA7)."""
@@ -2139,13 +2346,25 @@ def record_identity_login(
     sub: str,
     now: float | None = None,
 ) -> None:
-    """외부 신원의 마지막 로그인 시각을 기록한다."""
+    """Record the last login time for (iss, sub), matching exact iss first or its trailing-slash sibling."""
     ts = time.time() if now is None else now
     with conn:
-        conn.execute(
+        cur = conn.execute(
             "UPDATE account_identities SET last_login_at = ? WHERE iss = ? AND sub = ?",
             (ts, iss, sub),
         )
+        if cur.rowcount == 0:
+            key = issuer_key(iss)
+            if key:
+                for candidate in (key, f"{key}/"):
+                    if candidate == iss:
+                        continue
+                    cur = conn.execute(
+                        "UPDATE account_identities SET last_login_at = ? WHERE iss = ? AND sub = ?",
+                        (ts, candidate, sub),
+                    )
+                    if cur.rowcount > 0:
+                        break
 
 
 def unlink_account_identity(
@@ -2156,7 +2375,7 @@ def unlink_account_identity(
     iss: str,
     sub: str,
 ) -> bool:
-    """신원 연결을 해제한다. 비밀번호도 없고 다른 신원도 없으면 IdentityUnlinkForbiddenError를 발생시킨다."""
+    """Unlink an identity, matching exact iss first or its trailing-slash sibling. Raises IdentityUnlinkForbiddenError if no other credential remains."""
     has_pw = has_password(conn, account_id)
     identities = list_account_identities(conn, account_id=account_id)
     if not has_pw and len(identities) <= 1:
@@ -2170,6 +2389,21 @@ def unlink_account_identity(
             """,
             (account_id, provider_id, iss, sub),
         )
+        if cur.rowcount == 0:
+            key = issuer_key(iss)
+            if key:
+                for candidate in (key, f"{key}/"):
+                    if candidate == iss:
+                        continue
+                    cur = conn.execute(
+                        """
+                        DELETE FROM account_identities
+                        WHERE account_id = ? AND provider_id = ? AND iss = ? AND sub = ?
+                        """,
+                        (account_id, provider_id, candidate, sub),
+                    )
+                    if cur.rowcount > 0:
+                        break
         # The grant of the status check belongs to the origin link (XA13): an account with no origin link is not an account of the IdP now.
         conn.execute("DELETE FROM idp_account_grants WHERE account_id = ? AND NOT EXISTS (SELECT 1 FROM account_identities WHERE account_id = ? AND created_account = 1)", (account_id, account_id))
     return cur.rowcount > 0
