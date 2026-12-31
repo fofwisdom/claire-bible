@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import os
+import ssl
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -533,6 +534,7 @@ async def test_oidc_transient_http_client_disables_env_proxy_and_redirects(monke
     for kwargs in captured_kwargs:
         assert kwargs["trust_env"] is False
         assert kwargs["follow_redirects"] is False
+        assert isinstance(kwargs["verify"], ssl.SSLContext)
 
 
 def test_syndication_link_preview_rate_limits_per_account(tmp_path: Path) -> None:

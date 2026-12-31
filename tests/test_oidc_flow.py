@@ -2209,6 +2209,8 @@ def test_account_from_a_trusted_idp_has_no_usable_password(test_env):
 
 def test_admin_idp_entry_check(test_env, monkeypatch):
     """XI12 (XG5): the check reads the discovery document and the JWKS of the IdP now and reports what Claire needs. The answer holds no text of the IdP error."""
+    import ssl
+
     import httpx
 
     from claire.api.accounts_routes import idp as idp_routes
@@ -2235,7 +2237,10 @@ def test_admin_idp_entry_check(test_env, monkeypatch):
     real_client = httpx.AsyncClient
 
     def fake_client(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
-        assert kwargs.get("timeout") == idp_routes.IDP_CHECK_TIMEOUT_SECONDS and kwargs.get("follow_redirects") is False
+        assert kwargs.get("timeout") == idp_routes.IDP_CHECK_TIMEOUT_SECONDS
+        assert kwargs.get("trust_env") is False
+        assert kwargs.get("follow_redirects") is False
+        assert isinstance(kwargs.get("verify"), ssl.SSLContext)
         return real_client(transport=httpx.MockTransport(handler))
 
     monkeypatch.setattr(idp_routes.httpx, "AsyncClient", fake_client)

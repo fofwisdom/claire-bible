@@ -12,7 +12,9 @@ import hmac
 import json
 import logging
 import math
+import os
 import secrets
+import ssl
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -190,6 +192,15 @@ def _safe_url_for_log(url: str) -> str:
     return f"{parts.scheme}://{netloc}{parts.path}" if parts.scheme else parts.path
 
 
+def oidc_ssl_context() -> ssl.SSLContext:
+    """Build a TLS context that uses SSL_CERT_FILE, SSL_CERT_DIR, or the system trust store while httpx trust_env=False blocks ambient proxy variables."""
+    cafile = os.environ.get("SSL_CERT_FILE") or None
+    capath = os.environ.get("SSL_CERT_DIR") or None
+    if cafile or capath:
+        return ssl.create_default_context(cafile=cafile, capath=capath)
+    return ssl.create_default_context()
+
+
 class OidcClient:
     """OpenID Connect client for authorization, token exchange, and token verification."""
 
@@ -212,7 +223,7 @@ class OidcClient:
         """Execute an HTTP GET request using the configured client or a transient client."""
         if self._http_client is not None:
             return await self._http_client.get(url, headers=headers)
-        async with httpx.AsyncClient(timeout=10.0, trust_env=False, follow_redirects=False) as client:
+        async with httpx.AsyncClient(timeout=10.0, trust_env=False, follow_redirects=False, verify=oidc_ssl_context()) as client:
             return await client.get(url, headers=headers)
 
     async def _post(
@@ -224,7 +235,7 @@ class OidcClient:
         """Execute an HTTP POST request using the configured client or a transient client."""
         if self._http_client is not None:
             return await self._http_client.post(url, data=data, headers=headers)
-        async with httpx.AsyncClient(timeout=10.0, trust_env=False, follow_redirects=False) as client:
+        async with httpx.AsyncClient(timeout=10.0, trust_env=False, follow_redirects=False, verify=oidc_ssl_context()) as client:
             return await client.post(url, data=data, headers=headers)
 
     async def get_discovery_doc(self) -> dict[str, Any]:

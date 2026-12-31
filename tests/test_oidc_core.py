@@ -714,3 +714,127 @@ async def test_refresh_token_check_tells_a_refused_grant_from_other_failures() -
         with pytest.raises(OidcTokenError) as caught:
             await oidc.refresh("rt-2")
         assert not isinstance(caught.value, OidcInvalidGrantError) and caught.value.code == code
+
+
+@pytest.mark.asyncio
+async def test_oidc_client_and_check_honor_custom_ca_without_env_proxy(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Custom CA certificates configured via SSL_CERT_FILE must work for both OidcClient and check_idp_entry while ambient HTTPS_PROXY stays ignored."""
+    import datetime
+    import ipaddress
+    import ssl
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    import certifi
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.x509.oid import NameOID
+
+    from claire.api.accounts_routes.idp import check_idp_entry
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    ca_key = ec.generate_private_key(ec.SECP256R1())
+    ca_subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Claire Test OIDC CA")])
+    ca_cert = (
+        x509.CertificateBuilder()
+        .subject_name(ca_subject)
+        .issuer_name(ca_subject)
+        .public_key(ca_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(minutes=5))
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .add_extension(x509.KeyUsage(digital_signature=False, content_commitment=False, key_encipherment=False, data_encipherment=False, key_agreement=False, key_cert_sign=True, crl_sign=True, encipher_only=False, decipher_only=False), critical=True)
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()), critical=False)
+        .sign(ca_key, hashes.SHA256())
+    )
+
+    server_key = ec.generate_private_key(ec.SECP256R1())
+    server_subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "127.0.0.1")])
+    server_cert = (
+        x509.CertificateBuilder()
+        .subject_name(server_subject)
+        .issuer_name(ca_subject)
+        .public_key(server_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(minutes=5))
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.IPv4Address("127.0.0.1"))]), critical=False)
+        .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False)
+        .sign(ca_key, hashes.SHA256())
+    )
+
+    ca_path = tmp_path / "ca.crt"
+    cert_path = tmp_path / "server.crt"
+    key_path = tmp_path / "server.key"
+    ca_path.write_bytes(ca_cert.public_bytes(serialization.Encoding.PEM))
+    cert_path.write_bytes(server_cert.public_bytes(serialization.Encoding.PEM))
+    key_path.write_bytes(server_key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+
+    jwks_body = json.dumps({"keys": [_rsa_to_jwk(rsa.generate_private_key(public_exponent=65537, key_size=2048).public_key())]}).encode("utf-8")
+    issuer_holder: dict[str, str] = {}
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            issuer = issuer_holder["issuer"]
+            if self.path == "/.well-known/openid-configuration":
+                payload = json.dumps({
+                    "issuer": issuer,
+                    "authorization_endpoint": f"{issuer}/auth",
+                    "token_endpoint": f"{issuer}/token",
+                    "jwks_uri": f"{issuer}/jwks",
+                }).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
+            if self.path == "/jwks":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(jwks_body)))
+                self.end_headers()
+                self.wfile.write(jwks_body)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ssl_ctx.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
+    server.socket = ssl_ctx.wrap_socket(server.socket, server_side=True)
+    port = server.server_address[1]
+    issuer_holder["issuer"] = f"https://127.0.0.1:{port}"
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        provider = IdpProviderMeta(id="private-ca", type="oidc", display_name="Private CA IdP", client_id="claire", issuer=issuer_holder["issuer"])
+        monkeypatch.setenv("SSL_CERT_FILE", str(ca_path))
+        monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+        monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+        monkeypatch.setenv("https_proxy", "http://127.0.0.1:1")
+
+        client = OidcClient(provider=provider, client_secret="secret")
+        discovery = await client.get_discovery_doc()
+        assert discovery["issuer"] == issuer_holder["issuer"]
+        jwks = await client.get_jwks()
+        assert len(jwks["keys"]) == 1
+
+        report = await check_idp_entry(provider, environment="production")
+        assert report["discovery"] == {"reachable": True, "error": None}
+        assert report["jwks"]["reachable"] is True
+        assert report["issuer"]["match"] is True
+
+        monkeypatch.setenv("SSL_CERT_FILE", certifi.where())
+        untrusted_client = OidcClient(provider=provider, client_secret="secret")
+        with pytest.raises(OidcDiscoveryError):
+            await untrusted_client.get_discovery_doc()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5.0)

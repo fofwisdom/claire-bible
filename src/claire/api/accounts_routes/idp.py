@@ -62,6 +62,7 @@ from ..oidc import (
     OidcUnsupportedAlgorithmError,
     OidcVerificationError,
     generate_pkce_pair,
+    oidc_ssl_context,
 )
 from ...i18n import t
 from .common import (
@@ -621,7 +622,7 @@ async def check_idp_entry(entry: IdpProviderMeta, *, environment: str) -> dict[s
             return None, "not_json"
         return (data, None) if isinstance(data, dict) else (None, "not_json")
 
-    async with httpx.AsyncClient(timeout=IDP_CHECK_TIMEOUT_SECONDS, follow_redirects=False) as client:
+    async with httpx.AsyncClient(timeout=IDP_CHECK_TIMEOUT_SECONDS, trust_env=False, follow_redirects=False, verify=oidc_ssl_context()) as client:
         doc, error = await _get_json(client, f"{configured}/.well-known/openid-configuration")
         if doc is None:
             report["discovery"] = {"reachable": False, "error": error}
