@@ -89,7 +89,7 @@ def _put_key(world: SimpleNamespace, *, status: provider_keys.KeyStatus, model: 
 def test_account_view_source_models_and_limits_follow_the_key_and_the_tier(tmp_path: Path) -> None:
     world = _world(tmp_path, gemini_key="AIzaServerKey1234567890abcdef")
 
-    # No key, server tier "none": no API; the jobs do no AI work and the ingests wait for the agent client.
+    # No key, server tier "none": no API; the jobs do no AI work and the ingests wait for the agent plugin.
     none = describe_account_providers(world.settings, account_id=2)
     assert none["source"] == "none"
     assert all(not row["available"] for row in none["slots"])
@@ -135,7 +135,7 @@ def test_server_view_shows_the_default_stt_model_and_the_problem_of_a_missing_ke
     view = describe_server_providers(world.settings)
     assert view["stt"]["model"] == "gemini-transcribe-live-1"
     assert "no_api_key" in view["problems"]
-    assert [row["slot"] for row in view["slots"]] == ["extract_graph", "summarize", "render_detail", "entity_judge", "relation_judge", "classify", "research"]
+    assert [row["slot"] for row in view["slots"]] == ["extract_graph", "summarize", "render_detail", "entity_judge", "relation_judge", "classify", "research", "plugin_review"]
 
 
 def test_providers_patch_saves_each_part_and_refuses_what_does_not_apply(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

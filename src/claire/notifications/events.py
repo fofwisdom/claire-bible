@@ -228,7 +228,7 @@ def _kb_owner(conn: sqlite3.Connection, kb_id: int) -> int | None:
 
 @_event
 def agent_source_staged(db_file: Path | str, *, kb_id: int) -> None:
-    """A source of a personal knowledge base is staged and waits for an agent client. The caller is a path where a person, a feed, or the Telegram bot started the ingest; an agent that stages its own source needs no notification."""
+    """A source of a personal knowledge base is staged and waits for an agent plugin. The caller is a path where a person, a feed, or the Telegram bot started the ingest; an agent that stages its own source needs no notification."""
     conn = _open(db_file)
     try:
         owner = _kb_owner(conn, kb_id)

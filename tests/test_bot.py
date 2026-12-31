@@ -1868,7 +1868,7 @@ async def test_on_ingest_and_on_message_rendition_flags(tmp_path: Path, monkeypa
     assert rendition_calls[1]["templates"] == ["concise"]
     assert rendition_calls[1]["kb_id"] == t1.id
 
-    # 4. Staged ingest (--agent-client) threads extraction_mode="client" and attaches no rd: buttons.
+    # 4. Staged ingest (--agent-plugin) threads extraction_mode="client" and attaches no rd: buttons.
     monkeypatch.setattr("claire.telegram.bot.AccountThemeScope._owned", lambda self, theme: getattr(theme, "account_id", dbm.ADMIN_ACCOUNT_ID) == self.account_id)
     monkeypatch.setattr(
         "claire.ingest.service.IngestService.ingest",
@@ -1891,7 +1891,7 @@ async def test_on_ingest_and_on_message_rendition_flags(tmp_path: Path, monkeypa
     update_staged.message = msg_staged
     update_staged.update_id = 5004
     ctx_staged = MagicMock()
-    ctx_staged.args = ["https://example.com/rd-staged", "--agent-client", "--rendition", "concise"]
+    ctx_staged.args = ["https://example.com/rd-staged", "--agent-plugin", "--rendition", "concise"]
     await handlers["on_ingest"](update_staged, ctx_staged)
     assert rendition_calls[-1]["extraction_mode"] == "client"
     assert "Concise (queued)" in status_staged.edit_text.call_args[0][0]

@@ -1,6 +1,6 @@
 """claire.db version 83 (EXTRACTION_PATH_PARITY_DESIGN.md Section 11.1, owner decision ``PO9`` option C, unit ``PP3``): the table ``client_judgement_requests`` records the judgement request ids that the server issued for one claim of a staged document. The rows of a claim go when the claim ends.
 
-The tests use the store functions of the claim lifecycle (``claim_staged_document``, ``mark_document_extraction_status``, ``update_document_content``) and the helpers of v83 (I/O of the module interface that the agent client path calls).
+The tests use the store functions of the claim lifecycle (``claim_staged_document``, ``mark_document_extraction_status``, ``update_document_content``) and the helpers of v83 (I/O of the module interface that the agent plugin path calls).
 """
 
 from __future__ import annotations

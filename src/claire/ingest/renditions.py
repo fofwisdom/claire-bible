@@ -131,7 +131,7 @@ def run_ingest_renditions(
 ) -> list[dict[str, str]]:
     """The additional renditions after the ingest made the document and its 대표 정리본: one item ``{"template", "state", "error"}`` for each template.
 
-    With the server API (``provider``) they run synchronously (reusing any pre-created ``rendition_jobs`` rows when present so failures persist). With an agent client (``client``) they go into the staged task (state ``queued``), and the client writes them with the extraction. An ingest without a document gives ``failed`` with ``no_document``.
+    With the server API (``provider``) they run synchronously (reusing any pre-created ``rendition_jobs`` rows when present so failures persist). With an agent plugin (``client``) they go into the staged task (state ``queued``), and the client writes them with the extraction. An ingest without a document gives ``failed`` with ``no_document``.
     """
     if not templates:
         return []

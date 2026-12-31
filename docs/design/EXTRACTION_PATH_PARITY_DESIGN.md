@@ -4,10 +4,10 @@
 - **Implementation**: [`EXTRACTION.md`](../implementation/EXTRACTION.md) (§9), [`API_AND_MCP_GUIDE.md`](../implementation/API_AND_MCP_GUIDE.md) (§2.8, §3.2), [`API_HTTP_CONTRACT.md`](../implementation/API_HTTP_CONTRACT.md), [`GRAPH_BUNDLE_REVIEW.md`](../implementation/GRAPH_BUNDLE_REVIEW.md), [`SCHEMA_VERSIONING.md`](../implementation/SCHEMA_VERSIONING.md) (`v82`–`v83`), [`AGENTS.md`](../../AGENTS.md).
 - **Date**: 2026-12-11 (revised 2026-12-11 after design review: `D8` reclassified as deterministic/non-LLM, `D4`/`D5`/`D10`/Section 5 factual fixes, `PX3` embedding cache key and security/fallback contract, `PO2` predicate narrowing, `PO7` Layer 4 gate choice, and Section 13 subagent execution/audit/verification protocol)
 - **Owner request** (2026-12-11, in order):
-  1. "에이전트 클라이언트 통해 적재할 때 산출 차이가 발생하는 것처럼 보입니다. 팩트 엔지니어링 진행하세요."
+  1. "에이전트 플러그인 통해 적재할 때 산출 차이가 발생하는 것처럼 보입니다. 팩트 엔지니어링 진행하세요."
   2. "API 호출 시에 적용되는 AsciiDoc 작성이 ChatGPT에서는 전혀 동작 안 하는 것처럼 보여요. 이러한 제 추론도 착시인지 감수해주세요."
   3. "같아야했는데 다른 점이 무엇인가요?"
-  4. "에이전트 클라이언트는 Claude가 만든건데 왜 다르게 했지? 데이터 실측을 통한 결론인가? 왜 잘 만들어져 있는 서버 데이트와 설정을 따르지 않고 왜 별도의 소프트웨어를 만드는 거야. 일 좀 제대로 하자. API프로바이더 및 에이전트 클라이언트의 데이터 그래프 및 워크플로우 그래프 그려요. 그리고서 서로 다른다면 왜 다른지 API프로바이더의 정책을 따르지 않은 경위를 작성해요. 그리고 불필요하게 API프로바이더의 정책에 어긋나지 않도록 참조해서 관리하는 장기 유지보수 방안 설계하세요."
+  4. "에이전트 플러그인은 Claude가 만든건데 왜 다르게 했지? 데이터 실측을 통한 결론인가? 왜 잘 만들어져 있는 서버 데이트와 설정을 따르지 않고 왜 별도의 소프트웨어를 만드는 거야. 일 좀 제대로 하자. API프로바이더 및 에이전트 플러그인의 데이터 그래프 및 워크플로우 그래프 그려요. 그리고서 서로 다른다면 왜 다른지 API프로바이더의 정책을 따르지 않은 경위를 작성해요. 그리고 불필요하게 API프로바이더의 정책에 어긋나지 않도록 참조해서 관리하는 장기 유지보수 방안 설계하세요."
   5. "이번 설계 작성할 때 대화 세션에 기억해두는 요소 없이 모두 문서에 남기세요." and "대화 세션에 기억해두는 요소 없이 모두 문서에 남기는 이유는 Claude 성능 및 수준 평가를 위해서입니다."
 - **Basis**: local code at commit `eb1b4796`. Server `claire.bible` ran `c5d1f6d5`. Server `claire.orbrium.net` ran `e222f7b3`. The 4 commits between `e222f7b3` and `c5d1f6d5` do not change extraction code (`git diff --stat e222f7b3 c5d1f6d5 -- src/` has no extraction file). Two support bundles and two Silvercord pages (Section 2.1).
 - **Related**: [`AGENT_DRIVEN_EXTRACTION_AND_EMBEDDING_DESIGN.md`](AGENT_DRIVEN_EXTRACTION_AND_EMBEDDING_DESIGN.md) (`AED4-rev`, `AED9`), [`DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md`](DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md) Section 4.3, [`AGENT_CLIENT_COMMON_SPEC.md`](AGENT_CLIENT_COMMON_SPEC.md), [`DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md`](DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md), [`../implementation/EXTRACTION.md`](../implementation/EXTRACTION.md) Section 9.

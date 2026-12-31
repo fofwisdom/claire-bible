@@ -616,7 +616,7 @@ function focusHtml(o) {
     `<div class="uh-th-when"><time>${absTime(o.t)}</time> · 게시</div>` +
     `<div class="uh-post-foot">${apiBar(o)}${frameBtn(o)}</div>` +
     `<div class="th-ingest">${ingestRow}<span class="sp"></span>${mod}</div>` +
-    (!S.api && !o.linked ? `<p class="th-ingest-note">API 제공자가 없어 적재할 수 없습니다. 에이전트 클라이언트로 적재할 수 있습니다.</p>` : "") +
+    (!S.api && !o.linked ? `<p class="th-ingest-note">API 제공자가 없어 적재할 수 없습니다. 에이전트 플러그인으로 적재할 수 있습니다.</p>` : "") +
     `</article>`;
 }
 function renderThread() {

@@ -499,7 +499,7 @@ class Settings(BaseSettings):
     cors_allowed_origins: str = Field(
         default="", alias="CLAIRE_CORS_ALLOWED_ORIGINS"
     )
-    # Public GitHub owner/repo hosting agent marketplace bundles synced from agent_clients/.
+    # Public GitHub owner/repo hosting agent marketplace bundles synced from agent_plugins/.
     agent_marketplace_repo: str = Field(
         default="fofwisdom/claire-agents", alias="CLAIRE_AGENT_MARKETPLACE_REPO"
     )

@@ -33,7 +33,7 @@ SEALED_SPEC: Final[SealedFeatureSpec] = SealedFeatureSpec(
         "Sealed preparation only: redesign against HEAD e4aa3d10 (claire.db v96) is required before unsealing.",
         "src/claire/extract/rendition_templates.py defines versioned templates (standard-v5, concise-v6, academic-v5 at HEAD e4aa3d10, claire.db v96; earlier baseline noted concise-v5 and academic-v4). Academic customization must keep version IDs strict without breaking tests/test_extraction_path_parity.py or cached remote renditions.",
         "src/claire/collaboration/reputation.py enforces OD5 personal knowledge base immunity and wrong_knowledge_type penalty weight 2.0 with strike thresholds 2 and 4 (schema v86 and v88). Publisher reputation under O8 must preserve OD5 immunity while preventing +1 and Like gaming or federation sybil attacks around src/claire/store/plus_ones.py.",
-        "src/claire/core/provider_manager.py and src/claire/accounts/provider_policy.py follow PROVIDER_SETTINGS_SIMPLIFICATION_DESIGN.md and AED4-rev (per-request extraction_mode, explicit FEATURE_SLOTS, and no silent fallback from member BYOK keys to server tier). Dynamic multi-LLM routing must reconcile with BYOK isolation and agent_client mode.",
+        "src/claire/core/provider_manager.py and src/claire/accounts/provider_policy.py follow PROVIDER_SETTINGS_SIMPLIFICATION_DESIGN.md and AED4-rev (per-request extraction_mode, explicit FEATURE_SLOTS, and no silent fallback from member BYOK keys to server tier). Dynamic multi-LLM routing must reconcile with BYOK isolation and agent_plugin mode.",
     ),
 )
 
@@ -136,7 +136,7 @@ class DynamicProviderRouter:
         byok_configured: bool,
         constraints: Mapping[str, object] | None = None,
     ) -> NoReturn:
-        """Select a provider route for one feature slot without violating BYOK or agent_client boundaries."""
+        """Select a provider route for one feature slot without violating BYOK or agent_plugin boundaries."""
         require_unsealed(SEALED_SPEC, "DynamicProviderRouter.select_provider_for_slot")
 
 

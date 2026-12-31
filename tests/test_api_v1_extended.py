@@ -429,7 +429,7 @@ def test_client_extraction_ct4_isolation_and_lifecycle(ext_world: _ExtWorld) -> 
     )
     assert r_commit.status_code == 200
     assert r_commit.json()["committed"] is True
-    assert r_commit.json()["extraction_origin"] == "agent_client"
+    assert r_commit.json()["extraction_origin"] == "agent_plugin"
     # An extraction result has no `notices` (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 11).
     assert "notices" not in r_commit.json()
 

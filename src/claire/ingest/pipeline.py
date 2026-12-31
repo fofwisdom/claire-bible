@@ -217,7 +217,7 @@ class IngestReport:
         if self.duplicate:
             return f"♻️ 이미 있는 자료입니다 (dedup): {self.title or self.document_id}"
         if self.staged:
-            head = "📥 원문 임시 저장 (Agent Client 추출 대기)"
+            head = "📥 원문 임시 저장 (에이전트 플러그인 추출 대기)"
             parts = [f"{head}: {self.title or self.document_id}"]
             if self.message:
                 parts.append(self.message)
@@ -352,7 +352,7 @@ class IngestReport:
         return "\n".join(parts)
 
 
-STAGED_INGEST_MESSAGE = "Raw content saved; queued for Agent Client extraction"
+STAGED_INGEST_MESSAGE = "Raw content saved; queued for Agent Plugin extraction"
 
 
 def _fetch_settings_for_staging(settings_obj: Any) -> Any:
@@ -455,7 +455,7 @@ def ingest(
     extraction_mode: str = "provider",
     requested_renditions: list[str] | None = None,
 ) -> IngestReport:
-    """Ingest a payload. ``extraction_mode="client"`` stages the raw content for an agent client with zero server LLM calls (``extraction_mode.py``)."""
+    """Ingest a payload. ``extraction_mode="client"`` stages the raw content for an agent plugin with zero server LLM calls (``extraction_mode.py``)."""
     from .extraction_mode import parse_extraction_mode
 
     stage_only = parse_extraction_mode(extraction_mode) == "client"
@@ -495,7 +495,7 @@ def ingest(
         requested_renditions=requested_renditions,
     )
     if stage_only and report.document_id and not report.error and getattr(report, "message", "") == STAGED_INGEST_MESSAGE:
-        # A person, a feed, or the Telegram bot started this ingest, and the source now waits for an agent client: tell the account (PWA_NOTIFICATION_DESIGN.md kind ``agent_source_staged``). ``stage_raw`` (the agent stages its own source) does not come here.
+        # A person, a feed, or the Telegram bot started this ingest, and the source now waits for an agent plugin: tell the account (PWA_NOTIFICATION_DESIGN.md kind ``agent_source_staged``). ``stage_raw`` (the agent stages its own source) does not come here.
         main_file = next((row[2] for row in conn.execute("PRAGMA database_list").fetchall() if row[1] == "main" and row[2]), None)
         if main_file:
             from ..notifications import events as notification_events

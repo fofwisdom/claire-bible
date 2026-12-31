@@ -1,6 +1,6 @@
 // The worldview of knowledge units (docs/design/KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md): each entity and each statement is real or fictional, a real entity with a fictional statement is mixed, a contribution to a real shared knowledge base keeps only the real statements, a fictional shared knowledge base takes all statements, and a document with statements that are not judged gets the judgement action of its owner.
 // One isolated server (e2e/support/isolated_harness.js) with the mock provider: the judgement of the mock provider makes each unit real.
-// The owner of the documents is the server administrator: the judgement uses the provider of the server, and a member of the seed has no provider. The judgement starts in the browser (cookie session), because an OAuth token of the seed is an agent client token (403 agent_client_provider_refused). The administrator joins the shared knowledge bases of the moderator as a member, thus the workspace bar shows the direct contribution.
+// The owner of the documents is the server administrator: the judgement uses the provider of the server, and a member of the seed has no provider. The judgement starts in the browser (cookie session), because an OAuth token of the seed is an agent plugin token (403 agent_plugin_provider_refused). The administrator joins the shared knowledge bases of the moderator as a member, thus the workspace bar shows the direct contribution.
 const fs = require('node:fs');
 const path = require('node:path');
 const { test, expect } = require('@playwright/test');

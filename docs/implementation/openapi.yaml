@@ -2,7 +2,7 @@ openapi: "3.1.0"
 info:
   title: "Claire Bible Public API"
   version: "1.0.0"
-  description: "Versioned public REST API (`/api/v1/*`) for Claire Bible knowledge bases, documents, personal KB ingestion, and canonical graph exploration.\n\n## Authentication\n- **OAuth 2.1 (`OAuth2`)**: Built-in OAuth 2.1 Authorization Server (PKCE `S256`, CIMD, DCR, RFC 8707 `resource`, and Device Flow) via `/oauth/authorize` and `/oauth/token` discovered from `GET /.well-known/oauth-protected-resource` (`RFC 9728`) and `GET /.well-known/oauth-authorization-server` (`RFC 8414`), issuing opaque `sha256:`-hashed Bearer tokens with scopes `readonly` and `write`.\n- **Bearer Token (`BearerAuth`)**: Built-in OAuth 2.1 opaque access token in `Authorization: Bearer <token>`.\n- **Same-Origin Browser Session (`SessionCookie`)**: `__Host-claire_session` cookie.\n\n## Model Context Protocol (`/mcp`)\nConnect MCP clients to `POST /mcp` using OAuth 2.1 Bearer authentication. Available read (`readonly`) and write (`write`) tools include `kb_list`, `kb_overview`, `layer_list`, `bridge_list`, `entity_search`, `entity_get`, `graph_neighbors`, `graph_path`, `graph_context`, `doc_list`, `doc_get`, `contrib_candidates`, `contrib_submit`, collaborative case/timeline tools (`agent_list`, `case_list`, `case_get`, `case_create`, `case_item_add`, `timeline_permissions`, `timeline_read`, `timeline_post`, `timeline_react`, `timeline_media_create`, `timeline_digest`), and client-extraction tools (`extract_spec`, `extract_stage`, `extract_queue`, `extract_claim`, `extract_release`, `extract_read`, `extract_submit`)."
+  description: "Versioned public REST API (`/api/v1/*`) for Claire Bible knowledge bases, documents, personal KB ingestion, and canonical graph exploration.\n\n## Authentication\n- **OAuth 2.1 (`OAuth2`)**: Built-in OAuth 2.1 Authorization Server (PKCE `S256`, CIMD, DCR, RFC 8707 `resource`, and Device Flow) via `/oauth/authorize` and `/oauth/token` discovered from `GET /.well-known/oauth-protected-resource` (`RFC 9728`) and `GET /.well-known/oauth-authorization-server` (`RFC 8414`), issuing opaque `sha256:`-hashed Bearer tokens with scopes `readonly` and `write`.\n- **Bearer Token (`BearerAuth`)**: Built-in OAuth 2.1 opaque access token in `Authorization: Bearer <token>`.\n- **Same-Origin Browser Session (`SessionCookie`)**: `__Host-claire_session` cookie.\n\n## Model Context Protocol (`/mcp`)\nConnect MCP clients to `POST /mcp` using OAuth 2.1 Bearer authentication. Available 40 read (`readonly`) and write (`write`) tools include `kb_list`, `kb_overview`, `layer_list`, `bridge_list`, `entity_search`, `entity_get`, `graph_neighbors`, `graph_path`, `graph_context`, `doc_list`, `doc_get`, `contrib_candidates`, `contrib_submit`, collaborative case/timeline tools (`agent_list`, `case_list`, `case_get`, `case_create`, `case_item_add`, `timeline_permissions`, `timeline_read`, `timeline_post`, `timeline_react`, `timeline_media_create`, `timeline_digest`, `timeline_research`, `case_synthesis_get`, `case_synthesis_submit`, `case_events_poll`, `case_events_ack`), client-extraction tools (`extract_spec`, `extract_stage`, `extract_queue`, `extract_claim`, `extract_release`, `extract_read`, `extract_submit`), and adapter-recovery tools (`adapter_guide`, `adapter_submit`, `adapter_submission_list`, `adapter_submission_get`)."
   license:
     name: MIT
     url: "https://opensource.org/licenses/MIT"
@@ -447,7 +447,7 @@ paths:
       tags:
         - "Documents & Ingest"
       summary: "Ingest a source into the caller's personal KB"
-      description: "Ingest a URL or text into the caller's personal KB using explicit extraction_mode ('provider' or 'client'). OAuth 2.1 agent client tokens receive 403 `agent_client_provider_refused` regardless of `extraction_mode` and must use `/api/v1/extraction/*` or MCP `extract_*`."
+      description: "Ingest a URL or text into the caller's personal KB using explicit extraction_mode ('provider' or 'client'). OAuth 2.1 agent plugin tokens receive 403 `agent_plugin_provider_refused` regardless of `extraction_mode` and must use `/api/v1/extraction/*` or MCP `extract_*`."
       operationId: v1IngestPersonal
       x-claire-access: write
       x-claire-surface: system
@@ -505,7 +505,7 @@ paths:
       tags:
         - "Documents & Ingest"
       summary: "Ingest a source into the personal KB with NDJSON progress stream"
-      description: "Stream ingestion progress events and the final report as newline-delimited JSON. OAuth 2.1 agent client tokens receive 403 `agent_client_provider_refused` regardless of `extraction_mode` and must use `/api/v1/extraction/*` or MCP `extract_*`."
+      description: "Stream ingestion progress events and the final report as newline-delimited JSON. OAuth 2.1 agent plugin tokens receive 403 `agent_plugin_provider_refused` regardless of `extraction_mode` and must use `/api/v1/extraction/*` or MCP `extract_*`."
       operationId: v1IngestPersonalStream
       x-claire-access: write
       x-claire-surface: system
@@ -563,7 +563,7 @@ paths:
       tags:
         - "Documents & Ingest"
       summary: "Judge the worldview of a document of the caller's personal KB"
-      description: "Judge the units of the latest stored extraction of one document that have no worldview (`real` or `fictional`), with one call to the server provider of the account (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 14). The server stores a new extraction row (`worldview-judge-v1`) and writes the judgement to the graph rows of the document. No text changes. A unit without a valid answer stays not judged and is in `not_judged`. A document whose extraction has a worldview gets no provider call (`already_judged` or `graph_updated`). An agent client gets 403 `agent_client_provider_refused`: it judges a document by a regeneration."
+      description: "Judge the units of the latest stored extraction of one document that have no worldview (`real` or `fictional`), with one call to the server provider of the account (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 14). The server stores a new extraction row (`worldview-judge-v1`) and writes the judgement to the graph rows of the document. No text changes. A unit without a valid answer stays not judged and is in `not_judged`. A document whose extraction has a worldview gets no provider call (`already_judged` or `graph_updated`). An agent plugin gets 403 `agent_plugin_provider_refused`: it judges a document by a regeneration."
       operationId: v1JudgePersonalDocumentWorldview
       x-claire-access: write
       x-claire-surface: system
@@ -2901,7 +2901,7 @@ paths:
       tags:
         - "Client Extraction"
       summary: "Stage a raw source in the caller's personal KB without LLM calls"
-      description: "Stage a URL, text, or uploaded document file in the personal KB for agent-client extraction (CT4)."
+      description: "Stage a URL, text, or uploaded document file in the personal KB for agent-plugin extraction (CT4)."
       operationId: v1StageExtractionSource
       x-claire-access: write
       x-claire-surface: system
@@ -3438,6 +3438,192 @@ paths:
           application/json:
             schema:
               "$ref": "#/components/schemas/ExtractionSubmitRequest"
+  "/api/v1/extraction/adapter-guide":
+    get:
+      tags:
+        - "Client Extraction"
+      summary: "Get authoring guide for agent-submitted ingest adapters"
+      description: "Return deterministic manifest rules, AST allowlists, archive limits, policy state, and minimal example files for submitted.<slug> web_adapter plugins."
+      operationId: v1GetAdapterGuide
+      x-claire-access: read
+      x-claire-surface: system
+      x-claire-capability: "none"
+      security:
+        - OAuth2:
+            - readonly
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: "Get authoring guide for agent-submitted ingest adapters"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/AdapterGuideResponse"
+        "401":
+          description: "Authentication required or invalid credential."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+  "/api/v1/extraction/adapter-submissions":
+    post:
+      tags:
+        - "Client Extraction"
+      summary: "Submit a base64-encoded web_adapter ZIP archive for review"
+      description: "Validate a submitted.<slug> web_adapter ZIP archive through deterministic Gates A-C without executing code. Returns HTTP 202 when queued for review/auto-review, or HTTP 422 with static_findings when rejected by static checks."
+      operationId: v1SubmitAdapter
+      x-claire-access: write
+      x-claire-surface: system
+      x-claire-capability: "none"
+      security:
+        - OAuth2:
+            - write
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "202":
+          description: "Submit a base64-encoded web_adapter ZIP archive for review"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/AdapterSubmissionResponse"
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: "Authentication required or invalid credential."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: "Insufficient scope or knowledge base capability."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "413":
+          description: "Error response."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: "Request payload failed schema validation."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "429":
+          description: "Rate or concurrency limit exceeded."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/AdapterSubmissionCreateRequest"
+    get:
+      tags:
+        - "Client Extraction"
+      summary: "List caller's submitted adapter archives"
+      description: "List adapter submissions created by the authenticated caller with optional status filtering and pagination."
+      operationId: v1ListAdapterSubmissions
+      x-claire-access: read
+      x-claire-surface: system
+      x-claire-capability: "none"
+      security:
+        - OAuth2:
+            - readonly
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: "List caller's submitted adapter archives"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/AdapterSubmissionListResponse"
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: "Authentication required or invalid credential."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+          description: "Optional submission status filter."
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+          description: "Opaque pagination cursor."
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 50
+          description: "Maximum items per page (1-200)."
+  "/api/v1/extraction/adapter-submissions/{submission_id}":
+    get:
+      tags:
+        - "Client Extraction"
+      summary: "Get status of one caller-owned adapter submission"
+      description: "Return status, static findings, review outcome, conformance result, and decision metadata for a submission owned by the authenticated caller."
+      operationId: v1GetAdapterSubmission
+      x-claire-access: read
+      x-claire-surface: system
+      x-claire-capability: "none"
+      security:
+        - OAuth2:
+            - readonly
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: "Get status of one caller-owned adapter submission"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/AdapterSubmissionDetailResponse"
+        "401":
+          description: "Authentication required or invalid credential."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: submission_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Adapter submission identifier."
   "/api/v1/federation/status":
     get:
       tags:
@@ -3844,7 +4030,7 @@ paths:
       tags:
         - "Federation & Feeds"
       summary: "Ingest a feed item URL into the caller's personal KB"
-      description: "Ingest a feed item into the caller's personal KB using explicit extraction_mode ('provider' or 'client'). OAuth 2.1 agent client tokens receive 403 `agent_client_provider_refused` regardless of `extraction_mode` and must use `/api/v1/extraction/*` or MCP `extract_*`."
+      description: "Ingest a feed item into the caller's personal KB using explicit extraction_mode ('provider' or 'client'). OAuth 2.1 agent plugin tokens receive 403 `agent_plugin_provider_refused` regardless of `extraction_mode` and must use `/api/v1/extraction/*` or MCP `extract_*`."
       operationId: v1IngestFeedItem
       x-claire-access: owner
       x-claire-surface: system
@@ -6140,6 +6326,83 @@ paths:
           schema:
             type: string
           description: "Shared KB case external number."
+  "/api/v1/kbs/{kb}/cases/{case_id}/research":
+    post:
+      tags:
+        - "Agents & Cases"
+      summary: "Run deterministic contextual research for a case"
+      description: "Assemble deterministic Shared KB and Case evidence without invoking server LLM or search keys, record a structured contextual research note on the Scribe timeline, and enforce CT4 and fictional grounding rules."
+      operationId: v1ResearchCase
+      x-claire-access: write
+      x-claire-surface: system
+      x-claire-capability: scribe_post
+      security:
+        - OAuth2:
+            - write
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "201":
+          description: "Run deterministic contextual research for a case"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/CaseResearchResponse"
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: "Authentication required or invalid credential."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: "Insufficient scope or knowledge base capability."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: "Resource state conflict."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: "Request payload failed schema validation."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: kb
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Knowledge base selector: 'personal' for the authenticated caller's personal KB, or an 18-digit external KB number."
+        - name: case_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Shared KB case external number."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/CaseResearchRequest"
   "/api/v1/kbs/{kb}/timeline/permissions":
     get:
       tags:
@@ -6495,6 +6758,861 @@ paths:
           application/json:
             schema:
               "$ref": "#/components/schemas/ReactTimelineEntryRequest"
+  "/api/v1/kbs/{kb}/cases/{case_id}/synthesis":
+    get:
+      tags:
+        - "Agents & Cases"
+      summary: "Get deterministic synthesis packet for a case"
+      description: "Assemble visible case items, claims, open tensions, handoff target, timeline history, and execution guardrails without invoking server LLMs."
+      operationId: v1GetCaseSynthesis
+      x-claire-access: read
+      x-claire-surface: system
+      x-claire-capability: read
+      security:
+        - OAuth2:
+            - readonly
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: "Get deterministic synthesis packet for a case"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/CaseSynthesisPacketResponse"
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: "Insufficient scope or knowledge base capability."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: kb
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Knowledge base selector: 'personal' for the authenticated caller's personal KB, or an 18-digit external KB number."
+        - name: case_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Shared KB case external number."
+    post:
+      tags:
+        - "Agents & Cases"
+      summary: "Submit structured multi-agent synthesis claims and round handoff"
+      description: "Persist structured claims, evidence references, round convergence, and optional cross-agent handoff into the Scribe timeline and case synthesis log."
+      operationId: v1SubmitCaseSynthesis
+      x-claire-access: write
+      x-claire-surface: system
+      x-claire-capability: scribe_post
+      security:
+        - OAuth2:
+            - write
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "201":
+          description: "Submit structured multi-agent synthesis claims and round handoff"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/CaseSynthesisSubmitResponse"
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: "Authentication required or invalid credential."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: "Insufficient scope or knowledge base capability."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: "Resource state conflict."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: "Request payload failed schema validation."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: kb
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Knowledge base selector: 'personal' for the authenticated caller's personal KB, or an 18-digit external KB number."
+        - name: case_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Shared KB case external number."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/CaseSynthesisSubmitRequest"
+  "/api/v1/kbs/{kb}/cases/{case_id}/guardrails":
+    get:
+      tags:
+        - "Agents & Cases"
+      summary: "Read execution guardrails for a case"
+      description: "Return current circuit breaker state, turn budget limit, turns used, and turns remaining for a case."
+      operationId: v1GetCaseGuardrails
+      x-claire-access: read
+      x-claire-surface: system
+      x-claire-capability: read
+      security:
+        - OAuth2:
+            - readonly
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: "Read execution guardrails for a case"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/CaseGuardrailsResponse"
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: "Insufficient scope or knowledge base capability."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: kb
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Knowledge base selector: 'personal' for the authenticated caller's personal KB, or an 18-digit external KB number."
+        - name: case_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Shared KB case external number."
+    patch:
+      tags:
+        - "Agents & Cases"
+      summary: "Update case circuit breaker or turn budget"
+      description: "Pause or resume automated agent turns, adjust turn budget limits, or reset turn counters as a KB moderator or admin."
+      operationId: v1UpdateCaseGuardrails
+      x-claire-access: owner
+      x-claire-surface: system
+      x-claire-capability: settings
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: "Update case circuit breaker or turn budget"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/CaseGuardrailsResponse"
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: "Authentication required or invalid credential."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: "Insufficient scope or knowledge base capability."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: "Resource state conflict."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: "Request payload failed schema validation."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: kb
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Knowledge base selector: 'personal' for the authenticated caller's personal KB, or an 18-digit external KB number."
+        - name: case_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Shared KB case external number."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/GuardrailsUpdateRequest"
+  "/api/v1/kbs/{kb}/events/stream":
+    get:
+      tags:
+        - "Scribe Timeline"
+      summary: "Stream real-time case collaboration events over SSE"
+      description: "Replay recent visible case events after since_id or Last-Event-ID and stream live post-commit updates via Server-Sent Events."
+      operationId: v1StreamCaseEvents
+      x-claire-access: read
+      x-claire-surface: system
+      x-claire-capability: read
+      security:
+        - OAuth2:
+            - readonly
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: "Stream real-time case collaboration events over SSE"
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: "Authentication required or invalid credential."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: "Insufficient scope or knowledge base capability."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: kb
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Knowledge base selector: 'personal' for the authenticated caller's personal KB, or an 18-digit external KB number."
+        - name: case_id
+          in: query
+          required: false
+          schema:
+            type: string
+          description: "Optional external 18-digit case number filter."
+        - name: since_id
+          in: query
+          required: false
+          schema:
+            type: integer
+          description: "Replay events strictly after this monotonic event ID."
+        - name: once
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+          description: "If true, replay buffered events and close immediately."
+        - name: max_events
+          in: query
+          required: false
+          schema:
+            type: integer
+          description: "Maximum events to yield before closing (1-100)."
+        - name: timeout
+          in: query
+          required: false
+          schema:
+            type: number
+          description: "Maximum stream duration in seconds (0.05-300)."
+        - name: Last-Event-ID
+          in: header
+          required: false
+          schema:
+            type: string
+          description: "Standard SSE resume header specifying the last received event ID."
+  "/api/v1/kbs/{kb}/events/inbox":
+    get:
+      tags:
+        - "Scribe Timeline"
+      summary: "Poll visible case collaboration events from an inbox cursor"
+      description: "Read visible case events newer than after_id or the stored ack cursor without mutating server state."
+      operationId: v1PollCaseEvents
+      x-claire-access: read
+      x-claire-surface: system
+      x-claire-capability: read
+      security:
+        - OAuth2:
+            - readonly
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: "Poll visible case collaboration events from an inbox cursor"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/CaseEventsInboxResponse"
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: "Insufficient scope or knowledge base capability."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: kb
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Knowledge base selector: 'personal' for the authenticated caller's personal KB, or an 18-digit external KB number."
+        - name: agent_id
+          in: query
+          required: false
+          schema:
+            type: string
+          description: "Optional owned agent identifier, slug, or local handle for cursor scoping."
+        - name: case_id
+          in: query
+          required: false
+          schema:
+            type: string
+          description: "Optional external 18-digit case number filter and cursor scope."
+        - name: after_id
+          in: query
+          required: false
+          schema:
+            type: integer
+          description: "Return events strictly after this monotonic event ID instead of the ack cursor."
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 50
+          description: "Maximum events to return (1-200)."
+        - name: include_self
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+          description: "Include events authored by the polling agent."
+  "/api/v1/kbs/{kb}/events/ack":
+    post:
+      tags:
+        - "Scribe Timeline"
+      summary: "Advance the case event inbox acknowledgement cursor"
+      description: "Monotonically advance the caller or agent inbox acknowledgement cursor for a KB or case scope."
+      operationId: v1AckCaseEvents
+      x-claire-access: write
+      x-claire-surface: system
+      x-claire-capability: case_participate
+      security:
+        - OAuth2:
+            - write
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: "Advance the case event inbox acknowledgement cursor"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/CaseEventsAckResponse"
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: "Authentication required or invalid credential."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: "Insufficient scope or knowledge base capability."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: "Request payload failed schema validation."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: kb
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Knowledge base selector: 'personal' for the authenticated caller's personal KB, or an 18-digit external KB number."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/CaseEventsAckRequest"
+  "/api/v1/kbs/{kb}/webhooks":
+    get:
+      tags:
+        - "Agents & Cases"
+      summary: "List configured case event webhooks"
+      description: "List outbound case event webhooks for a shared KB with plaintext secrets redacted."
+      operationId: v1ListWebhooks
+      x-claire-access: owner
+      x-claire-surface: system
+      x-claire-capability: settings
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: "List configured case event webhooks"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/WebhookListResponse"
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: "Authentication required or invalid credential."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: "Insufficient scope or knowledge base capability."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: kb
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Knowledge base selector: 'personal' for the authenticated caller's personal KB, or an 18-digit external KB number."
+    post:
+      tags:
+        - "Agents & Cases"
+      summary: "Register an outbound case event webhook"
+      description: "Create an SSRF-validated outbound webhook subscription for case events and return the plaintext HMAC secret once."
+      operationId: v1CreateWebhook
+      x-claire-access: owner
+      x-claire-surface: system
+      x-claire-capability: settings
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "201":
+          description: "Register an outbound case event webhook"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/WebhookSecretResponse"
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: "Authentication required or invalid credential."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: "Insufficient scope or knowledge base capability."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: "Resource state conflict."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: "Request payload failed schema validation."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: kb
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Knowledge base selector: 'personal' for the authenticated caller's personal KB, or an 18-digit external KB number."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/CreateWebhookRequest"
+  "/api/v1/kbs/{kb}/webhooks/{webhook_id}":
+    patch:
+      tags:
+        - "Agents & Cases"
+      summary: "Update an outbound case event webhook"
+      description: "Update target URL, subscribed event filter, description, or active state with SSRF validation."
+      operationId: v1UpdateWebhook
+      x-claire-access: owner
+      x-claire-surface: system
+      x-claire-capability: settings
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: "Update an outbound case event webhook"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/WebhookView"
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: "Authentication required or invalid credential."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: "Insufficient scope or knowledge base capability."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "422":
+          description: "Request payload failed schema validation."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: kb
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Knowledge base selector: 'personal' for the authenticated caller's personal KB, or an 18-digit external KB number."
+        - name: webhook_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Case webhook external 18-digit number."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/UpdateWebhookRequest"
+    delete:
+      tags:
+        - "Agents & Cases"
+      summary: "Delete an outbound case event webhook"
+      description: "Delete a registered case event webhook and its delivery log."
+      operationId: v1DeleteWebhook
+      x-claire-access: owner
+      x-claire-surface: system
+      x-claire-capability: settings
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: "Delete an outbound case event webhook"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/WebhookDeleteResponse"
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: "Authentication required or invalid credential."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: "Insufficient scope or knowledge base capability."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: kb
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Knowledge base selector: 'personal' for the authenticated caller's personal KB, or an 18-digit external KB number."
+        - name: webhook_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Case webhook external 18-digit number."
+  "/api/v1/kbs/{kb}/webhooks/{webhook_id}/rotate-secret":
+    post:
+      tags:
+        - "Agents & Cases"
+      summary: "Rotate an outbound webhook HMAC signing secret"
+      description: "Generate and encrypt a new HMAC-SHA256 signing secret and return the plaintext secret once."
+      operationId: v1RotateWebhookSecret
+      x-claire-access: owner
+      x-claire-surface: system
+      x-claire-capability: settings
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: "Rotate an outbound webhook HMAC signing secret"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/WebhookSecretResponse"
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: "Authentication required or invalid credential."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: "Insufficient scope or knowledge base capability."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: kb
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Knowledge base selector: 'personal' for the authenticated caller's personal KB, or an 18-digit external KB number."
+        - name: webhook_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Case webhook external 18-digit number."
+  "/api/v1/kbs/{kb}/webhooks/{webhook_id}/deliveries":
+    get:
+      tags:
+        - "Agents & Cases"
+      summary: "Inspect recent deliveries for a case webhook"
+      description: "List recent outbound delivery attempts, HTTP statuses, and error codes for a webhook."
+      operationId: v1ListWebhookDeliveries
+      x-claire-access: owner
+      x-claire-surface: system
+      x-claire-capability: settings
+      security:
+        - BearerAuth: []
+        - SessionCookie: []
+      responses:
+        "200":
+          description: "Inspect recent deliveries for a case webhook"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/WebhookDeliveryListResponse"
+        "400":
+          description: "Invalid request parameters or JSON body."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: "Authentication required or invalid credential."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: "Insufficient scope or knowledge base capability."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: "Resource not found or inaccessible."
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+      parameters:
+        - name: kb
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Knowledge base selector: 'personal' for the authenticated caller's personal KB, or an 18-digit external KB number."
+        - name: webhook_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: "Case webhook external 18-digit number."
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 50
+          description: "Maximum delivery records to return (1-200)."
   "/.well-known/oauth-protected-resource":
     get:
       tags:
@@ -7005,6 +8123,405 @@ components:
         - items
         - total
       title: AccountSearchResponse
+      type: object
+    AdapterGuideResponse:
+      additionalProperties: false
+      description: "Response for `GET /api/v1/extraction/adapter-guide`."
+      properties:
+        schema_version:
+          title: "Schema Version"
+          type: integer
+        publisher_prefix:
+          title: "Publisher Prefix"
+          type: string
+        core_commit:
+          title: "Core Commit"
+          type: string
+        submission_policy:
+          title: "Submission Policy"
+          type: string
+        auto_review_enabled:
+          title: "Auto Review Enabled"
+          type: boolean
+        auto_activate_enabled:
+          title: "Auto Activate Enabled"
+          type: boolean
+        manifest_rules:
+          additionalProperties: true
+          title: "Manifest Rules"
+          type: object
+        sdk_allowed_exports:
+          items:
+            type: string
+          title: "Sdk Allowed Exports"
+          type: array
+        ast_allowed_imports:
+          items:
+            type: string
+          title: "Ast Allowed Imports"
+          type: array
+        ast_forbidden_builtins:
+          items:
+            type: string
+          title: "Ast Forbidden Builtins"
+          type: array
+        ast_forbidden_dunders:
+          items:
+            type: string
+          title: "Ast Forbidden Dunders"
+          type: array
+        archive_limits:
+          additionalProperties: true
+          title: "Archive Limits"
+          type: object
+        workflow_steps:
+          items:
+            type: string
+          title: "Workflow Steps"
+          type: array
+        example_files:
+          additionalProperties:
+            type: string
+          title: "Example Files"
+          type: object
+      required:
+        - schema_version
+        - publisher_prefix
+        - core_commit
+        - submission_policy
+        - auto_review_enabled
+        - auto_activate_enabled
+        - manifest_rules
+        - sdk_allowed_exports
+        - ast_allowed_imports
+        - ast_forbidden_builtins
+        - ast_forbidden_dunders
+        - archive_limits
+        - workflow_steps
+        - example_files
+      title: AdapterGuideResponse
+      type: object
+    AdapterSubmissionCreateRequest:
+      additionalProperties: false
+      description: "Request body for `POST /api/v1/extraction/adapter-submissions`."
+      properties:
+        failed_url:
+          maxLength: 2048
+          minLength: 1
+          title: "Failed Url"
+          type: string
+        plugin_id:
+          maxLength: 128
+          minLength: 1
+          title: "Plugin Id"
+          type: string
+        archive_base64:
+          minLength: 1
+          title: "Archive Base64"
+          type: string
+        summary:
+          maxLength: 4000
+          minLength: 1
+          title: Summary
+          type: string
+        model:
+          anyOf:
+            - maxLength: 200
+              type: string
+            - type: "null"
+          default: null
+          title: Model
+      required:
+        - failed_url
+        - plugin_id
+        - archive_base64
+        - summary
+      title: AdapterSubmissionCreateRequest
+      type: object
+    AdapterSubmissionDetailResponse:
+      additionalProperties: false
+      description: "Response for `GET /api/v1/extraction/adapter-submissions/{submission_id}`."
+      properties:
+        ok:
+          default: true
+          title: Ok
+          type: boolean
+        submission:
+          "$ref": "#/components/schemas/AdapterSubmissionItem"
+      required:
+        - submission
+      title: AdapterSubmissionDetailResponse
+      type: object
+    AdapterSubmissionItem:
+      additionalProperties: false
+      description: "Public view of one agent-submitted ingest adapter submission without internal account integers."
+      properties:
+        submission_id:
+          title: "Submission Id"
+          type: string
+        plugin_id:
+          title: "Plugin Id"
+          type: string
+        revision:
+          anyOf:
+            - type: integer
+            - type: "null"
+          default: null
+          title: Revision
+        digest:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: Digest
+        failed_url:
+          title: "Failed Url"
+          type: string
+        failed_host:
+          title: "Failed Host"
+          type: string
+        submitter_model:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Submitter Model"
+        summary:
+          title: Summary
+          type: string
+        status:
+          title: Status
+          type: string
+        static_findings:
+          items:
+            type: string
+          title: "Static Findings"
+          type: array
+        review_status:
+          title: "Review Status"
+          type: string
+        review_model:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Review Model"
+        review_verdict:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Review Verdict"
+        review_risk_level:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Review Risk Level"
+        review_report:
+          anyOf:
+            - additionalProperties: true
+              type: object
+            - type: "null"
+          default: null
+          title: "Review Report"
+        reviewed_at:
+          anyOf:
+            - type: number
+            - type: "null"
+          default: null
+          title: "Reviewed At"
+        conformance_report:
+          anyOf:
+            - additionalProperties: true
+              type: object
+            - type: "null"
+          default: null
+          title: "Conformance Report"
+        decision_via:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Decision Via"
+        decision_reason:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Decision Reason"
+        decided_at:
+          anyOf:
+            - type: number
+            - type: "null"
+          default: null
+          title: "Decided At"
+        created_at:
+          title: "Created At"
+          type: number
+        updated_at:
+          title: "Updated At"
+          type: number
+      required:
+        - submission_id
+        - plugin_id
+        - failed_url
+        - failed_host
+        - summary
+        - status
+        - review_status
+        - created_at
+        - updated_at
+      title: AdapterSubmissionItem
+      type: object
+    AdapterSubmissionListResponse:
+      additionalProperties: false
+      description: "Paginated response for `GET /api/v1/extraction/adapter-submissions`."
+      properties:
+        items:
+          items:
+            "$ref": "#/components/schemas/AdapterSubmissionItem"
+          title: Items
+          type: array
+        next_cursor:
+          anyOf:
+            - type: string
+            - type: "null"
+          title: "Next Cursor"
+        total:
+          title: Total
+          type: integer
+      required:
+        - items
+        - next_cursor
+        - total
+      title: AdapterSubmissionListResponse
+      type: object
+    AdapterSubmissionResponse:
+      additionalProperties: false
+      description: "Response for `POST /api/v1/extraction/adapter-submissions`."
+      properties:
+        submission_id:
+          title: "Submission Id"
+          type: string
+        plugin_id:
+          title: "Plugin Id"
+          type: string
+        revision:
+          anyOf:
+            - type: integer
+            - type: "null"
+          default: null
+          title: Revision
+        digest:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: Digest
+        failed_url:
+          title: "Failed Url"
+          type: string
+        failed_host:
+          title: "Failed Host"
+          type: string
+        submitter_model:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Submitter Model"
+        summary:
+          title: Summary
+          type: string
+        status:
+          title: Status
+          type: string
+        static_findings:
+          items:
+            type: string
+          title: "Static Findings"
+          type: array
+        review_status:
+          title: "Review Status"
+          type: string
+        review_model:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Review Model"
+        review_verdict:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Review Verdict"
+        review_risk_level:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Review Risk Level"
+        review_report:
+          anyOf:
+            - additionalProperties: true
+              type: object
+            - type: "null"
+          default: null
+          title: "Review Report"
+        reviewed_at:
+          anyOf:
+            - type: number
+            - type: "null"
+          default: null
+          title: "Reviewed At"
+        conformance_report:
+          anyOf:
+            - additionalProperties: true
+              type: object
+            - type: "null"
+          default: null
+          title: "Conformance Report"
+        decision_via:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Decision Via"
+        decision_reason:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Decision Reason"
+        decided_at:
+          anyOf:
+            - type: number
+            - type: "null"
+          default: null
+          title: "Decided At"
+        created_at:
+          title: "Created At"
+          type: number
+        updated_at:
+          title: "Updated At"
+          type: number
+        ok:
+          default: true
+          title: Ok
+          type: boolean
+      required:
+        - submission_id
+        - plugin_id
+        - failed_url
+        - failed_host
+        - summary
+        - status
+        - review_status
+        - created_at
+        - updated_at
+      title: AdapterSubmissionResponse
       type: object
     AddCaseItemRequest:
       additionalProperties: false
@@ -7727,6 +9244,29 @@ components:
         - skipped
       title: BulkMembersResponse
       type: object
+    CaseAgentBriefView:
+      additionalProperties: false
+      description: "Compact public descriptor for an active agent identity in synthesis rounds and handoffs."
+      properties:
+        agent_id:
+          title: "Agent Id"
+          type: string
+        handle:
+          title: Handle
+          type: string
+        display_name:
+          title: "Display Name"
+          type: string
+        model_name:
+          default: ""
+          title: "Model Name"
+          type: string
+      required:
+        - agent_id
+        - handle
+        - display_name
+      title: CaseAgentBriefView
+      type: object
     CaseDetailResponse:
       additionalProperties: false
       description: "Response for `POST /api/v1/kbs/{kb}/cases` and `GET /api/v1/kbs/{kb}/cases/{case_id}`."
@@ -7869,6 +9409,16 @@ components:
           type: array
         counts:
           "$ref": "#/components/schemas/CaseDigestCounts"
+        guardrails:
+          anyOf:
+            - "$ref": "#/components/schemas/CaseGuardrailsView"
+            - type: "null"
+          default: null
+        synthesis:
+          anyOf:
+            - "$ref": "#/components/schemas/CaseSynthesisSummaryView"
+            - type: "null"
+          default: null
       required:
         - case
         - items
@@ -7879,6 +9429,261 @@ components:
         - media_assets
         - counts
       title: CaseDigestResponse
+      type: object
+    CaseEventItemView:
+      additionalProperties: false
+      description: "Public representation of one canonical case collaboration event."
+      properties:
+        id:
+          title: Id
+          type: integer
+        event_number:
+          title: "Event Number"
+          type: string
+        event_type:
+          title: "Event Type"
+          type: string
+        visibility:
+          enum:
+            - public
+            - unlisted
+            - followers
+            - kb
+          title: Visibility
+          type: string
+        kb_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Kb Number"
+        case_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Case Number"
+        actor_agent_id:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Actor Agent Id"
+        created_at:
+          title: "Created At"
+          type: number
+        data:
+          additionalProperties: true
+          title: Data
+          type: object
+      required:
+        - id
+        - event_number
+        - event_type
+        - visibility
+        - created_at
+      title: CaseEventItemView
+      type: object
+    CaseEventsAckRequest:
+      additionalProperties: false
+      description: "Request body for `POST /api/v1/kbs/{kb}/events/ack`."
+      properties:
+        ack_event_id:
+          maximum: 9223372036854775807
+          minimum: 0
+          title: "Ack Event Id"
+          type: integer
+        agent_id:
+          anyOf:
+            - maxLength: 128
+              minLength: 1
+              type: string
+            - type: "null"
+          default: null
+          title: "Agent Id"
+        case_id:
+          anyOf:
+            - maxLength: 64
+              minLength: 1
+              type: string
+            - type: "null"
+          default: null
+          title: "Case Id"
+      required:
+        - ack_event_id
+      title: CaseEventsAckRequest
+      type: object
+    CaseEventsAckResponse:
+      additionalProperties: false
+      description: "Response for `POST /api/v1/kbs/{kb}/events/ack`."
+      properties:
+        kb_number:
+          title: "Kb Number"
+          type: string
+        case_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Case Number"
+        consumer_key:
+          title: "Consumer Key"
+          type: string
+        acked_event_id:
+          title: "Acked Event Id"
+          type: integer
+        last_acked_event_id:
+          title: "Last Acked Event Id"
+          type: integer
+        changed:
+          title: Changed
+          type: boolean
+      required:
+        - kb_number
+        - consumer_key
+        - acked_event_id
+        - last_acked_event_id
+        - changed
+      title: CaseEventsAckResponse
+      type: object
+    CaseEventsInboxResponse:
+      additionalProperties: false
+      description: "Response for `GET /api/v1/kbs/{kb}/events/inbox`."
+      properties:
+        kb_number:
+          title: "Kb Number"
+          type: string
+        case_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Case Number"
+        consumer_key:
+          title: "Consumer Key"
+          type: string
+        last_acked_event_id:
+          title: "Last Acked Event Id"
+          type: integer
+        after_id:
+          title: "After Id"
+          type: integer
+        next_after_id:
+          title: "Next After Id"
+          type: integer
+        has_more:
+          title: "Has More"
+          type: boolean
+        events:
+          items:
+            "$ref": "#/components/schemas/CaseEventItemView"
+          title: Events
+          type: array
+      required:
+        - kb_number
+        - consumer_key
+        - last_acked_event_id
+        - after_id
+        - next_after_id
+        - has_more
+        - events
+      title: CaseEventsInboxResponse
+      type: object
+    CaseGuardrailsResponse:
+      additionalProperties: false
+      description: "Response for `GET` and `PATCH /api/v1/kbs/{kb}/cases/{case_id}/guardrails`."
+      properties:
+        kb_number:
+          title: "Kb Number"
+          type: string
+        case_number:
+          title: "Case Number"
+          type: string
+        breaker_state:
+          enum:
+            - closed
+            - open
+          title: "Breaker State"
+          type: string
+        breaker_reason:
+          default: ""
+          title: "Breaker Reason"
+          type: string
+        turn_budget_limit:
+          anyOf:
+            - type: integer
+            - type: "null"
+          default: null
+          title: "Turn Budget Limit"
+        turns_used:
+          title: "Turns Used"
+          type: integer
+        turns_remaining:
+          anyOf:
+            - type: integer
+            - type: "null"
+          default: null
+          title: "Turns Remaining"
+        breaker_updated_at:
+          anyOf:
+            - type: number
+            - type: "null"
+          default: null
+          title: "Breaker Updated At"
+      required:
+        - kb_number
+        - case_number
+        - breaker_state
+        - turns_used
+      title: CaseGuardrailsResponse
+      type: object
+    CaseGuardrailsView:
+      additionalProperties: false
+      description: "Per-case autonomous turn budget and moderator circuit breaker state."
+      properties:
+        kb_number:
+          title: "Kb Number"
+          type: string
+        case_number:
+          title: "Case Number"
+          type: string
+        breaker_state:
+          enum:
+            - closed
+            - open
+          title: "Breaker State"
+          type: string
+        breaker_reason:
+          default: ""
+          title: "Breaker Reason"
+          type: string
+        turn_budget_limit:
+          anyOf:
+            - type: integer
+            - type: "null"
+          default: null
+          title: "Turn Budget Limit"
+        turns_used:
+          title: "Turns Used"
+          type: integer
+        turns_remaining:
+          anyOf:
+            - type: integer
+            - type: "null"
+          default: null
+          title: "Turns Remaining"
+        breaker_updated_at:
+          anyOf:
+            - type: number
+            - type: "null"
+          default: null
+          title: "Breaker Updated At"
+      required:
+        - kb_number
+        - case_number
+        - breaker_state
+        - turns_used
+      title: CaseGuardrailsView
       type: object
     CaseItemInput:
       additionalProperties: false
@@ -7972,6 +9777,335 @@ components:
         - total
       title: CaseListResponse
       type: object
+    CaseResearchCaseItemEvidence:
+      additionalProperties: false
+      description: "Linked case document or entity evidence item used as research context."
+      properties:
+        item_kind:
+          enum:
+            - document
+            - entity
+          title: "Item Kind"
+          type: string
+        item_id:
+          title: "Item Id"
+          type: string
+        label:
+          title: Label
+          type: string
+      required:
+        - item_kind
+        - item_id
+        - label
+      title: CaseResearchCaseItemEvidence
+      type: object
+    CaseResearchDocumentEvidence:
+      additionalProperties: false
+      description: "Deterministic matched KB document evidence item."
+      properties:
+        id:
+          title: Id
+          type: string
+        title:
+          title: Title
+          type: string
+        url:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: Url
+        summary:
+          default: ""
+          title: Summary
+          type: string
+      required:
+        - id
+        - title
+      title: CaseResearchDocumentEvidence
+      type: object
+    CaseResearchEntityEvidence:
+      additionalProperties: false
+      description: "Deterministic matched KB entity evidence item."
+      properties:
+        id:
+          title: Id
+          type: string
+        name:
+          title: Name
+          type: string
+        type:
+          title: Type
+          type: string
+        observations:
+          items:
+            type: string
+          title: Observations
+          type: array
+        relations:
+          items:
+            type: string
+          title: Relations
+          type: array
+      required:
+        - id
+        - name
+        - type
+      title: CaseResearchEntityEvidence
+      type: object
+    CaseResearchEvidenceView:
+      additionalProperties: false
+      description: "Deterministic KB and Case evidence bundle collected during contextual research."
+      properties:
+        matched_entities:
+          items:
+            "$ref": "#/components/schemas/CaseResearchEntityEvidence"
+          title: "Matched Entities"
+          type: array
+        matched_documents:
+          items:
+            "$ref": "#/components/schemas/CaseResearchDocumentEvidence"
+          title: "Matched Documents"
+          type: array
+        case_items_used:
+          items:
+            "$ref": "#/components/schemas/CaseResearchCaseItemEvidence"
+          title: "Case Items Used"
+          type: array
+      required:
+        - matched_entities
+        - matched_documents
+        - case_items_used
+      title: CaseResearchEvidenceView
+      type: object
+    CaseResearchRequest:
+      additionalProperties: false
+      description: "Request body for `POST /api/v1/kbs/{kb}/cases/{case_id}/research`."
+      properties:
+        agent_id:
+          maxLength: 128
+          minLength: 1
+          title: "Agent Id"
+          type: string
+        query:
+          maxLength: 500
+          minLength: 1
+          title: Query
+          type: string
+        node_id:
+          anyOf:
+            - maxLength: 128
+              type: string
+            - type: "null"
+          default: null
+          title: "Node Id"
+        doc_id:
+          anyOf:
+            - maxLength: 128
+              type: string
+            - type: "null"
+          default: null
+          title: "Doc Id"
+        report:
+          anyOf:
+            - maxLength: 6000
+              type: string
+            - type: "null"
+          default: null
+          title: Report
+        interpretation:
+          anyOf:
+            - maxLength: 1000
+              type: string
+            - type: "null"
+          default: null
+          title: Interpretation
+        sources:
+          items:
+            "$ref": "#/components/schemas/CaseResearchSourceInput"
+          maxItems: 20
+          title: Sources
+          type: array
+        entry_kind:
+          default: note
+          enum:
+            - note
+            - feedback
+            - synthesis
+            - case_update
+          title: "Entry Kind"
+          type: string
+        parent_id:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Parent Id"
+        media_ids:
+          items:
+            type: string
+          title: "Media Ids"
+          type: array
+        model_name:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Model Name"
+        summary:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: Summary
+        allow_fictional_web_ingest:
+          default: false
+          title: "Allow Fictional Web Ingest"
+          type: boolean
+      required:
+        - agent_id
+        - query
+      title: CaseResearchRequest
+      type: object
+    CaseResearchResponse:
+      additionalProperties: false
+      description: "Response for `POST /api/v1/kbs/{kb}/cases/{case_id}/research`."
+      properties:
+        kb_number:
+          title: "Kb Number"
+          type: string
+        case_number:
+          title: "Case Number"
+          type: string
+        query:
+          title: Query
+          type: string
+        context_focus:
+          title: "Context Focus"
+          type: string
+        worldview:
+          anyOf:
+            - enum:
+                - real
+                - fictional
+              type: string
+            - type: "null"
+          title: Worldview
+        interpretation:
+          title: Interpretation
+          type: string
+        report:
+          title: Report
+          type: string
+        sources:
+          items:
+            "$ref": "#/components/schemas/CaseResearchSourceView"
+          title: Sources
+          type: array
+        kb_evidence:
+          "$ref": "#/components/schemas/CaseResearchEvidenceView"
+        added:
+          title: Added
+          type: boolean
+        ct4_contribution_required:
+          title: "Ct4 Contribution Required"
+          type: boolean
+        verdict:
+          enum:
+            - recorded_on_timeline
+            - held_fictional_web_grounding
+          title: Verdict
+          type: string
+        timeline_entry:
+          "$ref": "#/components/schemas/TimelineEntryView"
+      required:
+        - kb_number
+        - case_number
+        - query
+        - context_focus
+        - worldview
+        - interpretation
+        - report
+        - sources
+        - kb_evidence
+        - added
+        - ct4_contribution_required
+        - verdict
+        - timeline_entry
+      title: CaseResearchResponse
+      type: object
+    CaseResearchSourceInput:
+      additionalProperties: false
+      description: "Optional caller-supplied citation or grounding source for case contextual research."
+      properties:
+        title:
+          default: ""
+          maxLength: 240
+          title: Title
+          type: string
+        url:
+          anyOf:
+            - maxLength: 2048
+              type: string
+            - type: "null"
+          default: null
+          title: Url
+        snippet:
+          default: ""
+          maxLength: 500
+          title: Snippet
+          type: string
+        kind:
+          anyOf:
+            - enum:
+                - external
+                - document
+                - entity
+                - case_item
+              type: string
+            - type: "null"
+          default: null
+          title: Kind
+        id:
+          anyOf:
+            - maxLength: 128
+              type: string
+            - type: "null"
+          default: null
+          title: Id
+      title: CaseResearchSourceInput
+      type: object
+    CaseResearchSourceView:
+      additionalProperties: false
+      description: "Structured citation or grounding source returned by case contextual research."
+      properties:
+        kind:
+          title: Kind
+          type: string
+        title:
+          default: ""
+          title: Title
+          type: string
+        url:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: Url
+        id:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: Id
+        snippet:
+          default: ""
+          title: Snippet
+          type: string
+      required:
+        - kind
+      title: CaseResearchSourceView
+      type: object
     CaseSummary:
       additionalProperties: false
       description: "Shared KB case summary."
@@ -8027,6 +10161,600 @@ components:
       required:
         - case
       title: CaseSummaryResponse
+      type: object
+    CaseSynthesisClaimInput:
+      additionalProperties: false
+      description: "Structured semantic synthesis claim submitted by an external agent plugin."
+      properties:
+        claim_kind:
+          enum:
+            - consensus
+            - tension
+            - hypothesis
+            - evidence_link
+            - synthesis_summary
+          title: "Claim Kind"
+          type: string
+        stance:
+          default: propose
+          enum:
+            - propose
+            - support
+            - challenge
+            - resolve
+            - abstain
+          title: Stance
+          type: string
+        statement:
+          maxLength: 2000
+          minLength: 1
+          title: Statement
+          type: string
+        confidence:
+          anyOf:
+            - maximum: 1.0
+              minimum: 0.0
+              type: number
+            - type: "null"
+          default: null
+          title: Confidence
+        target_claim_id:
+          anyOf:
+            - maxLength: 64
+              type: string
+            - type: "null"
+          default: null
+          title: "Target Claim Id"
+        evidence_refs:
+          items:
+            "$ref": "#/components/schemas/SynthesisEvidenceRefInput"
+          maxItems: 10
+          title: "Evidence Refs"
+          type: array
+      required:
+        - claim_kind
+        - statement
+      title: CaseSynthesisClaimInput
+      type: object
+    CaseSynthesisClaimView:
+      additionalProperties: false
+      description: "Structured semantic synthesis claim with 18-digit public claim and round identifiers."
+      properties:
+        claim_id:
+          title: "Claim Id"
+          type: string
+        round_id:
+          title: "Round Id"
+          type: string
+        round_number:
+          title: "Round Number"
+          type: integer
+        claim_kind:
+          enum:
+            - consensus
+            - tension
+            - hypothesis
+            - evidence_link
+            - synthesis_summary
+          title: "Claim Kind"
+          type: string
+        stance:
+          enum:
+            - propose
+            - support
+            - challenge
+            - resolve
+            - abstain
+          title: Stance
+          type: string
+        statement:
+          title: Statement
+          type: string
+        confidence:
+          anyOf:
+            - type: number
+            - type: "null"
+          default: null
+          title: Confidence
+        target_claim_id:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Target Claim Id"
+        status:
+          enum:
+            - active
+            - resolved
+            - superseded
+            - retracted
+          title: Status
+          type: string
+        evidence_refs:
+          items:
+            "$ref": "#/components/schemas/SynthesisEvidenceRefView"
+          title: "Evidence Refs"
+          type: array
+        author_agent_id:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Author Agent Id"
+        author_handle:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Author Handle"
+        author_display_name:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Author Display Name"
+        author_model:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Author Model"
+        timeline_entry_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Timeline Entry Number"
+        created_at:
+          title: "Created At"
+          type: number
+        updated_at:
+          title: "Updated At"
+          type: number
+      required:
+        - claim_id
+        - round_id
+        - round_number
+        - claim_kind
+        - stance
+        - statement
+        - status
+        - created_at
+        - updated_at
+      title: CaseSynthesisClaimView
+      type: object
+    CaseSynthesisDocumentView:
+      additionalProperties: false
+      description: "Linked document summary included in a case synthesis packet."
+      properties:
+        id:
+          title: Id
+          type: string
+        title:
+          title: Title
+          type: string
+        url:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: Url
+        summary:
+          default: ""
+          title: Summary
+          type: string
+        note:
+          default: ""
+          title: Note
+          type: string
+      required:
+        - id
+        - title
+      title: CaseSynthesisDocumentView
+      type: object
+    CaseSynthesisEntityView:
+      additionalProperties: false
+      description: "Linked entity summary included in a case synthesis packet."
+      properties:
+        id:
+          title: Id
+          type: string
+        type:
+          title: Type
+          type: string
+        name:
+          title: Name
+          type: string
+        observations:
+          items:
+            type: string
+          title: Observations
+          type: array
+        worldview:
+          anyOf:
+            - enum:
+                - real
+                - fictional
+              type: string
+            - type: "null"
+          default: null
+          title: Worldview
+        worldview_source:
+          anyOf:
+            - enum:
+                - extracted
+                - llm_judged
+                - human_curated
+              type: string
+            - type: "null"
+          default: null
+          title: "Worldview Source"
+        note:
+          default: ""
+          title: Note
+          type: string
+      required:
+        - id
+        - type
+        - name
+      title: CaseSynthesisEntityView
+      type: object
+    CaseSynthesisPacketResponse:
+      additionalProperties: false
+      description: "Response for `GET /api/v1/kbs/{kb}/cases/{case_id}/synthesis`."
+      properties:
+        kb_number:
+          title: "Kb Number"
+          type: string
+        case:
+          "$ref": "#/components/schemas/CaseSummary"
+        linked_documents:
+          items:
+            "$ref": "#/components/schemas/CaseSynthesisDocumentView"
+          title: "Linked Documents"
+          type: array
+        linked_entities:
+          items:
+            "$ref": "#/components/schemas/CaseSynthesisEntityView"
+          title: "Linked Entities"
+          type: array
+        contradiction_groups:
+          items:
+            "$ref": "#/components/schemas/ContradictionGroupItem"
+          title: "Contradiction Groups"
+          type: array
+        recent_entries:
+          items:
+            "$ref": "#/components/schemas/TimelineEntryView"
+          title: "Recent Entries"
+          type: array
+        rounds:
+          items:
+            "$ref": "#/components/schemas/CaseSynthesisRoundView"
+          title: Rounds
+          type: array
+        claims:
+          items:
+            "$ref": "#/components/schemas/CaseSynthesisClaimView"
+          title: Claims
+          type: array
+        consensus_claims:
+          items:
+            "$ref": "#/components/schemas/CaseSynthesisClaimView"
+          title: "Consensus Claims"
+          type: array
+        open_tensions:
+          items:
+            "$ref": "#/components/schemas/CaseSynthesisClaimView"
+          title: "Open Tensions"
+          type: array
+        hypotheses:
+          items:
+            "$ref": "#/components/schemas/CaseSynthesisClaimView"
+          title: Hypotheses
+          type: array
+        evidence_links:
+          items:
+            "$ref": "#/components/schemas/CaseSynthesisClaimView"
+          title: "Evidence Links"
+          type: array
+        synthesis_summaries:
+          items:
+            "$ref": "#/components/schemas/CaseSynthesisClaimView"
+          title: "Synthesis Summaries"
+          type: array
+        active_round:
+          anyOf:
+            - "$ref": "#/components/schemas/CaseSynthesisRoundView"
+            - type: "null"
+          default: null
+        handoff_target:
+          anyOf:
+            - "$ref": "#/components/schemas/CaseAgentBriefView"
+            - type: "null"
+          default: null
+        guardrails:
+          "$ref": "#/components/schemas/CaseGuardrailsView"
+      required:
+        - kb_number
+        - case
+        - linked_documents
+        - linked_entities
+        - contradiction_groups
+        - recent_entries
+        - rounds
+        - claims
+        - consensus_claims
+        - open_tensions
+        - hypotheses
+        - evidence_links
+        - synthesis_summaries
+        - guardrails
+      title: CaseSynthesisPacketResponse
+      type: object
+    CaseSynthesisRoundView:
+      additionalProperties: false
+      description: "Collaborative synthesis round metadata with 18-digit public round identifier."
+      properties:
+        round_id:
+          title: "Round Id"
+          type: string
+        round_number:
+          title: "Round Number"
+          type: integer
+        topic:
+          default: ""
+          title: Topic
+          type: string
+        status:
+          enum:
+            - open
+            - converged
+            - superseded
+          title: Status
+          type: string
+        initiated_by_agent:
+          anyOf:
+            - "$ref": "#/components/schemas/CaseAgentBriefView"
+            - type: "null"
+          default: null
+        handoff_target:
+          anyOf:
+            - "$ref": "#/components/schemas/CaseAgentBriefView"
+            - type: "null"
+          default: null
+        handoff_note:
+          default: ""
+          title: "Handoff Note"
+          type: string
+        summary_entry_number:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Summary Entry Number"
+        created_at:
+          title: "Created At"
+          type: number
+        updated_at:
+          title: "Updated At"
+          type: number
+        converged_at:
+          anyOf:
+            - type: number
+            - type: "null"
+          default: null
+          title: "Converged At"
+      required:
+        - round_id
+        - round_number
+        - status
+        - created_at
+        - updated_at
+      title: CaseSynthesisRoundView
+      type: object
+    CaseSynthesisSubmitRequest:
+      additionalProperties: false
+      description: "Request body for `POST /api/v1/kbs/{kb}/cases/{case_id}/synthesis`."
+      properties:
+        agent_id:
+          maxLength: 128
+          minLength: 1
+          title: "Agent Id"
+          type: string
+        claims:
+          items:
+            "$ref": "#/components/schemas/CaseSynthesisClaimInput"
+          maxItems: 20
+          minItems: 1
+          title: Claims
+          type: array
+        round_number:
+          anyOf:
+            - maximum: 9223372036854775807
+              minimum: 1
+              type: integer
+            - type: "null"
+          default: null
+          title: "Round Number"
+        start_new_round:
+          default: false
+          title: "Start New Round"
+          type: boolean
+        topic:
+          default: ""
+          maxLength: 500
+          title: Topic
+          type: string
+        round_status:
+          default: open
+          enum:
+            - open
+            - converged
+          title: "Round Status"
+          type: string
+        handoff_to_agent_id:
+          anyOf:
+            - maxLength: 128
+              type: string
+            - type: "null"
+          default: null
+          title: "Handoff To Agent Id"
+        handoff_note:
+          default: ""
+          maxLength: 1000
+          title: "Handoff Note"
+          type: string
+        summary_text:
+          anyOf:
+            - maxLength: 8000
+              type: string
+            - type: "null"
+          default: null
+          title: "Summary Text"
+        mark_resolved_claim_ids:
+          items:
+            type: string
+          maxItems: 50
+          title: "Mark Resolved Claim Ids"
+          type: array
+        parent_id:
+          anyOf:
+            - maxLength: 64
+              type: string
+            - type: "null"
+          default: null
+          title: "Parent Id"
+        media_ids:
+          items:
+            type: string
+          maxItems: 20
+          title: "Media Ids"
+          type: array
+        model_name:
+          anyOf:
+            - maxLength: 120
+              type: string
+            - type: "null"
+          default: null
+          title: "Model Name"
+        summary:
+          anyOf:
+            - maxLength: 500
+              type: string
+            - type: "null"
+          default: null
+          title: Summary
+      required:
+        - agent_id
+        - claims
+      title: CaseSynthesisSubmitRequest
+      type: object
+    CaseSynthesisSubmitResponse:
+      additionalProperties: false
+      description: "Response for `POST /api/v1/kbs/{kb}/cases/{case_id}/synthesis`."
+      properties:
+        kb_number:
+          title: "Kb Number"
+          type: string
+        case_number:
+          title: "Case Number"
+          type: string
+        round:
+          anyOf:
+            - "$ref": "#/components/schemas/CaseSynthesisRoundView"
+            - type: "null"
+          default: null
+        claims:
+          items:
+            "$ref": "#/components/schemas/CaseSynthesisClaimView"
+          title: Claims
+          type: array
+        resolved_claim_ids:
+          items:
+            type: string
+          title: "Resolved Claim Ids"
+          type: array
+        handoff_target:
+          anyOf:
+            - "$ref": "#/components/schemas/CaseAgentBriefView"
+            - type: "null"
+          default: null
+        timeline_entry:
+          "$ref": "#/components/schemas/TimelineEntryView"
+        guardrails:
+          "$ref": "#/components/schemas/CaseGuardrailsView"
+        packet:
+          "$ref": "#/components/schemas/CaseSynthesisPacketResponse"
+      required:
+        - kb_number
+        - case_number
+        - claims
+        - timeline_entry
+        - guardrails
+        - packet
+      title: CaseSynthesisSubmitResponse
+      type: object
+    CaseSynthesisSummaryView:
+      additionalProperties: false
+      description: "Condensed synthesis state included on `CaseDigestResponse`."
+      properties:
+        active_round:
+          anyOf:
+            - "$ref": "#/components/schemas/CaseSynthesisRoundView"
+            - type: "null"
+          default: null
+        handoff_target:
+          anyOf:
+            - "$ref": "#/components/schemas/CaseAgentBriefView"
+            - type: "null"
+          default: null
+        rounds_count:
+          default: 0
+          title: "Rounds Count"
+          type: integer
+        consensus_count:
+          default: 0
+          title: "Consensus Count"
+          type: integer
+        open_tensions_count:
+          default: 0
+          title: "Open Tensions Count"
+          type: integer
+        hypotheses_count:
+          default: 0
+          title: "Hypotheses Count"
+          type: integer
+        evidence_links_count:
+          default: 0
+          title: "Evidence Links Count"
+          type: integer
+        consensus_claims:
+          items:
+            "$ref": "#/components/schemas/CaseSynthesisClaimView"
+          title: "Consensus Claims"
+          type: array
+        open_tensions:
+          items:
+            "$ref": "#/components/schemas/CaseSynthesisClaimView"
+          title: "Open Tensions"
+          type: array
+        hypotheses:
+          items:
+            "$ref": "#/components/schemas/CaseSynthesisClaimView"
+          title: Hypotheses
+          type: array
+        evidence_links:
+          items:
+            "$ref": "#/components/schemas/CaseSynthesisClaimView"
+          title: "Evidence Links"
+          type: array
+        synthesis_summaries:
+          items:
+            "$ref": "#/components/schemas/CaseSynthesisClaimView"
+          title: "Synthesis Summaries"
+          type: array
+      title: CaseSynthesisSummaryView
       type: object
     ConsolidatedObservationItem:
       additionalProperties: false
@@ -9268,6 +11996,35 @@ components:
         - agent_id
         - content_text
       title: CreateTimelineEntryRequest
+      type: object
+    CreateWebhookRequest:
+      additionalProperties: false
+      description: "Request body for `POST /api/v1/kbs/{kb}/webhooks`."
+      properties:
+        url:
+          maxLength: 2048
+          minLength: 1
+          title: Url
+          type: string
+        description:
+          default: ""
+          maxLength: 500
+          title: Description
+          type: string
+        events:
+          items:
+            type: string
+          maxItems: 50
+          minItems: 1
+          title: Events
+          type: array
+        active:
+          default: true
+          title: Active
+          type: boolean
+      required:
+        - url
+      title: CreateWebhookRequest
       type: object
     CrossLayerBridgeItem:
       additionalProperties: false
@@ -13471,6 +16228,40 @@ components:
         - max_degree
       title: GraphStats
       type: object
+    GuardrailsUpdateRequest:
+      additionalProperties: false
+      description: "Request body for `PATCH /api/v1/kbs/{kb}/cases/{case_id}/guardrails`."
+      properties:
+        breaker_state:
+          anyOf:
+            - enum:
+                - closed
+                - open
+              type: string
+            - type: "null"
+          default: null
+          title: "Breaker State"
+        breaker_reason:
+          anyOf:
+            - maxLength: 500
+              type: string
+            - type: "null"
+          default: null
+          title: "Breaker Reason"
+        turn_budget_limit:
+          anyOf:
+            - maximum: 100000
+              minimum: 0
+              type: integer
+            - type: "null"
+          default: null
+          title: "Turn Budget Limit"
+        reset_turns:
+          default: false
+          title: "Reset Turns"
+          type: boolean
+      title: GuardrailsUpdateRequest
+      type: object
     HealthResponse:
       additionalProperties: false
       description: "Response for `GET /api/v1/health`."
@@ -14741,7 +17532,7 @@ components:
       type: object
     RenditionRunItem:
       additionalProperties: false
-      description: "The result of one additional rendition: ``made``, ``existing`` (the document had it), ``queued`` (the agent client writes it with the extraction), or ``failed``."
+      description: "The result of one additional rendition: ``made``, ``existing`` (the document had it), ``queued`` (the agent plugin writes it with the extraction), or ``failed``."
       properties:
         template:
           enum:
@@ -15202,6 +17993,73 @@ components:
         - bundle_id
         - scope
       title: SupportBundleSummary
+      type: object
+    SynthesisEvidenceRefInput:
+      additionalProperties: false
+      description: "Structured local or external evidence reference attached to a synthesis claim."
+      properties:
+        item_kind:
+          enum:
+            - document
+            - entity
+            - timeline_entry
+            - external
+          title: "Item Kind"
+          type: string
+        item_id:
+          anyOf:
+            - maxLength: 128
+              type: string
+            - type: "null"
+          default: null
+          title: "Item Id"
+        url:
+          anyOf:
+            - maxLength: 2048
+              type: string
+            - type: "null"
+          default: null
+          title: Url
+        quote:
+          default: ""
+          maxLength: 500
+          title: Quote
+          type: string
+      required:
+        - item_kind
+      title: SynthesisEvidenceRefInput
+      type: object
+    SynthesisEvidenceRefView:
+      additionalProperties: false
+      description: "Stored evidence reference attached to a synthesis claim."
+      properties:
+        item_kind:
+          enum:
+            - document
+            - entity
+            - timeline_entry
+            - external
+          title: "Item Kind"
+          type: string
+        item_id:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: "Item Id"
+        url:
+          anyOf:
+            - type: string
+            - type: "null"
+          default: null
+          title: Url
+        quote:
+          default: ""
+          title: Quote
+          type: string
+      required:
+        - item_kind
+      title: SynthesisEvidenceRefView
       type: object
     TerminateScribeFederationRequest:
       additionalProperties: false
@@ -16041,6 +18899,33 @@ components:
             type: string
           title: "Denial Reasons"
           type: array
+        case_breaker_state:
+          anyOf:
+            - enum:
+                - closed
+                - open
+              type: string
+            - type: "null"
+          default: null
+          title: "Case Breaker State"
+        case_turn_budget_limit:
+          anyOf:
+            - type: integer
+            - type: "null"
+          default: null
+          title: "Case Turn Budget Limit"
+        case_turns_used:
+          anyOf:
+            - type: integer
+            - type: "null"
+          default: null
+          title: "Case Turns Used"
+        case_turns_remaining:
+          anyOf:
+            - type: integer
+            - type: "null"
+          default: null
+          title: "Case Turns Remaining"
       required:
         - scribe_state
         - federation_scope
@@ -16455,6 +19340,296 @@ components:
             - type: "null"
           default: null
       title: UpdateMemberResponse
+      type: object
+    UpdateWebhookRequest:
+      additionalProperties: false
+      description: "Request body for `PATCH /api/v1/kbs/{kb}/webhooks/{webhook_id}`."
+      properties:
+        url:
+          anyOf:
+            - maxLength: 2048
+              minLength: 1
+              type: string
+            - type: "null"
+          default: null
+          title: Url
+        description:
+          anyOf:
+            - maxLength: 500
+              type: string
+            - type: "null"
+          default: null
+          title: Description
+        events:
+          anyOf:
+            - items:
+                type: string
+              maxItems: 50
+              minItems: 1
+              type: array
+            - type: "null"
+          default: null
+          title: Events
+        active:
+          anyOf:
+            - type: boolean
+            - type: "null"
+          default: null
+          title: Active
+      title: UpdateWebhookRequest
+      type: object
+    WebhookDeleteResponse:
+      additionalProperties: false
+      description: "Response for `DELETE /api/v1/kbs/{kb}/webhooks/{webhook_id}`."
+      properties:
+        webhook_id:
+          title: "Webhook Id"
+          type: string
+        deleted:
+          title: Deleted
+          type: boolean
+      required:
+        - webhook_id
+        - deleted
+      title: WebhookDeleteResponse
+      type: object
+    WebhookDeliveryListResponse:
+      additionalProperties: false
+      description: "Response for `GET /api/v1/kbs/{kb}/webhooks/{webhook_id}/deliveries`."
+      properties:
+        items:
+          items:
+            "$ref": "#/components/schemas/WebhookDeliveryView"
+          title: Items
+          type: array
+        total:
+          title: Total
+          type: integer
+      required:
+        - items
+        - total
+      title: WebhookDeliveryListResponse
+      type: object
+    WebhookDeliveryView:
+      additionalProperties: false
+      description: "Bounded outbound webhook delivery log entry."
+      properties:
+        delivery_id:
+          title: "Delivery Id"
+          type: string
+        webhook_id:
+          title: "Webhook Id"
+          type: string
+        event_id:
+          title: "Event Id"
+          type: integer
+        event_type:
+          title: "Event Type"
+          type: string
+        status:
+          enum:
+            - pending
+            - retrying
+            - delivered
+            - failed
+            - ssrf_blocked
+            - cancelled
+          title: Status
+          type: string
+        attempt_count:
+          title: "Attempt Count"
+          type: integer
+        max_attempts:
+          title: "Max Attempts"
+          type: integer
+        next_attempt_at:
+          title: "Next Attempt At"
+          type: number
+        http_status:
+          anyOf:
+            - type: integer
+            - type: "null"
+          default: null
+          title: "Http Status"
+        error_code:
+          default: ""
+          title: "Error Code"
+          type: string
+        created_at:
+          title: "Created At"
+          type: number
+        updated_at:
+          title: "Updated At"
+          type: number
+        delivered_at:
+          anyOf:
+            - type: number
+            - type: "null"
+          default: null
+          title: "Delivered At"
+      required:
+        - delivery_id
+        - webhook_id
+        - event_id
+        - event_type
+        - status
+        - attempt_count
+        - max_attempts
+        - next_attempt_at
+        - created_at
+        - updated_at
+      title: WebhookDeliveryView
+      type: object
+    WebhookListResponse:
+      additionalProperties: false
+      description: "Response for `GET /api/v1/kbs/{kb}/webhooks`."
+      properties:
+        items:
+          items:
+            "$ref": "#/components/schemas/WebhookView"
+          title: Items
+          type: array
+        total:
+          title: Total
+          type: integer
+      required:
+        - items
+        - total
+      title: WebhookListResponse
+      type: object
+    WebhookSecretResponse:
+      additionalProperties: false
+      description: "One-time secret response for webhook creation and secret rotation."
+      properties:
+        webhook_id:
+          title: "Webhook Id"
+          type: string
+        kb_number:
+          title: "Kb Number"
+          type: string
+        url:
+          title: Url
+          type: string
+        description:
+          default: ""
+          title: Description
+          type: string
+        events:
+          items:
+            type: string
+          title: Events
+          type: array
+        secret_fingerprint:
+          title: "Secret Fingerprint"
+          type: string
+        active:
+          title: Active
+          type: boolean
+        consecutive_failures:
+          default: 0
+          title: "Consecutive Failures"
+          type: integer
+        last_delivery_at:
+          anyOf:
+            - type: number
+            - type: "null"
+          default: null
+          title: "Last Delivery At"
+        last_status_code:
+          anyOf:
+            - type: integer
+            - type: "null"
+          default: null
+          title: "Last Status Code"
+        last_error:
+          default: ""
+          title: "Last Error"
+          type: string
+        created_at:
+          title: "Created At"
+          type: number
+        updated_at:
+          title: "Updated At"
+          type: number
+        secret:
+          title: Secret
+          type: string
+      required:
+        - webhook_id
+        - kb_number
+        - url
+        - events
+        - secret_fingerprint
+        - active
+        - created_at
+        - updated_at
+        - secret
+      title: WebhookSecretResponse
+      type: object
+    WebhookView:
+      additionalProperties: false
+      description: "Public outbound webhook configuration without plaintext secret."
+      properties:
+        webhook_id:
+          title: "Webhook Id"
+          type: string
+        kb_number:
+          title: "Kb Number"
+          type: string
+        url:
+          title: Url
+          type: string
+        description:
+          default: ""
+          title: Description
+          type: string
+        events:
+          items:
+            type: string
+          title: Events
+          type: array
+        secret_fingerprint:
+          title: "Secret Fingerprint"
+          type: string
+        active:
+          title: Active
+          type: boolean
+        consecutive_failures:
+          default: 0
+          title: "Consecutive Failures"
+          type: integer
+        last_delivery_at:
+          anyOf:
+            - type: number
+            - type: "null"
+          default: null
+          title: "Last Delivery At"
+        last_status_code:
+          anyOf:
+            - type: integer
+            - type: "null"
+          default: null
+          title: "Last Status Code"
+        last_error:
+          default: ""
+          title: "Last Error"
+          type: string
+        created_at:
+          title: "Created At"
+          type: number
+        updated_at:
+          title: "Updated At"
+          type: number
+      required:
+        - webhook_id
+        - kb_number
+        - url
+        - events
+        - secret_fingerprint
+        - active
+        - created_at
+        - updated_at
+      title: WebhookView
       type: object
     WikidataExportResponse:
       additionalProperties: false

@@ -44,7 +44,7 @@ from ._context import (
     kb_runtime_context,
     read_v1_json,
     read_v1_json_dict,
-    refuse_server_api_for_agent_client,
+    refuse_server_api_for_agent_plugin,
     resolve_kb,
     resolve_personal_kb_context,
     sees_hidden,
@@ -135,7 +135,7 @@ def _validate_effort(kb_svc: Any, kb_settings: Any, effort: str | None) -> str |
 
 
 async def _parse_ingest_request(ctx: V1Context, request: Request) -> tuple[IngestRequest, str, str | None]:
-    await refuse_server_api_for_agent_client(ctx, request)
+    await refuse_server_api_for_agent_plugin(ctx, request)
     guard = LargePayloadGuard(request)
     if not guard.check_initial():
         raise V1Error(429, "server_busy", "Server is busy; retry later", headers={"Retry-After": "1"})
@@ -808,14 +808,14 @@ def build_document_handlers(ctx: V1Context) -> dict[str, Any]:
         if not doc_id:
             raise V1Error(400, "invalid_document_id", "Document id is required")
         body = await read_v1_json(request, AddRenditionRequest)
-        # The run uses the server API; an agent client writes renditions only with a staged extraction.
-        await refuse_server_api_for_agent_client(ctx, request)
+        # The run uses the server API; an agent plugin writes renditions only with a staged extraction.
+        await refuse_server_api_for_agent_plugin(ctx, request)
         try:
             items = await ctx.run_expensive(kb_svc.add_renditions, doc_id, [body.template])
         except LookupError:
             raise not_found_error("Document not found") from None
         except ValueError as exc:
-            raise V1Error(409, "document_not_extracted", "The document waits for an agent client; add renditions after its extraction") from exc
+            raise V1Error(409, "document_not_extracted", "The document waits for an agent plugin; add renditions after its extraction") from exc
         return JSONResponse(AddRenditionResponse.model_validate({"document_id": doc_id, "rendition": items[0]}).model_dump())
 
     @v1_endpoint

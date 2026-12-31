@@ -952,7 +952,7 @@ def test_telegram_on_document_sanitizes_traversal_filename_and_ssrf_guards(tmp_p
 
     class _FakeMsg:
         def __init__(self) -> None:
-            self.caption = "--agent-client"
+            self.caption = "--agent-plugin"
             self.document = SimpleNamespace(
                 file_name="../../etc/passwd",
                 file_unique_id="uniq42",

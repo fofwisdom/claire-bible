@@ -323,3 +323,202 @@ def test_fetch_web_keeps_dom_body_of_page_with_page_data(monkeypatch):
     doc = web.fetch_web("https://news.example.com/review/1", full_content=True)
 
     assert doc.raw_text.count(_SENTENCE.strip()) == 30
+
+
+# --- lazy-load image placeholders, 1-hop same-origin iframe follow, CDP child-frame fallback ---
+
+
+def test_collect_images_prefers_lazy_attr_over_placeholder_src():
+    html = (
+        "<html><body><article>"
+        '<img src="https://postfiles.pstatic.net/img1.jpg?type=w80_blur" '
+        'data-lazy-src="https://postfiles.pstatic.net/img1.jpg?type=w966" alt="main photo">'
+        '<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" '
+        'data-src="https://cdn.example.com/diagram.png" alt="diagram">'
+        '<img src="https://cdn.example.com/loading.gif" '
+        'data-original="https://cdn.example.com/chart.png" alt="chart">'
+        '<img src="https://cdn.example.com/real.png" '
+        'data-lazy-src="https://cdn.example.com/ignored-lazy.png" alt="real">'
+        '<img src="https://cdn.example.com/spacer.png" '
+        'data-lazy-src="https://cdn.example.com/img2.jpg?type=w80_blur" '
+        'data-original="https://cdn.example.com/fallback-real.png" alt="fallback">'
+        "</article></body></html>"
+    )
+    _, _, _, _, _, images = web._extract_html(html, base_url="https://blog.example.com/post")
+    urls = [im["url"] for im in images]
+    assert "https://postfiles.pstatic.net/img1.jpg?type=w966" in urls
+    assert all("w80_blur" not in u for u in urls)
+    assert "https://cdn.example.com/diagram.png" in urls
+    assert "https://cdn.example.com/chart.png" in urls
+    assert "https://cdn.example.com/real.png" in urls
+    assert "https://cdn.example.com/ignored-lazy.png" not in urls
+    assert "https://cdn.example.com/fallback-real.png" in urls
+
+
+def test_fetch_static_follows_single_same_origin_iframe_and_keeps_effective_url(monkeypatch):
+    from types import SimpleNamespace
+
+    landing_url = "https://blog.example.com/user/123"
+    iframe_url = "https://blog.example.com/PostView.nhn?blogId=user&logNo=123"
+    outer_html = (
+        "<html><head><title>Outer Blog Title</title></head>"
+        '<body><iframe id="mainFrame" src="/PostView.nhn?blogId=user&logNo=123"></iframe>'
+        '<iframe id="adBox" src="https://ads.example.net/banner"></iframe></body></html>'
+    )
+    rich_body = "Actual article content inside iframe. " * 20
+    iframe_html = (
+        "<html><head><title>Short</title></head>"
+        f'<body><article><p>{rich_body}</p><a href="https://ref.example.org/doc">Ref</a>'
+        '<img src="https://cdn.example.com/figure.png" width="800" height="600"></article></body></html>'
+    )
+    responses = {
+        landing_url: SimpleNamespace(status_code=200, headers={"content-type": "text/html"}, content=outer_html.encode(), text=outer_html, url=landing_url),
+        iframe_url: SimpleNamespace(status_code=200, headers={"content-type": "text/html"}, content=iframe_html.encode(), text=iframe_html, url=iframe_url),
+    }
+    calls: list[str] = []
+
+    def fake_get(self, url, **kwargs):
+        calls.append(url)
+        return responses[url]
+
+    monkeypatch.setattr("claire.ingest.fetchers.http.SafeHttpClient.get", fake_get)
+
+    res = web._fetch_static(landing_url)
+    title, text, links, anchors, err, effective_url, images, is_pdf = res
+    assert calls == [landing_url, iframe_url]
+    assert effective_url == landing_url
+    assert title == "Outer Blog Title"
+    assert "Actual article content inside iframe." in text
+    assert "https://ref.example.org/doc" in links
+    assert anchors["https://ref.example.org/doc"] == "Ref"
+    assert any(im["url"] == "https://cdn.example.com/figure.png" for im in images)
+    assert err is None
+    assert is_pdf is False
+
+
+def test_fetch_static_ignores_cross_origin_iframe(monkeypatch):
+    from types import SimpleNamespace
+
+    landing_url = "https://blog.example.com/post/1"
+    outer_html = (
+        "<html><head><title>Shell</title></head>"
+        '<body><iframe id="mainFrame" src="https://other.example.org/embed/1"></iframe></body></html>'
+    )
+    calls: list[str] = []
+
+    def fake_get(self, url, **kwargs):
+        calls.append(url)
+        return SimpleNamespace(status_code=200, headers={"content-type": "text/html"}, content=outer_html.encode(), text=outer_html, url=landing_url)
+
+    monkeypatch.setattr("claire.ingest.fetchers.http.SafeHttpClient.get", fake_get)
+
+    res = web._fetch_static(landing_url)
+    assert calls == [landing_url]
+    assert res[5] == landing_url
+    assert res[0] == "Shell"
+
+
+def test_fetch_static_reraises_blocked_address_from_iframe(monkeypatch):
+    from types import SimpleNamespace
+
+    from claire.ingest.fetchers.http import BlockedAddressError
+
+    landing_url = "https://blog.example.com/post/1"
+    iframe_url = "https://blog.example.com/internal-redirect"
+    outer_html = (
+        "<html><head><title>Shell</title></head>"
+        '<body><iframe src="/internal-redirect"></iframe></body></html>'
+    )
+
+    def fake_get(self, url, **kwargs):
+        if url == iframe_url:
+            raise BlockedAddressError("SSRF policy violation: blocked")
+        return SimpleNamespace(status_code=200, headers={"content-type": "text/html"}, content=outer_html.encode(), text=outer_html, url=landing_url)
+
+    monkeypatch.setattr("claire.ingest.fetchers.http.SafeHttpClient.get", fake_get)
+
+    with pytest.raises(BlockedAddressError, match="SSRF policy violation"):
+        web._fetch_static(landing_url)
+
+
+def test_render_html_cdp_uses_best_child_frame_fallback(monkeypatch):
+    from types import SimpleNamespace
+
+    patchright_sync = pytest.importorskip("patchright.sync_api")
+    from claire.ingest.fetchers import http as http_mod
+
+    monkeypatch.setattr(http_mod, "_policy_from_settings", lambda *_a, **_k: (False, []))
+    monkeypatch.setattr(http_mod, "check_url_safety", lambda *a, **k: None)
+    monkeypatch.setattr(web, "_system_chromium_executable", lambda: None)
+
+    main_html = "<html><head><title>Main Frame Title</title></head><body><div>tiny</div></body></html>"
+    ad_html = "<html><body>" + ("Ad tracker noise. " * 200) + "</body></html>"
+    cross_html = "<html><body>" + ("Cross origin embed text. " * 150) + "</body></html>"
+    same_origin_html = "<html><head></head><body><article>" + ("Same origin article body. " * 40) + "</article></body></html>"
+
+    class _FakeFrame:
+        def __init__(self, url: str, html: str) -> None:
+            self.url = url
+            self._html = html
+
+        def content(self) -> str:
+            return self._html
+
+    main_frame = _FakeFrame("https://blog.naver.com/user/1", main_html)
+    frames = [
+        main_frame,
+        _FakeFrame("about:blank", "<html><body>" + ("blank " * 200) + "</body></html>"),
+        _FakeFrame("https://googleads.g.doubleclick.net/pagead/ads", ad_html),
+        _FakeFrame("https://other.example.org/widget", cross_html),
+        _FakeFrame("https://blog.naver.com/PostView.naver?blogId=user&logNo=1", same_origin_html),
+    ]
+
+    class _FakePage:
+        def __init__(self) -> None:
+            self.main_frame = main_frame
+            self.frames = frames
+
+        def route(self, pattern, handler) -> None:
+            return None
+
+        def goto(self, url, **kwargs) -> None:
+            return None
+
+        def wait_for_timeout(self, ms) -> None:
+            return None
+
+        def content(self) -> str:
+            return main_html
+
+    class _FakeContext:
+        def route(self, pattern, handler) -> None:
+            return None
+
+        def new_page(self) -> _FakePage:
+            return _FakePage()
+
+        def close(self) -> None:
+            return None
+
+    class _FakeBrowser:
+        def new_context(self, **kwargs) -> _FakeContext:
+            return _FakeContext()
+
+        def close(self) -> None:
+            return None
+
+    class _FakePlaywrightCtx:
+        def __enter__(self):
+            return SimpleNamespace(chromium=SimpleNamespace(launch=lambda **kw: _FakeBrowser()))
+
+        def __exit__(self, *args) -> bool:
+            return False
+
+    monkeypatch.setattr(patchright_sync, "sync_playwright", lambda: _FakePlaywrightCtx())
+
+    rendered = web.render_html_cdp("https://blog.naver.com/user/1", wait_seconds=0)
+    title, text = web._extract_html(rendered, base_url="https://blog.naver.com/user/1")[:2]
+    assert "Same origin article body." in text
+    assert "Cross origin embed text." not in text
+    assert "Ad tracker noise." not in text
+    assert title == "Main Frame Title"

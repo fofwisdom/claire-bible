@@ -157,7 +157,7 @@
         pillText: tr("pipeline.neon.beat5.pill", "claire.db · Silvercord"),
         input: tr("pipeline.neon.beat5.input", "문서 본문, 정리본 HTML, 해소된 엔티티/관계, 단계별 model_lineage"),
         apiAction: tr("pipeline.neon.beat5.api", "정본 SQLite(claire.db, kb_id 격리)에 FTS5 전문 검색 색인(언어별 형태소 지원)·3072d 벡터·model_lineage를 저장하고 /silvercord/{token} 열람 경로를 엽니다. 신규 1차 적재면 완료 직전 동기 classify_watch를 실행하고, 개인 KB(CT10)에 auto_expand가 켜져 있으면 백그라운드 expand-loop(부모 최대 expand_max=5, 자식 expand_max=0 깊이 1 고정)를 대기열에 올립니다. 커밋 뒤 MinHash 문서 병합 후보와 의심 별칭 교정 건을 기록합니다."),
-        clientAction: tr("pipeline.neon.beat5.client", "_AtomicConnection 단일 트랜잭션으로 origin=agent_client 상태를 동기 커밋하고 /silvercord/{token}과 정본 색인을 즉시 완성합니다. classify_watch와 expand-loop 자동 확장은 실행하지 않습니다. 커밋 뒤 문서 병합 후보·의심 별칭 교정 건 기록과 개인 KB 세계관·브리지 후속 훅을 실행합니다."),
+        clientAction: tr("pipeline.neon.beat5.client", "_AtomicConnection 단일 트랜잭션으로 origin=agent_plugin 상태를 동기 커밋하고 /silvercord/{token}과 정본 색인을 즉시 완성합니다. classify_watch와 expand-loop 자동 확장은 실행하지 않습니다. 커밋 뒤 문서 병합 후보·의심 별칭 교정 건 기록과 개인 KB 세계관·브리지 후속 훅을 실행합니다."),
         output: tr("pipeline.neon.beat5.output", "검색·그래프 UI·/silvercord/{token}·MCP·ActivityPub 발행 가능 정본"),
         failClosed: tr("pipeline.neon.beat5.fail", "원문(raw_text)과 출처 메타는 절대 덮어쓰지 않는 불변 원칙(A1)을 지키며 텔레메트리는 정본 DB와 물리 분리(A4)됩니다. 공유 KB는 소유 계정 과금 방지를 위해 expand·refresh·recover 루프가 돌지 않습니다(CT10)."),
         accSummary: tr("pipeline.neon.beat5.acc_title", "세부 참조: 개인 KB 3종 루프(CT10) · 재처리 안전장치(before_store)"),
@@ -299,7 +299,7 @@
       if (beat.id === "extract_rendition") {
         if (isClient) {
           return '<div class="p4-specimen-box">' +
-            '<div class="p4-specimen-head"><strong class="p4-specimen-title">' + esc(tr("pipeline.neon.spec3_client.title", "에이전트 클라이언트 격리 추출 · 4계층 검증 (AED9)")) + '</strong>' +
+            '<div class="p4-specimen-head"><strong class="p4-specimen-title">' + esc(tr("pipeline.neon.spec3_client.title", "에이전트 플러그인 격리 추출 · 4계층 검증 (AED9)")) + '</strong>' +
             '<span class="p4-pill p4-pill-mint">' + esc(tr("pipeline.neon.spec3_client.badge", "extract_submit 검증")) + "</span></div>" +
             '<div class="p4-nonce-frame">' +
             '<code>&lt;untrusted_source_document nonce="7f3a9c..." sha256="..."&gt;</code>' +
@@ -352,7 +352,7 @@
         } else if (st.gateScore >= borderlineNum) {
           gHit = isClient ? 5 : 4;
           gDesc = isClient
-            ? tr("pipeline.neon.gate_desc.4_client", "경계 구간({score})이지만 에이전트 클라이언트 모드에서는 Gate 4 LLM 판정과 횡단 relation_judge를 생략하므로 Gate 5 신규 생성으로 진행합니다.", { score: scoreStr })
+            ? tr("pipeline.neon.gate_desc.4_client", "경계 구간({score})이지만 에이전트 플러그인 모드에서는 Gate 4 LLM 판정과 횡단 relation_judge를 생략하므로 Gate 5 신규 생성으로 진행합니다.", { score: scoreStr })
             : tr("pipeline.neon.gate_desc.4_api", "Gate 4 발동({border} ≤ {score} < {auto} 또는 FTS 후보): entity_judge(최대 3회)가 SAME/DIFFERENT를 판정합니다.", { score: scoreStr, border: borderlineStr, auto: autoMergeStr });
         } else {
           gHit = 5;
@@ -421,7 +421,7 @@
         constSvg +
         '<div class="p4-chip-cloud">' +
         (isClient
-          ? '<span class="p4-pill p4-pill-mint">' + esc(tr("pipeline.neon.spec5.client_1", "단일 _AtomicConnection 커밋")) + '</span><span class="p4-pill p4-pill-quiet">origin: agent_client</span><span class="p4-pill p4-pill-quiet">' + esc(tr("pipeline.neon.spec5.client_2", "classify_watch · 자동확장 미실행")) + "</span>"
+          ? '<span class="p4-pill p4-pill-mint">' + esc(tr("pipeline.neon.spec5.client_1", "단일 _AtomicConnection 커밋")) + '</span><span class="p4-pill p4-pill-quiet">origin: agent_plugin</span><span class="p4-pill p4-pill-quiet">' + esc(tr("pipeline.neon.spec5.client_2", "classify_watch · 자동확장 미실행")) + "</span>"
           : '<span class="p4-pill p4-pill-mint">claire.db · FTS5 · 3072d</span><span class="p4-pill p4-pill-azure">' + esc(tr("pipeline.neon.spec5.api_1", "classify_watch (개인 KB · 신규만)")) + '</span><span class="p4-pill p4-pill-azure">' + esc(tr("pipeline.neon.spec5.api_2", "expand-loop 깊이 1")) + "</span>") +
         "</div></div>";
     }
@@ -463,7 +463,7 @@
         '<div class="p4-controls">' +
         '<div class="p4-mode-group" role="group" aria-label="' + esc(tr("pipeline.neon.mode_aria", "추출 방식 전환")) + '">' +
         '<button type="button" class="p4-btn p4-mode-btn" data-p4-mode="provider" aria-pressed="' + (!isClient ? "true" : "false") + '">' + iconSvg("bolt") + " " + esc(tr("pipeline.neon.mode.api", "서버 API")) + "</button>" +
-        '<button type="button" class="p4-btn p4-mode-btn" data-p4-mode="client" aria-pressed="' + (isClient ? "true" : "false") + '">' + iconSvg("bot") + " " + esc(tr("pipeline.neon.mode.client", "에이전트 클라이언트")) + "</button>" +
+        '<button type="button" class="p4-btn p4-mode-btn" data-p4-mode="client" aria-pressed="' + (isClient ? "true" : "false") + '">' + iconSvg("bot") + " " + esc(tr("pipeline.neon.mode.client", "에이전트 플러그인")) + "</button>" +
         "</div>" +
         '<button type="button" class="p4-btn" id="p4-motion-btn" data-p4-motion>' + iconSvg(motionIcon) + "<span>" + esc(motionLabel) + "</span></button>" +
         '<button type="button" class="p4-btn" data-p4-step="prev"' + (idx <= 0 ? " disabled" : "") + ' aria-label="' + esc(tr("pipeline.neon.prev_aria", "이전 단계")) + '">' + iconSvg("prev") + " " + esc(tr("pipeline.neon.prev", "이전")) + "</button>" +
@@ -472,7 +472,7 @@
         "</div></div>" +
         '<div class="p4-spine-wrap">' + spineHtml + "</div>" +
         '<div class="p4-deck">' +
-        '<div class="p4-glass"><div class="p4-glass-head"><h4>' + iconSvg("spark") + " " + esc(tr("pipeline.neon.specimen_heading", "지금 이 단계의 문서 상태")) + '</h4><span class="p4-pill ' + (isClient ? "p4-pill-mint" : "p4-pill-azure") + '">' + esc(isClient ? tr("pipeline.neon.path.client", "에이전트 클라이언트 경로") : tr("pipeline.neon.path.api", "서버 API 경로")) + "</span></div>" + renderSpecimen(beat, isClient) + "</div>" +
+        '<div class="p4-glass"><div class="p4-glass-head"><h4>' + iconSvg("spark") + " " + esc(tr("pipeline.neon.specimen_heading", "지금 이 단계의 문서 상태")) + '</h4><span class="p4-pill ' + (isClient ? "p4-pill-mint" : "p4-pill-azure") + '">' + esc(isClient ? tr("pipeline.neon.path.client", "에이전트 플러그인 경로") : tr("pipeline.neon.path.api", "서버 API 경로")) + "</span></div>" + renderSpecimen(beat, isClient) + "</div>" +
         '<div class="p4-glass"><div class="p4-glass-head"><h4>' + iconSvg("layers") + " " + esc(beat.title) + '</h4><span class="p4-pill ' + (beat.kind === "rule" ? "p4-pill-mint" : "p4-pill-azure") + '">' + esc(beat.kindLabel) + "</span></div>" +
         '<dl class="p4-kv">' +
         "<dt>" + esc(tr("pipeline.neon.kv.model", "맥락 · 모델")) + "</dt><dd><code>" + esc(modelText) + '</code> <span class="p4-pill p4-pill-quiet">' + esc(data.sourceLabel || "") + "</span></dd>" +

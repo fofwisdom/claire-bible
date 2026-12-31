@@ -199,7 +199,7 @@ def test_mcp_owner_bearer_tools_list_and_call(tmp_path: Path) -> None:
         assert resp.status_code == 200
         body = resp.json()
         names = {t["name"] for t in body["result"]["tools"]}
-        assert len(names) == 31 and {
+        assert len(names) == 36 and {
             "kb_list",
             "kb_overview",
             "layer_list",
@@ -224,6 +224,11 @@ def test_mcp_owner_bearer_tools_list_and_call(tmp_path: Path) -> None:
             "timeline_react",
             "timeline_media_create",
             "timeline_digest",
+            "timeline_research",
+            "case_synthesis_get",
+            "case_synthesis_submit",
+            "case_events_poll",
+            "case_events_ack",
             "extract_spec",
             "extract_stage",
             "extract_queue",

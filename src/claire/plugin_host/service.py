@@ -49,6 +49,20 @@ class AutoEnableResult:
     enabled_plugins: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class SubmissionPolicyResult:
+    agent_adapter_submission_policy: str
+    auto_review_submitted_adapters: bool
+    auto_activate_reviewed_adapters: bool
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "agent_adapter_submission_policy": self.agent_adapter_submission_policy,
+            "auto_review_submitted_adapters": self.auto_review_submitted_adapters,
+            "auto_activate_reviewed_adapters": self.auto_activate_reviewed_adapters,
+        }
+
+
 def _settings(settings: Any) -> Any:
     if settings is None:
         from ..core.config import get_settings
@@ -89,8 +103,12 @@ def list_plugins(settings: Any = None, *, locale: str = "en") -> dict[str, Any]:
         "core_commit": running_core_commit(),
         "project_plugin_folder": str(rt.project_plugin_folder()),
         "plugin_folder": str(rt.plugin_folder(s)),
+        "submitted_plugin_folder": str(rt.submitted_plugin_folder(s)),
         "initialized": snap.initialized,
         "auto_enable_new": snap.auto_enable_new,
+        "agent_adapter_submission_policy": snap.agent_adapter_submission_policy,
+        "auto_review_submitted_adapters": snap.auto_review_submitted_adapters,
+        "auto_activate_reviewed_adapters": snap.auto_activate_reviewed_adapters,
         "unknown_folders": [str(p) for p in snap.unknown_folders],
         "plugins": plugins,
         "process_reports": read_process_reports(Path(s.data_dir)),
@@ -243,6 +261,53 @@ def set_auto_enable_new(
     return AutoEnableResult(auto_enable_new=bool(enabled), enabled_plugins=enabled_ids)
 
 
+def update_submission_policies(
+    *,
+    submission_policy: str | None = None,
+    auto_review: bool | None = None,
+    auto_activate: bool | None = None,
+    agent_adapter_submission_policy: str | None = None,
+    auto_review_submitted_adapters: bool | None = None,
+    auto_activate_reviewed_adapters: bool | None = None,
+    actor: int | None,
+    via: str,
+    settings: Any = None,
+) -> SubmissionPolicyResult:
+    """Update agent adapter submission, automatic review, and automatic activation policies."""
+    from ..store import db as dbm
+    from ..store import plugins as store
+
+    resolved_policy = submission_policy if submission_policy is not None else agent_adapter_submission_policy
+    resolved_review = auto_review if auto_review is not None else auto_review_submitted_adapters
+    resolved_activate = auto_activate if auto_activate is not None else auto_activate_reviewed_adapters
+
+    if resolved_policy is not None and (not isinstance(resolved_policy, str) or resolved_policy not in store.SUBMISSION_POLICIES):
+        raise PluginServiceError(400, "invalid_request", f"agent_adapter_submission_policy must be one of {list(store.SUBMISSION_POLICIES)}")
+
+    s = _settings(settings)
+    conn = dbm.connect_existing(rt.server_db_file(s))
+    try:
+        if store.read_records(conn) is None:
+            raise PluginServiceError(409, "plugin_store_not_started", "the plugin store has not started on this server; run `./cb-manuscript update`")
+        updated = store.set_submission_policies(
+            conn,
+            submission_policy=resolved_policy,
+            auto_review=resolved_review,
+            auto_activate=resolved_activate,
+            changed_by=actor,
+        )
+    finally:
+        conn.close()
+    result = SubmissionPolicyResult(
+        agent_adapter_submission_policy=updated.agent_adapter_submission_policy,
+        auto_review_submitted_adapters=bool(updated.auto_review_submitted_adapters),
+        auto_activate_reviewed_adapters=bool(updated.auto_activate_reviewed_adapters),
+    )
+    _audit(s, actor=actor, action="plugin.submission_policy", detail={**result.to_dict(), "via": via})
+    runtime().invalidate()
+    return result
+
+
 def start_store(settings: Any = None) -> int | None:
     """The first start of the plugin store (§11 item 1), for ``claire migrate``. Return the count of enabled project plugins, or ``None`` when the store has started before or no project plugin exists."""
     from ..store import db as dbm
@@ -278,6 +343,7 @@ __all__ = [
     "AutoEnableResult",
     "PluginServiceError",
     "STATE_ENABLED",
+    "SubmissionPolicyResult",
     "SwitchResult",
     "delete_record",
     "get_status",
@@ -287,4 +353,5 @@ __all__ = [
     "snapshot",
     "start_store",
     "switch_plugin",
+    "update_submission_policies",
 ]

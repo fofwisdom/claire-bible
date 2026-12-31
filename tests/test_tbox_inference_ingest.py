@@ -537,7 +537,7 @@ def test_pipeline_ingest_mirrors_propositions_symmetry_acyclic_and_provenance() 
         assert leg_rels[0]["confidence"] == 1.0
         legacy_doc_09 = Document(id="doc-legacy-09", title="Legacy 0.9", raw_text="Legacy text 0.9")
         dbm.insert_document(conn, legacy_doc_09, kb_id=1)
-        dbm.log_extraction(conn, document_id=legacy_doc_09.id, provider="agent_client", model="m", prompt_version="v1", raw_response=json.dumps({"entities": [], "relations": [{"source": "LegacyOrg", "target": "AlphaTool", "type": "uses", "confidence": 0.9}]}), kb_id=1)
+        dbm.log_extraction(conn, document_id=legacy_doc_09.id, provider="agent_plugin", model="m", prompt_version="v1", raw_response=json.dumps({"entities": [], "relations": [{"source": "LegacyOrg", "target": "AlphaTool", "type": "uses", "confidence": 0.9}]}), kb_id=1)
         leg_rels_09 = prov.relations(legacy_doc_09.id)
         assert leg_rels_09 is not None and [r["confidence"] for r in leg_rels_09] == [1.0]
         assert rollback_resolution(conn, dec, kb_id=1, document_id=legacy_doc.id) is False  # sole source stays

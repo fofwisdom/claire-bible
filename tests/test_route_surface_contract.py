@@ -112,6 +112,7 @@ SYSTEM = {
     # The laboratory (LABORATORY_DESIGN.md): the server administrator only.
     "/laboratory", "/laboratory/measurements", "/laboratory/shadows", "/api/admin/laboratory/runs", "/api/admin/laboratory/runs/{run_id}", "/api/admin/laboratory/stt-hints", "/api/admin/laboratory/decisions-shadow",
     "/admin/plugins", "/api/admin/plugins", "/api/admin/plugins/{id}",
+    "/api/admin/plugin-submissions", "/api/admin/plugin-submissions/{id}", "/api/admin/plugin-submissions/{id}/review", "/api/admin/plugin-submissions/{id}/approve", "/api/admin/plugin-submissions/{id}/reject",
     "/account/telegram", "/account/notifications", "/account/backups", "/account/federation", "/account/agents",
     "/support/bundles",
     # The steps of one document and the AI of each step, for each account.
@@ -200,10 +201,13 @@ ADMIN_KEYS = {
     *((m, p) for p in ("/api/admin/graph/document-merge/settings", "/api/admin/graph/document-merge/report", "/api/admin/graph/document-merge/proposals") for m in ("GET", "HEAD")),
     ("PUT", "/api/admin/graph/document-merge/settings"),
     ("POST", "/api/admin/graph/document-merge/sweep"),
-    *((m, p) for p in ("/admin/plugins", "/api/admin/plugins") for m in ("GET", "HEAD")),
+    *((m, p) for p in ("/admin/plugins", "/api/admin/plugins", "/api/admin/plugin-submissions", "/api/admin/plugin-submissions/{id}") for m in ("GET", "HEAD")),
     ("PUT", "/api/admin/plugins"),
     ("PUT", "/api/admin/plugins/{id}"),
     ("DELETE", "/api/admin/plugins/{id}"),
+    ("POST", "/api/admin/plugin-submissions/{id}/review"),
+    ("POST", "/api/admin/plugin-submissions/{id}/approve"),
+    ("POST", "/api/admin/plugin-submissions/{id}/reject"),
     ("GET", "/openapi/admin.json"),
     ("HEAD", "/openapi/admin.json"),
     ("DELETE", "/api/v1/kbs/{kb}"),

@@ -190,7 +190,7 @@ def _embed_identity(
     if embed_provider:
         ident = EmbedPin(embed_provider.strip(), ident.model)
     return ident, provider is not None
-# Call (new_name, new_type, new_observations, candidate[, new_aliases]) to check if the entities are the same. True: SAME; False: DIFFERENT; None: the judge has no answer (the agent client did not answer the request, EXTRACTION_PATH_PARITY_DESIGN.md Section 9.3 item 3). The resolver does with None what it does with DIFFERENT, and records the outcome `agent_unanswered`.
+# Call (new_name, new_type, new_observations, candidate[, new_aliases]) to check if the entities are the same. True: SAME; False: DIFFERENT; None: the judge has no answer (the agent plugin did not answer the request, EXTRACTION_PATH_PARITY_DESIGN.md Section 9.3 item 3). The resolver does with None what it does with DIFFERENT, and records the outcome `agent_unanswered`.
 JudgeFn = Callable[..., bool | None]
 
 # The trace outcome of a borderline candidate whose judge gave no answer.

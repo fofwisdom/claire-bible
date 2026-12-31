@@ -1,4 +1,4 @@
-// The extraction choice of the ingest dialog (AGENT_DRIVEN_EXTRACTION_AND_EMBEDDING_DESIGN.md decision AED4-rev) against the real E2E server: with an API, "Ingest now with the API" is first and checked, and "Wait for the agent client" is second; without an API, the queue of the agent client is the only choice. Each ingest request sends the choice in "extraction_mode".
+// The extraction choice of the ingest dialog (AGENT_DRIVEN_EXTRACTION_AND_EMBEDDING_DESIGN.md decision AED4-rev) against the real E2E server: with an API, "Ingest now with the API" is first and checked, and "Wait for the agent plugin" is second; without an API, the queue of the agent plugin is the only choice. Each ingest request sends the choice in "extraction_mode".
 const { test, expect } = require('@playwright/test');
 const { authenticateOwner, watchErrors, expectNoRawKeys } = require('./support/console_pages');
 
@@ -24,7 +24,7 @@ function extractionValues(modal) {
   return modal.locator('#ingest-extraction-grid input[name="ingest-extraction"]').evaluateAll((els) => els.map((el) => el.value));
 }
 
-test('with an API the dialog shows the API first and checked, then the agent client queue, and sends each choice', async ({ page }) => {
+test('with an API the dialog shows the API first and checked, then the agent plugin queue, and sends each choice', async ({ page }) => {
   await page.setViewportSize({ width: 1360, height: 900 });
   const errors = watchErrors(page);
   const bodies = [];
@@ -41,7 +41,7 @@ test('with an API the dialog shows the API first and checked, then the agent cli
   await expect.poll(() => extractionValues(modal)).toEqual(['provider', 'client']);
   await expect(modal.locator('#ingextraction-provider')).toBeChecked();
   await expect(modal.locator('label[for="ingextraction-provider"]')).toHaveText('API로 바로 적재');
-  await expect(modal.locator('label[for="ingextraction-client"]')).toHaveText('에이전트 클라이언트 대기');
+  await expect(modal.locator('label[for="ingextraction-client"]')).toHaveText('에이전트 플러그인 대기');
   await expect(modal.locator('#ingest-extraction-hint')).toBeHidden();
   await expect(modal.locator('#ingamount-standard')).toHaveCount(0);
   await expect(modal.locator('#ingamount-full')).toHaveCount(0);
@@ -49,16 +49,16 @@ test('with an API the dialog shows the API first and checked, then the agent cli
   await expect(apiOnly).toHaveCount(1);
   await expectNoRawKeys(page);
 
-  // The queue of the agent client: effort does not apply. The server keeps the source in the queue.
+  // The queue of the agent plugin: effort does not apply. The server keeps the source in the queue.
   await modal.locator('label[for="ingextraction-client"]').click();
   // Playwright's toBeDisabled ignores a fieldset: the fieldset has the attribute, and its inputs are disabled.
   for (const fieldset of await apiOnly.all()) await expect(fieldset).toHaveAttribute('disabled', '');
   await expect(modal.locator('#ingeffort-default')).toBeDisabled();
-  await modal.locator('#ingin').fill('Title: Queue note\nBody: a note that waits for the agent client of the owner.');
+  await modal.locator('#ingin').fill('Title: Queue note\nBody: a note that waits for the agent plugin of the owner.');
   await modal.locator('#btn-submit-ingest').click();
   const staged = page.locator('#panel #ingest-staged');
   await expect(staged).toBeVisible();
-  await expect(staged).toContainText('에이전트 클라이언트 대기 중');
+  await expect(staged).toContainText('에이전트 플러그인 대기 중');
   await expect(page.locator('#panel')).toContainText('원문 전체가 잡 큐에서 기다립니다.');
   expect(bodies).toHaveLength(1);
   expect(bodies[0]).toMatchObject({ extraction_mode: 'client', full_content: true, renditions: [] });

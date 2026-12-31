@@ -1060,6 +1060,21 @@ class AccountStore:
 
         _gc_account_disk_artifacts(self.conn, account_id, data_dir=data_dir)
 
+        from . import actor_keys, auth_db, kb_cases
+
+        revoked_slots = kb_cases.revoke_agents_for_purged_account(self.conn, account_id, now=when)
+        if revoked_slots:
+            ddir = Path(data_dir) if data_dir is not None else _detect_data_dir(self.conn)
+            if ddir is not None:
+                auth_path = auth_db.auth_db_path(ddir)
+                if auth_path.is_file():
+                    auth_conn = auth_db.connect_auth_db(auth_path)
+                    try:
+                        for slot in revoked_slots:
+                            actor_keys.delete_agent_actor_keys(auth_conn, slot)
+                    finally:
+                        auth_conn.close()
+
         cur = self.conn.execute(
             "UPDATE accounts SET status='purged', delete_after=NULL, updated_at=? WHERE id=?",
             (when, account_id),

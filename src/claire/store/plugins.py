@@ -15,11 +15,13 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace as dc_replace
 from pathlib import Path
 from typing import Any
 
 SETTING_KEY = "plugins"
+SUBMISSION_POLICIES: tuple[str, ...] = ("members", "admin_only", "off")
+DEFAULT_SUBMISSION_POLICY = "members"
 
 
 class PluginRecordError(RuntimeError):
@@ -49,6 +51,15 @@ class PluginRecords:
     initialized_at: float
     records: dict[str, PluginRecord]
     auto_enable_new: bool = False
+    agent_adapter_submission_policy: str = DEFAULT_SUBMISSION_POLICY
+    auto_review_submitted_adapters: bool = False
+    auto_activate_reviewed_adapters: bool = False
+
+
+def _validate_submission_policy(value: Any) -> str:
+    if not isinstance(value, str) or value not in SUBMISSION_POLICIES:
+        raise ValueError(f"agent_adapter_submission_policy must be one of {list(SUBMISSION_POLICIES)}, got {value!r}")
+    return value
 
 
 def _parse(raw: str) -> PluginRecords:
@@ -64,20 +75,29 @@ def _parse(raw: str) -> PluginRecords:
             )
             for plugin_id, item in data["records"].items()
         }
+        raw_policy = data.get("agent_adapter_submission_policy", DEFAULT_SUBMISSION_POLICY)
+        policy = DEFAULT_SUBMISSION_POLICY if raw_policy is None else _validate_submission_policy(raw_policy)
         return PluginRecords(
             initialized_at=float(data["initialized_at"]),
             records=records,
             auto_enable_new=bool(data.get("auto_enable_new", False)),
+            agent_adapter_submission_policy=policy,
+            auto_review_submitted_adapters=bool(data.get("auto_review_submitted_adapters", False)),
+            auto_activate_reviewed_adapters=bool(data.get("auto_activate_reviewed_adapters", False)),
         )
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
         raise PluginRecordError(f"server_settings.{SETTING_KEY} is not valid: {exc}") from exc
 
 
 def _dump(records: PluginRecords) -> str:
+    policy = _validate_submission_policy(records.agent_adapter_submission_policy)
     return json.dumps(
         {
             "initialized_at": records.initialized_at,
             "auto_enable_new": bool(records.auto_enable_new),
+            "agent_adapter_submission_policy": policy,
+            "auto_review_submitted_adapters": bool(records.auto_review_submitted_adapters),
+            "auto_activate_reviewed_adapters": bool(records.auto_activate_reviewed_adapters),
             "records": {k: v.to_dict() for k, v in sorted(records.records.items())},
         },
         ensure_ascii=False,
@@ -175,7 +195,7 @@ def switch(
             changed_at=ts,
             changed_by=changed_by,
         )
-        result = PluginRecords(initialized_at=current.initialized_at, records=records, auto_enable_new=current.auto_enable_new)
+        result = dc_replace(current, records=records)
         _write(conn, result, updated_by=changed_by, now=ts)
         conn.execute("COMMIT")
         return result
@@ -198,7 +218,38 @@ def set_auto_enable_new(
         current = read_records(conn)
         if current is None:
             raise PluginRecordError("the plugin store has not started on this server")
-        result = PluginRecords(initialized_at=current.initialized_at, records=current.records, auto_enable_new=bool(enabled))
+        result = dc_replace(current, auto_enable_new=bool(enabled))
+        _write(conn, result, updated_by=changed_by, now=ts)
+        conn.execute("COMMIT")
+        return result
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+
+
+def set_submission_policies(
+    conn: sqlite3.Connection,
+    *,
+    submission_policy: str | None = None,
+    auto_review: bool | None = None,
+    auto_activate: bool | None = None,
+    changed_by: int | None,
+    now: float | None = None,
+) -> PluginRecords:
+    """Update one or more agent-submitted adapter policy settings in one transaction."""
+    validated_policy = _validate_submission_policy(submission_policy) if submission_policy is not None else None
+    ts = time.time() if now is None else now
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        current = read_records(conn)
+        if current is None:
+            raise PluginRecordError("the plugin store has not started on this server")
+        result = dc_replace(
+            current,
+            agent_adapter_submission_policy=validated_policy if validated_policy is not None else current.agent_adapter_submission_policy,
+            auto_review_submitted_adapters=bool(auto_review) if auto_review is not None else current.auto_review_submitted_adapters,
+            auto_activate_reviewed_adapters=bool(auto_activate) if auto_activate is not None else current.auto_activate_reviewed_adapters,
+        )
         _write(conn, result, updated_by=changed_by, now=ts)
         conn.execute("COMMIT")
         return result
@@ -235,12 +286,7 @@ def auto_enable_new_plugins(
             )
             enabled_ids.append(plugin_id)
         if enabled_ids:
-            _write(
-                conn,
-                PluginRecords(initialized_at=current.initialized_at, records=records, auto_enable_new=current.auto_enable_new),
-                updated_by=None,
-                now=ts,
-            )
+            _write(conn, dc_replace(current, records=records), updated_by=None, now=ts)
         conn.execute("COMMIT")
         return enabled_ids
     except BaseException:
@@ -258,7 +304,7 @@ def delete_record(conn: sqlite3.Connection, plugin_id: str, *, changed_by: int |
             conn.execute("COMMIT")
             return False
         records = {k: v for k, v in current.records.items() if k != plugin_id}
-        _write(conn, PluginRecords(initialized_at=current.initialized_at, records=records, auto_enable_new=current.auto_enable_new), updated_by=changed_by, now=ts)
+        _write(conn, dc_replace(current, records=records), updated_by=changed_by, now=ts)
         conn.execute("COMMIT")
         return True
     except BaseException:

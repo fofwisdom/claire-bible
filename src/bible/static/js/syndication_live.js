@@ -3032,7 +3032,7 @@
         const r = await fetch(statsUrl, { cache: "no-store", priority });
         if (!r.ok) return;
         const d = await r.json();
-        // The extraction modes of the ingest dialogs (AED4-rev): the API first and checked when the account has one, then the agent client queue.
+        // The extraction modes of the ingest dialogs (AED4-rev): the API first and checked when the account has one, then the agent plugin queue.
         if (d && Array.isArray(d.extraction_modes)) {
       state.latestExtractionModes = d.extraction_modes.slice();
     }
@@ -3068,7 +3068,7 @@
       if (submitBtn) submitBtn.disabled = true;
       ticker(tr("synd.kb.ingest.sending"));
       try {
-        // The queue of the agent client keeps the full source and calls no LLM: effort does not apply.
+        // The queue of the agent plugin keeps the full source and calls no LLM: effort does not apply.
         const renditions = window.ClaireIngestDialogs && typeof window.ClaireIngestDialogs.selectedRenditions === "function" ? window.ClaireIngestDialogs.selectedRenditions() : [];
         const bodyObj = { payload, full_content: true, extraction_mode: extractionMode, renditions, async_renditions: true };
         if (!toClient && effortChoice && effortChoice.value) bodyObj.effort = effortChoice.value;

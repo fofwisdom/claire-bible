@@ -436,7 +436,7 @@
     $("item-ingest-note").textContent = tr("synd.feeds.ingest_note");
     $("item-ingest-source").textContent = `${item.feed_title || ""} — ${item.url}`;
     $("btn-item-ingest").disabled = false;
-    // The extraction choice (AED4-rev): the API first and checked when the account has one, then the agent client queue.
+    // The extraction choice (AED4-rev): the API first and checked when the account has one, then the agent plugin queue.
     if (window.ClaireIngestDialogs && typeof window.ClaireIngestDialogs.resetExtractionGrid === "function") {
       window.ClaireIngestDialogs.resetExtractionGrid("item-ingest-extraction-grid");
       window.ClaireIngestDialogs.refreshExtractionModes();

@@ -179,7 +179,7 @@ const missingDetail = DocView.renderBodyHtml({ id: 'd2', summary: 'Has summary' 
 assert.ok(missingDetail.includes('stt-trunc-banner'));
 assert.ok(missingDetail.includes('reader.banner.no_detail'));
 
-// renderDocMetaHtml interface: badges, truncation counts, agent_client hiding, showOrigin=false
+// renderDocMetaHtml interface: badges, truncation counts, agent_plugin hiding, showOrigin=false
 const trMap = {
   'reader.open_source': '원문 열기',
   'reader.open_raw': '원본 파일',
@@ -217,7 +217,7 @@ const metaFull = DocView.renderDocMetaHtml({
   references_truncated: true,
   orig_chars: 12000,
   raw_chars: 4800,
-  extraction_provider: 'agent_client',
+  extraction_provider: 'agent_plugin',
   extraction_model: 'gemini-test-1',
 }, { t, showOrigin: true, canAccessRaw: true });
 assert.ok(metaFull.includes('원문 열기'));
@@ -238,10 +238,10 @@ assert.ok(!metaNoAddress.includes('원본 파일'));
 const metaAgentNoModel = DocView.renderDocMetaHtml({
   id: 'doc-2',
   raw_text: 'hello',
-  extraction_provider: 'agent_client',
+  extraction_provider: 'agent_plugin',
   extraction_model: '',
 }, { t, showOrigin: false });
-assert.ok(!metaAgentNoModel.includes('agent_client'));
+assert.ok(!metaAgentNoModel.includes('agent_plugin'));
 assert.ok(!metaAgentNoModel.includes('model-badge'));
 assert.ok(metaAgentNoModel.includes('data-source-badge="full"'));
 

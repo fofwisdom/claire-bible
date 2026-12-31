@@ -326,8 +326,8 @@ def apply_source_rule(
     return [hide_document_source(d) if str(d.get("id") or "") in hidden else d for d in documents]
 
 
-def is_agent_client_request(ctx: V1Context, request: Request) -> bool:
-    """Return True when authenticated by an OAuth 2.1 agent client token (AED4-rev)."""
+def is_agent_plugin_request(ctx: V1Context, request: Request) -> bool:
+    """Return True when authenticated by an OAuth 2.1 agent plugin token (AED4-rev)."""
     principal = enforce_v1_auth_policy(request)
     credential_id = principal.credential_id or ""
     if principal.channel != "bearer" or principal.account_id is None:
@@ -348,13 +348,13 @@ def is_agent_client_request(ctx: V1Context, request: Request) -> bool:
         conn.close()
 
 
-async def refuse_server_api_for_agent_client(ctx: V1Context, request: Request) -> None:
-    """Reject agent client requests on server HTTP ingest and provider-extraction routes (AED4-rev)."""
-    if await asyncio.to_thread(is_agent_client_request, ctx, request):
+async def refuse_server_api_for_agent_plugin(ctx: V1Context, request: Request) -> None:
+    """Reject agent plugin requests on server HTTP ingest and provider-extraction routes (AED4-rev)."""
+    if await asyncio.to_thread(is_agent_plugin_request, ctx, request):
         raise V1Error(
             403,
-            "agent_client_provider_refused",
-            "Agent clients must stage and submit sources via MCP extract_* or /api/client-extraction/*",
+            "agent_plugin_provider_refused",
+            "Agent plugins must stage and submit sources via MCP extract_* or /api/client-extraction/*",
         )
 
 

@@ -20,7 +20,7 @@ import threading
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Callable, Iterable, Literal
+from typing import Any, Callable, Iterable, Literal, TypedDict
 
 from ..core import ids
 from ..accounts.invites import (
@@ -1986,10 +1986,17 @@ def linked_account_ids_by_issuer(conn: sqlite3.Connection) -> dict[str, set[int]
     return accounts
 
 
+class _OrphanedIssuerGroup(TypedDict):
+    issuers: set[str]
+    accounts: set[int]
+    identities: int
+    provider_ids: set[str]
+
+
 def orphaned_issuer_summaries(conn: sqlite3.Connection, entries: list["IdpProviderMeta"]) -> list[dict[str, Any]]:
     """Summarize stored identities whose issuer key is not served by any configured IdP entry."""
     active_keys = {served_issuer(entry) for entry in entries}
-    groups: dict[str, dict[str, Any]] = {}
+    groups: dict[str, _OrphanedIssuerGroup] = {}
     for row in conn.execute("SELECT iss, account_id, provider_id FROM account_identities"):
         stored_iss = str(row[0])
         key = issuer_key(stored_iss)
@@ -1997,8 +2004,9 @@ def orphaned_issuer_summaries(conn: sqlite3.Connection, entries: list["IdpProvid
             continue
         group = groups.get(key)
         if group is None:
-            group = {"issuers": set(), "accounts": set(), "identities": 0, "provider_ids": set()}
-            groups[key] = group
+            new_group: _OrphanedIssuerGroup = {"issuers": set(), "accounts": set(), "identities": 0, "provider_ids": set()}
+            groups[key] = new_group
+            group = new_group
         group["issuers"].add(stored_iss)
         group["accounts"].add(int(row[1]))
         group["identities"] += 1

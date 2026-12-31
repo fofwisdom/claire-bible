@@ -1,6 +1,6 @@
 """Interface of the rendition template set (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.2).
 
-The body render and the agent client task (phase E3) read the templates through this interface. The structure: core rules (공통 원칙), fixed rules that no template replaces, traits (특성), and the changes of each template.
+The body render and the agent plugin task (phase E3) read the templates through this interface. The structure: core rules (공통 원칙), fixed rules that no template replaces, traits (특성), and the changes of each template.
 """
 
 from __future__ import annotations

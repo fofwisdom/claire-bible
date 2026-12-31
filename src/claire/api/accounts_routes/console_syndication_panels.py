@@ -104,12 +104,12 @@ def _query_agent_onboarding_progress(conn: Any, account: accounts_store.Account)
         (int(account.id),),
     ).fetchone()
     extracted_row = conn.execute(
-        "SELECT COUNT(*) FROM extractions e JOIN knowledge_bases k ON k.id = e.kb_id WHERE k.account_id = ? AND e.provider = 'agent_client'",
+        "SELECT COUNT(*) FROM extractions e JOIN knowledge_bases k ON k.id = e.kb_id WHERE k.account_id = ? AND e.provider = 'agent_plugin'",
         (int(account.id),),
     ).fetchone()
     pending_docs = int(pending_row[0]) if pending_row else 0
     agent_extractions = int(extracted_row[0]) if extracted_row else 0
-    # A grant of an application of the Mastodon-compatible client API (resource ``.../api/mastodon``, unit FNU5) is not a grant of an agent client, also when its scope has the name ``write``.
+    # A grant of an application of the Mastodon-compatible client API (resource ``.../api/mastodon``, unit FNU5) is not a grant of an agent plugin, also when its scope has the name ``write``.
     has_write_oauth = any("write" in str(grant.get("scope") or "").split() and not str(grant.get("resource") or "").endswith("/api/mastodon") for grant in dbm.list_account_oauth_grants(conn, account.id))
     return {
         "step1_ok": has_write_oauth,
@@ -120,7 +120,7 @@ def _query_agent_onboarding_progress(conn: Any, account: accounts_store.Account)
 
 
 def _render_agent_extraction_guide_block(progress: dict[str, Any]) -> str:
-    """Render the Agent-Driven Extraction quick start guide at the top of /account/mcp. Each ingest selects its extraction mode (AED4-rev), thus the guide has no account mode: step 1 connects the agent client, step 2 is its first extraction."""
+    """Render the Agent-Driven Extraction quick start guide at the top of /account/mcp. Each ingest selects its extraction mode (AED4-rev), thus the guide has no account mode: step 1 connects the agent plugin, step 2 is its first extraction."""
     step1_ok = bool(progress.get("step1_ok"))
     step2_ok = bool(progress.get("step2_ok"))
     pending_docs = int(progress.get("pending_docs") or 0)
@@ -338,7 +338,7 @@ def build_syndication_section(
         "client_href": escape(client_href),
         "authorized_mcp_clients_html": oauth_grants_host_html,
         "agent_extraction_guide_html": _render_agent_extraction_guide_block(onboarding_progress) if slug == "mcp" else "",
-        "agent_clients_delivery_html": _render_agent_marketplace_block(marketplace_repo) if marketplace_repo is not None else "",
+        "agent_plugins_delivery_html": _render_agent_marketplace_block(marketplace_repo) if marketplace_repo is not None else "",
     }
     panel_html = _render_partial(slug, values)
     root_attrs = {

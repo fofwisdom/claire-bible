@@ -476,7 +476,7 @@ def test_default_ttl_600_sliding_leases_and_precommit_renewal(tmp_path: Path, mo
 
 
 def test_extractor_template_has_lease_renewal_step_between_dry_run_and_commit() -> None:
-    tmpl = (Path(__file__).resolve().parents[1] / "agent_clients" / "common" / "agents" / "extractor.md.tmpl").read_text(encoding="utf-8")
+    tmpl = (Path(__file__).resolve().parents[1] / "agent_plugins" / "common" / "agents" / "extractor.md.tmpl").read_text(encoding="utf-8")
     dry_idx = tmpl.index("**Dry-Run Gate**")
     commit_idx = tmpl.index("**Commit Extraction**")
     between = tmpl[dry_idx:commit_idx]

@@ -1,4 +1,4 @@
-"""Stage-2 black-box acceptance tests for Shared KB Cases, Multi-Agent Scribe Federation, @scriptorium announcements, and Agent Client bundles."""
+"""Stage-2 black-box acceptance tests for Shared KB Cases, Multi-Agent Scribe Federation, @scriptorium announcements, and Agent Plugin bundles."""
 
 from __future__ import annotations
 
@@ -900,13 +900,13 @@ def test_acceptance_scribe_visibility_isolation_and_irreversible_termination(tmp
         assert client.get(f"/api/v1/kbs/{target['kb']}/cases/{target['case']}/digest", headers=bob_ro).status_code == 200
 
 
-def test_acceptance_agent_client_bundle_check_and_tool_isolation(tmp_path: Path) -> None:
+def test_acceptance_agent_plugin_bundle_check_and_tool_isolation(tmp_path: Path) -> None:
     """Scenario 5: Verify build_agent_marketplace --check passes, preserves 3-subcommand UX, includes new collaborative tools in query, and keeps extractor locked to 9 tools."""
     out_dir = tmp_path / "marketplace-out"
     rc = marketplace_builder.main(
         [
             "--source",
-            str(REPO_ROOT / "agent_clients"),
+            str(REPO_ROOT / "agent_plugins"),
             "--out",
             str(out_dir),
             "--check",
@@ -923,12 +923,17 @@ def test_acceptance_agent_client_bundle_check_and_tool_isolation(tmp_path: Path)
         "case_get",
         "case_create",
         "case_item_add",
+        "case_synthesis_get",
+        "case_synthesis_submit",
+        "case_events_poll",
+        "case_events_ack",
         "timeline_permissions",
         "timeline_read",
         "timeline_post",
         "timeline_react",
         "timeline_media_create",
         "timeline_digest",
+        "timeline_research",
         "contrib_submit",
     }
     expected_extractor_tools = set(marketplace_builder.EXTRACTOR_TOOLS)
@@ -954,12 +959,12 @@ def test_acceptance_agent_client_bundle_check_and_tool_isolation(tmp_path: Path)
 
         extractor_name = "extractor.md" if client_name == "claude" else "claire-extractor.md"
         extractor_md = (plugin_dir / "agents" / extractor_name).read_text(encoding="utf-8")
-        for forbidden in ("timeline_post", "timeline_react", "timeline_media_create", "case_create", "case_item_add", "contrib_submit"):
+        for forbidden in ("timeline_post", "timeline_react", "timeline_media_create", "timeline_research", "case_create", "case_item_add", "case_synthesis_get", "case_synthesis_submit", "case_events_poll", "case_events_ack", "contrib_submit"):
             assert forbidden not in extractor_md, f"{client_name} extractor leaked {forbidden}"
 
     claude_hooks = json.loads((plugins_root / "claude" / "claire" / "hooks" / "hooks.json").read_text(encoding="utf-8"))
     hook_text = json.dumps(claude_hooks)
     for ext_tool in expected_extractor_tools:
         assert ext_tool in hook_text
-    for non_ext_tool in ("timeline_post", "case_create", "contrib_submit"):
+    for non_ext_tool in ("timeline_post", "timeline_research", "case_create", "case_synthesis_submit", "case_events_poll", "contrib_submit"):
         assert non_ext_tool not in hook_text

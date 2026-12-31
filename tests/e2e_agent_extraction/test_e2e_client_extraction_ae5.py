@@ -54,7 +54,7 @@ def test_e2e_mcp_oauth_client_extraction_full_lifecycle_and_guards(claire_factor
     finally:
         conn.close()
 
-    # Scoped OAuth 2.1 tokens for write and readonly agent clients.
+    # Scoped OAuth 2.1 tokens for write and readonly agent plugins.
     oauth_client_id, write_tok = issue_agent_oauth_token(
         env,
         env.alice,
@@ -199,11 +199,11 @@ def test_e2e_mcp_oauth_client_extraction_full_lifecycle_and_guards(claire_factor
     committed = _extract_mcp_json(commit_res)
     assert committed["ok"] is True and committed["committed"] is True
     assert committed["extraction_status"] == "extracted"
-    assert committed["extraction_origin"] == "agent_client"
+    assert committed["extraction_origin"] == "agent_plugin"
     assert committed["oauth_client_id"] == oauth_client_id
     assert committed["model"] == "gemini-3.8-flash"
     assert committed["entities_created"] == 2 and committed["relations_added"] == 1
-    # The commit gives the Silvercord address of the document: the agent client gives the address to the user.
+    # The commit gives the Silvercord address of the document: the agent plugin gives the address to the user.
     silvercord_origin, silvercord_token = committed["permalink_url"].rsplit("/silvercord/", 1)
     assert silvercord_origin.startswith("http") and permalinks.plausible_token(silvercord_token)
     with sqlite3.connect(env.settings.db_file) as address_conn:
@@ -220,7 +220,7 @@ def test_e2e_mcp_oauth_client_extraction_full_lifecycle_and_guards(claire_factor
     _, doc_res = mcp_call(env.client, ro_tok, "doc_get", {"document_id": doc_id, "kb": env.alice.personal_kb_number})
     doc_view = _extract_mcp_json(doc_res)
     assert doc_view["id"] == doc_id and "Claire 아키텍처" in str(doc_view.get("detail") or doc_view.get("detail_html") or "")
-    assert doc_view["extraction_provider"] == "agent_client"
+    assert doc_view["extraction_provider"] == "agent_plugin"
     assert doc_view["extraction_model"] == "gemini-3.8-flash"
 
     from claire.store.telemetry import query_mcp_telemetry
@@ -262,7 +262,7 @@ def test_e2e_mcp_oauth_client_extraction_full_lifecycle_and_guards(claire_factor
     assert isinstance(commit_detail.get("relations_dropped"), int)
     assert any(r["detail"].get("dry_run") is True and r["detail"].get("ok") is False and r["detail"].get("errors") for r in submits)
 
-    # 10. A support bundle from the Silvercord link of the document has the extraction trail: the stored model, the agent client name, and the MCP calls.
+    # 10. A support bundle from the Silvercord link of the document has the extraction trail: the stored model, the agent plugin name, and the MCP calls.
     link = f"{env.public_url.rstrip('/')}/silvercord/{r_share_after.json()['token']}"
     made = env.client.post("/api/support/bundles", json={"scope": "account", "days": 1, "target": link}, headers=alice_headers)
     assert made.status_code == 200, made.text

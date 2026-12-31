@@ -100,7 +100,8 @@ def test_schema_v100_migration_is_idempotent(tmp_path: Path) -> None:
     conn = dbm.connect(settings.db_file)
     dbm.init_db(conn)
     dbm.init_db(conn)
-    assert dbm.stored_schema_version(conn) == 100
+    assert dbm.stored_schema_version(conn) == dbm.SCHEMA_VERSION
+    assert dbm.SCHEMA_VERSION == 102
 
     kb_cols = {r[1] for r in conn.execute("PRAGMA table_info(knowledge_bases)")}
     assert {

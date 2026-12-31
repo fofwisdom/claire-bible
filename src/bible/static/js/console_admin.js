@@ -1736,37 +1736,315 @@
     var policyCard = document.getElementById("admin-plugins-policy");
     var policyResult = document.getElementById("admin-plugins-policy-result");
     var autoEnableInput = document.getElementById("admin-plugins-auto-enable");
+    var submissionPolicySelect = document.getElementById("admin-plugins-submission-policy");
+    var autoReviewInput = document.getElementById("admin-plugins-auto-review");
+    var autoActivateInput = document.getElementById("admin-plugins-auto-activate");
+
+    function savePolicy(payload, control, onRevert, successMsgAttr) {
+      if (control) control.disabled = true;
+      fetch("/api/admin/plugins", {
+        method: "PUT",
+        credentials: "same-origin",
+        headers: { "Accept": "application/json", "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      }).then(function (resp) {
+        return resp.json().catch(function () { return null; }).then(function (body) {
+          if (!resp.ok) {
+            if (onRevert) onRevert();
+            if (control) control.disabled = false;
+            if (policyResult && policyCard) {
+              policyResult.textContent = (body && body.detail) || policyCard.getAttribute("data-msg-failed") || "";
+            }
+            return;
+          }
+          if (body && Array.isArray(body.enabled_plugins) && body.enabled_plugins.length > 0) {
+            window.location.reload();
+            return;
+          }
+          if (control) control.disabled = false;
+          if (policyResult && policyCard) {
+            policyResult.textContent = policyCard.getAttribute(successMsgAttr) || policyCard.getAttribute("data-msg-policy-saved") || "";
+          }
+        });
+      }).catch(function () {
+        if (onRevert) onRevert();
+        if (control) control.disabled = false;
+        if (policyResult && policyCard) {
+          policyResult.textContent = policyCard.getAttribute("data-msg-network") || "";
+        }
+      });
+    }
+
     if (policyCard && autoEnableInput) {
       autoEnableInput.addEventListener("change", function () {
         var desired = Boolean(autoEnableInput.checked);
-        autoEnableInput.disabled = true;
-        fetch("/api/admin/plugins", {
-          method: "PUT",
-          credentials: "same-origin",
-          headers: { "Accept": "application/json", "Content-Type": "application/json" },
-          body: JSON.stringify({ auto_enable_new: desired })
-        }).then(function (resp) {
-          return resp.json().catch(function () { return null; }).then(function (body) {
-            if (!resp.ok) {
-              autoEnableInput.checked = !desired;
-              autoEnableInput.disabled = false;
-              if (policyResult) policyResult.textContent = policyCard.getAttribute("data-msg-failed") || "";
-              return;
-            }
-            if (body && Array.isArray(body.enabled_plugins) && body.enabled_plugins.length > 0) {
-              window.location.reload();
-              return;
-            }
-            autoEnableInput.disabled = false;
-            if (policyResult) {
-              policyResult.textContent = policyCard.getAttribute(desired ? "data-msg-saved-on" : "data-msg-saved-off") || "";
-            }
-          });
-        }).catch(function () {
-          autoEnableInput.checked = !desired;
-          autoEnableInput.disabled = false;
-          if (policyResult) policyResult.textContent = policyCard.getAttribute("data-msg-network") || "";
+        savePolicy(
+          { auto_enable_new: desired },
+          autoEnableInput,
+          function () { autoEnableInput.checked = !desired; },
+          desired ? "data-msg-saved-on" : "data-msg-saved-off"
+        );
+      });
+    }
+    if (policyCard && submissionPolicySelect) {
+      var prevSubPolicy = submissionPolicySelect.value;
+      submissionPolicySelect.addEventListener("change", function () {
+        var desired = submissionPolicySelect.value;
+        var revertTo = prevSubPolicy;
+        savePolicy(
+          { agent_adapter_submission_policy: desired },
+          submissionPolicySelect,
+          function () { submissionPolicySelect.value = revertTo; },
+          "data-msg-policy-saved"
+        );
+        prevSubPolicy = desired;
+      });
+    }
+    if (policyCard && autoReviewInput) {
+      autoReviewInput.addEventListener("change", function () {
+        var desired = Boolean(autoReviewInput.checked);
+        savePolicy(
+          { auto_review_submitted_adapters: desired },
+          autoReviewInput,
+          function () { autoReviewInput.checked = !desired; },
+          "data-msg-policy-saved"
+        );
+      });
+    }
+    if (policyCard && autoActivateInput) {
+      autoActivateInput.addEventListener("change", function () {
+        var desired = Boolean(autoActivateInput.checked);
+        savePolicy(
+          { auto_activate_reviewed_adapters: desired },
+          autoActivateInput,
+          function () { autoActivateInput.checked = !desired; },
+          "data-msg-policy-saved"
+        );
+      });
+    }
+
+    var subCard = document.getElementById("admin-plugin-submissions-card");
+    var subResult = document.getElementById("admin-plugin-submissions-result");
+    var subDialog = document.getElementById("admin-plugin-submission-dialog");
+    var subDialogTitle = document.getElementById("admin-plugin-submission-dialog-title");
+    var subDialogBody = document.getElementById("admin-plugin-submission-dialog-body");
+    var rejectDialog = document.getElementById("admin-plugin-submission-reject-dialog");
+    var rejectTitle = document.getElementById("admin-plugin-submission-reject-title");
+    var rejectReasonInput = document.getElementById("admin-plugin-submission-reject-reason");
+
+    function subMsg(name) {
+      return subCard ? (subCard.getAttribute("data-msg-" + name) || "") : "";
+    }
+
+    function subLabel(name) {
+      return subCard ? (subCard.getAttribute("data-label-" + name) || name) : name;
+    }
+
+    function setSubResult(text) {
+      if (subResult) subResult.textContent = text;
+    }
+
+    function appendSectionHeading(container, text) {
+      var h = document.createElement("h3");
+      h.style.margin = "0";
+      h.style.fontSize = "13px";
+      h.textContent = text;
+      container.appendChild(h);
+    }
+
+    function appendPre(container, text) {
+      var pre = document.createElement("pre");
+      pre.className = "pref-mono";
+      pre.style.margin = "0";
+      pre.style.padding = "8px";
+      pre.style.overflowX = "auto";
+      pre.style.whiteSpace = "pre-wrap";
+      pre.style.fontSize = "12px";
+      pre.textContent = text;
+      container.appendChild(pre);
+    }
+
+    function renderSubmissionDetail(detail) {
+      if (!subDialog || !subDialogTitle || !subDialogBody) return;
+      var tpl = subDialog.getAttribute("data-title-template") || "{id}";
+      subDialogTitle.textContent = tpl.replace("{id}", detail.submission_id || "");
+      var nodes = [];
+      var frag = document.createDocumentFragment();
+
+      appendSectionHeading(frag, subLabel("metadata"));
+      var dl = document.createElement("dl");
+      dl.className = "console-kv";
+      var pairs = [
+        ["ID", detail.submission_id || "-"],
+        ["Plugin", (detail.plugin_id || "-") + (detail.revision != null ? " (r" + detail.revision + ")" : "")],
+        [subLabel("failed-url"), detail.failed_url || "-"],
+        [subLabel("digest"), detail.digest || "-"],
+        [subLabel("summary"), detail.summary || "-"]
+      ];
+      pairs.forEach(function (pair) {
+        var dt = document.createElement("dt");
+        dt.textContent = pair[0];
+        var dd = document.createElement("dd");
+        dd.textContent = String(pair[1]);
+        dl.appendChild(dt);
+        dl.appendChild(dd);
+      });
+      frag.appendChild(dl);
+
+      appendSectionHeading(frag, subLabel("static"));
+      var staticFindings = Array.isArray(detail.static_findings) ? detail.static_findings : [];
+      if (staticFindings.length === 0) {
+        var noneP = document.createElement("p");
+        noneP.className = "hint";
+        noneP.style.margin = "0";
+        noneP.textContent = subLabel("none");
+        frag.appendChild(noneP);
+      } else {
+        var ul = document.createElement("ul");
+        ul.style.margin = "0";
+        staticFindings.forEach(function (entry) {
+          var li = document.createElement("li");
+          li.textContent = typeof entry === "string" ? entry : JSON.stringify(entry);
+          ul.appendChild(li);
         });
+        frag.appendChild(ul);
+      }
+
+      appendSectionHeading(frag, subLabel("review"));
+      if (detail.review_report) {
+        appendPre(frag, JSON.stringify(detail.review_report, null, 2));
+      } else {
+        var noReview = document.createElement("p");
+        noReview.className = "hint";
+        noReview.style.margin = "0";
+        noReview.textContent = subLabel("none");
+        frag.appendChild(noReview);
+      }
+
+      appendSectionHeading(frag, subLabel("conformance"));
+      if (detail.conformance_report) {
+        appendPre(frag, JSON.stringify(detail.conformance_report, null, 2));
+      } else {
+        var noConf = document.createElement("p");
+        noConf.className = "hint";
+        noConf.style.margin = "0";
+        noConf.textContent = subLabel("none");
+        frag.appendChild(noConf);
+      }
+
+      appendSectionHeading(frag, subLabel("files"));
+      var filesObj = detail.files && typeof detail.files === "object" ? detail.files : {};
+      var fileNames = Object.keys(filesObj).sort();
+      if (fileNames.length === 0) {
+        var noFiles = document.createElement("p");
+        noFiles.className = "hint";
+        noFiles.style.margin = "0";
+        noFiles.textContent = subLabel("none");
+        frag.appendChild(noFiles);
+      } else {
+        fileNames.forEach(function (name) {
+          var detailsEl = document.createElement("details");
+          var summaryEl = document.createElement("summary");
+          summaryEl.className = "pref-mono";
+          summaryEl.textContent = name;
+          detailsEl.appendChild(summaryEl);
+          appendPre(detailsEl, String(filesObj[name] == null ? "" : filesObj[name]));
+          frag.appendChild(detailsEl);
+        });
+      }
+
+      nodes.push(frag);
+      subDialogBody.replaceChildren.apply(subDialogBody, nodes);
+      subDialog.showModal();
+    }
+
+    function postSubmissionAction(url, payload, btn, okMsgKey) {
+      if (btn) btn.disabled = true;
+      fetch(url, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Accept": "application/json", "Content-Type": "application/json" },
+        body: JSON.stringify(payload || {})
+      }).then(function (resp) {
+        return resp.json().catch(function () { return null; }).then(function (body) {
+          if (!resp.ok) {
+            if (btn) btn.disabled = false;
+            setSubResult((body && (body.detail || body.error)) || subMsg("failed"));
+            return;
+          }
+          setSubResult(subMsg(okMsgKey));
+          window.location.reload();
+        });
+      }).catch(function () {
+        if (btn) btn.disabled = false;
+        setSubResult(subMsg("network"));
+      });
+    }
+
+    if (subCard) {
+      subCard.addEventListener("click", function (ev) {
+        var btn = ev.target && ev.target.closest ? ev.target.closest("[data-submission-action]") : null;
+        if (!btn) return;
+        var action = btn.getAttribute("data-submission-action") || "";
+        var subId = btn.getAttribute("data-submission-id") || "";
+        if (!subId) return;
+        if (action === "inspect") {
+          btn.disabled = true;
+          fetch("/api/admin/plugin-submissions/" + encodeURIComponent(subId), {
+            method: "GET",
+            credentials: "same-origin",
+            headers: { "Accept": "application/json" }
+          }).then(function (resp) {
+            return resp.json().catch(function () { return null; }).then(function (body) {
+              btn.disabled = false;
+              if (!resp.ok || !body) {
+                setSubResult((body && (body.detail || body.error)) || subMsg("failed"));
+                return;
+              }
+              renderSubmissionDetail(body);
+            });
+          }).catch(function () {
+            btn.disabled = false;
+            setSubResult(subMsg("network"));
+          });
+          return;
+        }
+        if (action === "review") {
+          postSubmissionAction(
+            "/api/admin/plugin-submissions/" + encodeURIComponent(subId) + "/review",
+            {},
+            btn,
+            "review-done"
+          );
+          return;
+        }
+        if (action === "approve") {
+          var digest = btn.getAttribute("data-submission-digest") || "";
+          postSubmissionAction(
+            "/api/admin/plugin-submissions/" + encodeURIComponent(subId) + "/approve",
+            { digest: digest },
+            btn,
+            "approved"
+          );
+          return;
+        }
+        if (action === "reject") {
+          if (!rejectDialog || !rejectTitle || !rejectReasonInput) return;
+          var rTpl = rejectDialog.getAttribute("data-title-template") || "{id}";
+          rejectTitle.textContent = rTpl.replace("{id}", subId);
+          rejectReasonInput.value = "";
+          rejectDialog.returnValue = "";
+          rejectDialog.onclose = function () {
+            if (rejectDialog.returnValue !== "confirm") return;
+            postSubmissionAction(
+              "/api/admin/plugin-submissions/" + encodeURIComponent(subId) + "/reject",
+              { reason: rejectReasonInput.value || "" },
+              btn,
+              "rejected"
+            );
+          };
+          rejectDialog.showModal();
+        }
       });
     }
 

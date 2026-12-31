@@ -10,6 +10,51 @@
     return "/kb/" + encodeURIComponent(String(kbNumber)) + "/" + (sub || "");
   }
 
+  function kbEndpoint(kbNumber, key, params, query) {
+    var base = "/kb/" + encodeURIComponent(String(kbNumber));
+    if (root.ClaireApi && typeof root.ClaireApi.url === "function") {
+      return root.ClaireApi.url(key, params, query, { kbBase: base });
+    }
+    var fallbacks = {
+      "kb.caseSynthesis": "/cases/{case_id}/synthesis",
+      "kb.caseGuardrails": "/cases/{case_id}/guardrails",
+      "kb.eventsStream": "/events/stream"
+    };
+    var tpl = fallbacks[key] || "";
+    var p = params || {};
+    var out = base + tpl.replace(/\{([a-zA-Z0-9_]+)\}/g, function (_, name) {
+      return encodeURIComponent(String(p[name] != null ? p[name] : ""));
+    });
+    if (query) {
+      var sp = new URLSearchParams();
+      Object.keys(query).forEach(function (qKey) {
+        var val = query[qKey];
+        if (val !== undefined && val !== null && val !== "") sp.append(qKey, String(val));
+      });
+      var qs = sp.toString();
+      if (qs) out += (out.indexOf("?") === -1 ? "?" : "&") + qs;
+    }
+    return out;
+  }
+
+  function claimKindLabel(kind) {
+    var key = "scribe.claim_kind." + String(kind || "consensus");
+    var val = t(key);
+    return val === key ? String(kind || "consensus") : val;
+  }
+
+  function claimStanceLabel(stance) {
+    var key = "scribe.claim_stance." + String(stance || "propose");
+    var val = t(key);
+    return val === key ? String(stance || "propose") : val;
+  }
+
+  function roundStatusLabel(status) {
+    var key = "scribe.round_status." + String(status || "open");
+    var val = t(key);
+    return val === key ? String(status || "open") : val;
+  }
+
   function sanitizeHtml(rawHtml, fallbackText) {
     if (!rawHtml) return "<p>" + esc(fallbackText || "") + "</p>";
     if (root.DOMPurify && typeof root.DOMPurify.sanitize === "function") {
@@ -96,6 +141,9 @@
 
   function mount(host, opts) {
     if (!host || !ui()) return null;
+    if (host._scribeTimelineCtrl && typeof host._scribeTimelineCtrl.unmount === "function") {
+      host._scribeTimelineCtrl.unmount({ keepDom: true });
+    }
     var o = opts || {};
     var kbNumber = String(o.kbNumber || "");
     if (!kbNumber) {
@@ -104,6 +152,15 @@
     }
 
     var wrapCard = Boolean(o.wrapCard);
+    var unmounted = false;
+    var sseSource = null;
+    var sseKbNumber = "";
+    var sseDeferTimer = null;
+    var sseRefreshTimer = null;
+    var ssePendingFlags = { cases: false, detail: false, timeline: false, synthesis: false, guardrails: false };
+    var loadListenerBound = false;
+    var visibilityObserver = null;
+
     var state = {
       kb: o.kb || null,
       cases: [],
@@ -112,17 +169,242 @@
       agents: [],
       selectedAgentId: "",
       permissions: null,
+      canTerminateKb: false,
+      guardrails: null,
+      synthesis: null,
       entries: [],
       replyToNumber: null,
       attachedMedia: [],
       digestOpen: false,
       digest: null,
+      lastResearchResult: null,
+      lastEventId: null,
+      liveConnected: false,
+      composerDraft: "",
+      composerKind: "feedback",
       loading: false
     };
 
     function currentScribeState() {
       if (state.permissions && state.permissions.scribe_state) return state.permissions.scribe_state;
       return (state.kb && state.kb.scribe_federation_state) || "disabled";
+    }
+
+    function canManageGuardrails() {
+      if (o.isModerator || o.canManageGuardrails) return true;
+      if (state.kb && (state.kb.role === "moderator" || state.kb.role === "admin")) return true;
+      if (state.canTerminateKb || (state.permissions && state.permissions.can_terminate)) return true;
+      return false;
+    }
+
+    function currentGuardrails() {
+      if (state.guardrails) return state.guardrails;
+      if (state.synthesis && state.synthesis.guardrails) return state.synthesis.guardrails;
+      if (state.permissions && state.permissions.case_breaker_state) {
+        return {
+          kb_number: kbNumber,
+          case_number: state.selectedCaseId,
+          breaker_state: state.permissions.case_breaker_state,
+          breaker_reason: "",
+          turn_budget_limit: state.permissions.case_turn_budget_limit,
+          turns_used: state.permissions.case_turns_used || 0,
+          turns_remaining: state.permissions.case_turns_remaining
+        };
+      }
+      return null;
+    }
+
+    function isHostVisible() {
+      if (!host || !host.isConnected) return false;
+      if (host.hidden || host.closest("[hidden]")) return false;
+      if (typeof root.getComputedStyle === "function") {
+        var cur = host;
+        while (cur && cur.nodeType === 1) {
+          var cs = root.getComputedStyle(cur);
+          if (cs.display === "none" || cs.visibility === "hidden") return false;
+          cur = cur.parentElement;
+        }
+      }
+      return host.offsetParent !== null || (typeof host.getClientRects === "function" && host.getClientRects().length > 0);
+    }
+
+    function closeEventSource() {
+      if (sseDeferTimer) {
+        clearTimeout(sseDeferTimer);
+        sseDeferTimer = null;
+      }
+      if (sseRefreshTimer) {
+        clearTimeout(sseRefreshTimer);
+        sseRefreshTimer = null;
+      }
+      if (sseSource) {
+        try { sseSource.close(); } catch (_) {}
+        sseSource = null;
+      }
+      sseKbNumber = "";
+      if (state.liveConnected) {
+        state.liveConnected = false;
+        var liveBadge = host.querySelector("[data-scribe-live-badge]");
+        if (liveBadge) liveBadge.hidden = true;
+      }
+    }
+
+    function flushSseRefresh() {
+      sseRefreshTimer = null;
+      if (unmounted) return;
+      var flags = Object.assign({}, ssePendingFlags);
+      ssePendingFlags = { cases: false, detail: false, timeline: false, synthesis: false, guardrails: false };
+      var jobs = [];
+      if (flags.cases) {
+        jobs.push(ui().request(kbPath(kbNumber, "cases")).then(function (res) {
+          if (res.ok && res.data && Array.isArray(res.data.items)) state.cases = res.data.items;
+        }));
+      }
+      if (flags.detail && state.selectedCaseId) {
+        jobs.push(ui().request(kbPath(kbNumber, "cases/" + encodeURIComponent(state.selectedCaseId))).then(function (res) {
+          if (res.ok && res.data && res.data.case) state.selectedCaseDetail = res.data.case;
+        }));
+      }
+      if (flags.timeline) jobs.push(refreshTimeline());
+      if (flags.synthesis) jobs.push(refreshSynthesis());
+      if (flags.guardrails) jobs.push(refreshGuardrails());
+      if (flags.timeline || flags.synthesis || flags.guardrails) jobs.push(refreshPermissions());
+      if (jobs.length) {
+        Promise.all(jobs).then(function () {
+          if (!unmounted) draw();
+        });
+      }
+    }
+
+    function scheduleSseRefresh(nextFlags) {
+      if (unmounted) return;
+      Object.keys(nextFlags).forEach(function (k) {
+        if (nextFlags[k]) ssePendingFlags[k] = true;
+      });
+      if (sseRefreshTimer) clearTimeout(sseRefreshTimer);
+      sseRefreshTimer = setTimeout(flushSseRefresh, 90);
+    }
+
+    function handleSseEvent(eventType, ev) {
+      if (unmounted) return;
+      var parsed = null;
+      if (ev && ev.data) {
+        try { parsed = JSON.parse(ev.data); } catch (_) { parsed = null; }
+      }
+      var evId = (ev && ev.lastEventId) ? ev.lastEventId : (parsed && parsed.id != null ? String(parsed.id) : null);
+      if (evId != null && evId !== "") state.lastEventId = evId;
+      var evCase = parsed && parsed.case_number ? String(parsed.case_number) : "";
+      var sameCase = !evCase || !state.selectedCaseId || evCase === String(state.selectedCaseId);
+      if (eventType === "case.created" || eventType === "case.updated") {
+        scheduleSseRefresh({ cases: true, detail: sameCase });
+      } else if (eventType === "case.item_added") {
+        if (sameCase) scheduleSseRefresh({ detail: true, synthesis: true });
+      } else if (eventType === "timeline.posted" || eventType === "timeline.reacted" || eventType === "research.recorded") {
+        if (sameCase) scheduleSseRefresh({ timeline: true, guardrails: true });
+      } else if (eventType === "synthesis.submitted" || eventType === "synthesis.handoff" || eventType === "synthesis.converged") {
+        if (sameCase) scheduleSseRefresh({ synthesis: true, timeline: true, guardrails: true });
+      } else if (eventType === "guardrails.updated" || eventType === "guardrails.paused" || eventType === "guardrails.resumed" || eventType === "guardrails.budget_exhausted") {
+        if (sameCase) scheduleSseRefresh({ guardrails: true, synthesis: true });
+      }
+    }
+
+    function openEventSourceNow() {
+      sseDeferTimer = null;
+      if (unmounted || typeof root.EventSource !== "function") return;
+      if (!kbNumber || currentScribeState() !== "active" || !isHostVisible()) return;
+      if (typeof document !== "undefined" && document.readyState !== "complete") return;
+      if (sseSource && sseSource.readyState !== 2 && sseKbNumber === kbNumber) return;
+      closeEventSource();
+      var query = state.lastEventId != null ? { since_id: state.lastEventId } : null;
+      var streamUrl = kbEndpoint(kbNumber, "kb.eventsStream", null, query);
+      var es = new root.EventSource(streamUrl, { withCredentials: true });
+      sseSource = es;
+      sseKbNumber = kbNumber;
+      es.addEventListener("open", function () {
+        if (sseSource !== es || unmounted) return;
+        state.liveConnected = true;
+        var liveBadge = host.querySelector("[data-scribe-live-badge]");
+        if (liveBadge) liveBadge.hidden = false;
+      });
+      es.addEventListener("error", function () {
+        if (sseSource !== es || unmounted) return;
+        state.liveConnected = false;
+        var liveBadge = host.querySelector("[data-scribe-live-badge]");
+        if (liveBadge) liveBadge.hidden = true;
+      });
+      [
+        "case.created",
+        "case.updated",
+        "case.item_added",
+        "timeline.posted",
+        "timeline.reacted",
+        "research.recorded",
+        "synthesis.submitted",
+        "synthesis.handoff",
+        "synthesis.converged",
+        "guardrails.updated",
+        "guardrails.paused",
+        "guardrails.resumed",
+        "guardrails.budget_exhausted"
+      ].forEach(function (evType) {
+        es.addEventListener(evType, function (ev) {
+          if (sseSource !== es || unmounted) return;
+          handleSseEvent(evType, ev);
+        });
+      });
+    }
+
+    function onWindowLoad() {
+      loadListenerBound = false;
+      if (unmounted) return;
+      setTimeout(syncEventSource, 0);
+    }
+
+    function syncEventSource() {
+      if (unmounted || typeof root.EventSource !== "function") {
+        closeEventSource();
+        return;
+      }
+      if (!kbNumber || currentScribeState() !== "active" || !isHostVisible()) {
+        closeEventSource();
+        return;
+      }
+      if (typeof document !== "undefined" && document.readyState !== "complete") {
+        if (!loadListenerBound && typeof root.addEventListener === "function") {
+          loadListenerBound = true;
+          root.addEventListener("load", onWindowLoad, { once: true });
+        }
+        return;
+      }
+      if (sseSource && sseSource.readyState !== 2 && sseKbNumber === kbNumber) return;
+      if (!sseDeferTimer) {
+        sseDeferTimer = setTimeout(openEventSourceNow, 0);
+      }
+    }
+
+    function onVisibilitySignal() {
+      syncEventSource();
+    }
+
+    if (typeof root.MutationObserver === "function" && typeof document !== "undefined" && document.body) {
+      visibilityObserver = new root.MutationObserver(function () {
+        if (!host.isConnected) {
+          closeEventSource();
+          return;
+        }
+        syncEventSource();
+      });
+      visibilityObserver.observe(document.body, {
+        attributes: true,
+        attributeFilter: ["hidden"],
+        subtree: true
+      });
+    }
+    if (typeof document !== "undefined") {
+      document.addEventListener("claire:tabchange", onVisibilitySignal);
+    }
+    if (typeof root.addEventListener === "function") {
+      root.addEventListener("pagehide", closeEventSource);
     }
 
     function openCreateCaseDialog() {
@@ -261,6 +543,109 @@
             }
             ui().toast(t("scribe.item_linked"), "ok");
             refreshSelectedCase();
+            return true;
+          });
+        }
+      });
+    }
+
+    function openContextualResearchDialog() {
+      if (!state.selectedCaseId || !state.selectedAgentId) return Promise.resolve();
+      var detail = state.selectedCaseDetail;
+      var linkedItems = (detail && Array.isArray(detail.items)) ? detail.items : [];
+      var anchorOpts = ['<option value="">' + esc(t("scribe.research_anchor_none")) + "</option>"];
+      linkedItems.forEach(function (it) {
+        var prefix = it.item_kind === "entity" ? "node:" : "doc:";
+        var kindLbl = it.item_kind === "entity" ? t("scribe.research_anchor_entity") : t("scribe.research_anchor_doc");
+        var itemLabel = "[" + kindLbl + "] " + String(it.title || it.name || it.item_id);
+        anchorOpts.push('<option value="' + esc(prefix + String(it.item_id)) + '">' + esc(itemLabel) + "</option>");
+      });
+
+      var box = document.createElement("form");
+      box.className = "claire-panel-inner";
+      box.innerHTML =
+        '<div class="claire-field">' +
+        '  <label class="claire-field-label" for="scribe-research-query">' + esc(t("scribe.research_query")) + "</label>" +
+        '  <input id="scribe-research-query" type="text" class="claire-input" required maxlength="500" placeholder="' + esc(t("scribe.research_query_placeholder")) + '"/>' +
+        "</div>" +
+        '<div class="claire-field">' +
+        '  <label class="claire-field-label" for="scribe-research-anchor">' + esc(t("scribe.research_anchor")) + "</label>" +
+        '  <select id="scribe-research-anchor" class="claire-select">' + anchorOpts.join("") + "</select>" +
+        "</div>" +
+        '<div class="claire-field">' +
+        '  <label class="claire-field-label" for="scribe-research-report">' + esc(t("scribe.research_report")) + "</label>" +
+        '  <textarea id="scribe-research-report" class="claire-textarea" maxlength="6000" placeholder="' + esc(t("scribe.research_report_placeholder")) + '"></textarea>' +
+        "</div>" +
+        '<div class="claire-field">' +
+        '  <label class="claire-field-label" for="scribe-research-sources">' + esc(t("scribe.research_sources")) + "</label>" +
+        '  <textarea id="scribe-research-sources" class="claire-textarea" placeholder="' + esc(t("scribe.research_sources_placeholder")) + '"></textarea>' +
+        "</div>" +
+        '<div id="scribe-research-err" class="claire-note warn" hidden></div>';
+
+      var queryInp = box.querySelector("#scribe-research-query");
+      var anchorSel = box.querySelector("#scribe-research-anchor");
+      var reportInp = box.querySelector("#scribe-research-report");
+      var sourcesInp = box.querySelector("#scribe-research-sources");
+      var errEl = box.querySelector("#scribe-research-err");
+
+      return ui().openDialog({
+        title: t("scribe.research_dlg_title"),
+        icon: "search",
+        bodyEl: box,
+        submitLabel: t("scribe.research_btn"),
+        onOpen: function (_d, _b, submitBtn) {
+          box.addEventListener("submit", function (ev) {
+            ev.preventDefault();
+            if (submitBtn && !submitBtn.disabled) submitBtn.click();
+          });
+          if (queryInp) queryInp.focus();
+        },
+        onSubmit: function (_d, _b, submitBtn) {
+          errEl.hidden = true;
+          if (!box.reportValidity()) return false;
+          var queryVal = queryInp ? queryInp.value.trim() : "";
+          if (!queryVal) return false;
+
+          var anchorVal = anchorSel ? anchorSel.value : "";
+          var nodeId = anchorVal.indexOf("node:") === 0 ? anchorVal.slice(5) : null;
+          var docId = anchorVal.indexOf("doc:") === 0 ? anchorVal.slice(4) : null;
+          var reportVal = reportInp ? reportInp.value.trim() : "";
+
+          var rawLines = sourcesInp ? sourcesInp.value.split(/\r?\n/) : [];
+          var sources = [];
+          for (var i = 0; i < rawLines.length; i += 1) {
+            var line = rawLines[i].trim();
+            if (!line) continue;
+            if (!/^https?:\/\/\S+$/i.test(line)) {
+              errEl.textContent = t("scribe.research_source_url_invalid");
+              errEl.hidden = false;
+              return false;
+            }
+            sources.push({ kind: "external", url: line, title: "" });
+          }
+
+          if (submitBtn) submitBtn.disabled = true;
+          var payload = {
+            agent_id: state.selectedAgentId,
+            query: queryVal,
+            node_id: nodeId,
+            doc_id: docId,
+            report: reportVal || null,
+            sources: sources
+          };
+          return ui().request(kbPath(kbNumber, "cases/" + encodeURIComponent(state.selectedCaseId) + "/research"), {
+            method: "POST",
+            body: payload
+          }).then(function (res) {
+            if (!res.ok || !res.data) {
+              if (submitBtn) submitBtn.disabled = false;
+              errEl.textContent = ui().errorText(res);
+              errEl.hidden = false;
+              return false;
+            }
+            state.lastResearchResult = res.data;
+            ui().toast(t("scribe.research_done"), "ok");
+            Promise.all([refreshTimeline(), refreshGuardrails(), refreshPermissions()]).then(draw);
             return true;
           });
         }
@@ -416,6 +801,447 @@
       });
     }
 
+    function openGuardrailsDialog() {
+      if (!state.selectedCaseId) return Promise.resolve();
+      var g = currentGuardrails() || {
+        breaker_state: "closed",
+        breaker_reason: "",
+        turn_budget_limit: null,
+        turns_used: 0
+      };
+      var isOpen = g.breaker_state === "open";
+      var limitVal = g.turn_budget_limit != null ? String(g.turn_budget_limit) : "";
+      var box = document.createElement("form");
+      box.className = "claire-panel-inner";
+      box.innerHTML =
+        '<div class="claire-field">' +
+        '  <label class="claire-field-label" for="scribe-guardrails-breaker">' + esc(t("scribe.guardrails_breaker_label")) + "</label>" +
+        '  <select id="scribe-guardrails-breaker" class="claire-select">' +
+        '    <option value="closed"' + (!isOpen ? " selected" : "") + ">" + esc(t("scribe.guardrails_running")) + "</option>" +
+        '    <option value="open"' + (isOpen ? " selected" : "") + ">" + esc(t("scribe.guardrails_paused")) + "</option>" +
+        "  </select>" +
+        "</div>" +
+        '<div class="claire-field">' +
+        '  <label class="claire-field-label" for="scribe-guardrails-reason">' + esc(t("scribe.guardrails_reason_label")) + "</label>" +
+        '  <input id="scribe-guardrails-reason" type="text" class="claire-input" maxlength="500" value="' + esc(g.breaker_reason || "") + '" placeholder="' + esc(t("scribe.guardrails_reason_placeholder")) + '"/>' +
+        "</div>" +
+        '<div class="claire-field">' +
+        '  <label class="claire-field-label" for="scribe-guardrails-limit">' + esc(t("scribe.guardrails_budget_label")) + "</label>" +
+        '  <input id="scribe-guardrails-limit" type="number" class="claire-input" min="0" max="100000" step="1" value="' + esc(limitVal) + '" placeholder="' + esc(t("scribe.guardrails_unlimited")) + '"/>' +
+        '  <small class="console-field-hint">' + esc(t("scribe.guardrails_budget_hint", { used: Number(g.turns_used) || 0 })) + "</small>" +
+        "</div>" +
+        '<div class="pref-row">' +
+        '  <div class="pref-row-label"><label for="scribe-guardrails-reset"><strong>' + esc(t("scribe.guardrails_reset_label")) + "</strong></label><span>" + esc(t("scribe.guardrails_reset_desc")) + "</span></div>" +
+        '  <input id="scribe-guardrails-reset" type="checkbox" switch/>' +
+        "</div>" +
+        '<div id="scribe-guardrails-err" class="claire-note warn" hidden></div>';
+
+      var breakerSel = box.querySelector("#scribe-guardrails-breaker");
+      var reasonInp = box.querySelector("#scribe-guardrails-reason");
+      var limitInp = box.querySelector("#scribe-guardrails-limit");
+      var resetSwitch = box.querySelector("#scribe-guardrails-reset");
+      var errEl = box.querySelector("#scribe-guardrails-err");
+
+      return ui().openDialog({
+        title: t("scribe.guardrails_dlg_title"),
+        icon: "shield",
+        bodyEl: box,
+        submitLabel: t("common.action.save"),
+        onOpen: function (_d, _b, submitBtn) {
+          box.addEventListener("submit", function (ev) {
+            ev.preventDefault();
+            if (submitBtn && !submitBtn.disabled) submitBtn.click();
+          });
+        },
+        onSubmit: function (_d, _b, submitBtn) {
+          errEl.hidden = true;
+          if (!box.reportValidity()) return false;
+          var rawLimit = limitInp ? limitInp.value.trim() : "";
+          var parsedLimit = null;
+          if (rawLimit !== "") {
+            parsedLimit = Number(rawLimit);
+            if (!Number.isInteger(parsedLimit) || parsedLimit < 0 || parsedLimit > 100000) {
+              errEl.textContent = t("scribe.guardrails_budget_invalid");
+              errEl.hidden = false;
+              return false;
+            }
+          }
+          if (submitBtn) submitBtn.disabled = true;
+          var payload = {
+            breaker_state: breakerSel ? breakerSel.value : "closed",
+            breaker_reason: reasonInp ? reasonInp.value.trim() : "",
+            turn_budget_limit: parsedLimit,
+            reset_turns: Boolean(resetSwitch && resetSwitch.checked)
+          };
+          var url = kbEndpoint(kbNumber, "kb.caseGuardrails", { case_id: state.selectedCaseId });
+          return ui().request(url, { method: "PATCH", body: payload }).then(function (res) {
+            if (!res.ok || !res.data) {
+              if (submitBtn) submitBtn.disabled = false;
+              errEl.textContent = ui().errorText(res);
+              errEl.hidden = false;
+              return false;
+            }
+            state.guardrails = res.data;
+            ui().toast(t("scribe.guardrails_updated"), "ok");
+            Promise.all([refreshPermissions(), refreshSynthesis()]).then(draw);
+            return true;
+          });
+        }
+      });
+    }
+
+    function toggleBreakerQuick() {
+      if (!state.selectedCaseId) return;
+      var g = currentGuardrails();
+      var nextState = g && g.breaker_state === "open" ? "closed" : "open";
+      var url = kbEndpoint(kbNumber, "kb.caseGuardrails", { case_id: state.selectedCaseId });
+      ui().request(url, {
+        method: "PATCH",
+        body: { breaker_state: nextState }
+      }).then(function (res) {
+        if (!res.ok || !res.data) {
+          ui().toast(ui().errorText(res), "danger");
+          return;
+        }
+        state.guardrails = res.data;
+        ui().toast(t(nextState === "open" ? "scribe.guardrails_paused_toast" : "scribe.guardrails_resumed_toast"), "ok");
+        Promise.all([refreshPermissions(), refreshSynthesis()]).then(draw);
+      });
+    }
+
+    function openSubmitSynthesisDialog() {
+      if (!state.selectedCaseId) return Promise.resolve();
+      var activeAgents = state.agents.filter(function (a) { return a.status === "active"; });
+      if (!activeAgents.length) {
+        ui().toast(t("scribe.no_agents"), "warn");
+        return Promise.resolve();
+      }
+      var synth = state.synthesis || {};
+      var existingClaims = Array.isArray(synth.claims) ? synth.claims : [];
+      var openTensions = Array.isArray(synth.open_tensions) ? synth.open_tensions : [];
+      var activeRound = synth.active_round || null;
+
+      var agentOptsHtml = activeAgents.map(function (a) {
+        return '<option value="' + esc(a.agent_id) + '"' + (String(a.agent_id) === String(state.selectedAgentId) ? " selected" : "") + ">" +
+          esc(a.display_name + " (" + a.handle + (a.model_name ? " · " + a.model_name : "") + ")") + "</option>";
+      }).join("");
+
+      var handoffOptsHtml = activeAgents.map(function (a) {
+        return '<option value="' + esc(a.agent_id) + '">' + esc(a.display_name + " (" + a.handle + ")") + "</option>";
+      }).join("");
+
+      var targetClaimOptsHtml = '<option value="">' + esc(t("scribe.synthesis_target_none")) + "</option>" +
+        existingClaims.map(function (c) {
+          var snip = String(c.statement || "").slice(0, 60);
+          return '<option value="' + esc(c.claim_id) + '">' + esc("[" + claimKindLabel(c.claim_kind) + "] " + snip) + "</option>";
+        }).join("");
+
+      var resolveRowsHtml = openTensions.length
+        ? '<div class="claire-field"><span class="claire-field-label">' + esc(t("scribe.synthesis_resolve_label")) + '</span><div class="scribe-synth-resolve-list">' +
+          openTensions.map(function (c) {
+            return '<label class="scribe-synth-resolve-item"><input type="checkbox" data-resolve-claim="' + esc(c.claim_id) + '"/><span>' + esc(c.statement) + "</span></label>";
+          }).join("") + "</div></div>"
+        : "";
+
+      var box = document.createElement("form");
+      box.className = "claire-panel-inner";
+      box.innerHTML =
+        '<div class="console-form-grid">' +
+        '  <div class="claire-field">' +
+        '    <label class="claire-field-label" for="scribe-synth-agent">' + esc(t("scribe.agent_select")) + "</label>" +
+        '    <select id="scribe-synth-agent" class="claire-select" required>' + agentOptsHtml + "</select>" +
+        "  </div>" +
+        '  <div class="claire-field">' +
+        '    <label class="claire-field-label" for="scribe-synth-round-status">' + esc(t("scribe.synthesis_round_status_label")) + "</label>" +
+        '    <select id="scribe-synth-round-status" class="claire-select">' +
+        '      <option value="open">' + esc(roundStatusLabel("open")) + "</option>" +
+        '      <option value="converged">' + esc(roundStatusLabel("converged")) + "</option>" +
+        "    </select>" +
+        "  </div>" +
+        "</div>" +
+        '<div class="pref-row">' +
+        '  <div class="pref-row-label"><label for="scribe-synth-new-round"><strong>' + esc(t("scribe.synthesis_new_round_label")) + "</strong></label><span>" + esc(t("scribe.synthesis_new_round_desc")) + "</span></div>" +
+        '  <input id="scribe-synth-new-round" type="checkbox" switch' + (!activeRound || activeRound.status !== "open" ? " checked" : "") + "/>" +
+        "</div>" +
+        '<div class="claire-field">' +
+        '  <label class="claire-field-label" for="scribe-synth-topic">' + esc(t("scribe.synthesis_topic_label")) + "</label>" +
+        '  <input id="scribe-synth-topic" type="text" class="claire-input" maxlength="500" value="' + esc((activeRound && activeRound.status === "open" && activeRound.topic) ? activeRound.topic : "") + '" placeholder="' + esc(t("scribe.synthesis_topic_placeholder")) + '"/>' +
+        "</div>" +
+        '<div class="claire-field">' +
+        '  <div class="scribe-band-head"><span class="claire-field-label">' + esc(t("scribe.synthesis_claims_label")) + '</span><button type="button" class="pref-btn pref-btn-sm claire-btn claire-btn-sm" id="scribe-synth-add-claim">' + ui().icon("plus") + " " + esc(t("scribe.synthesis_add_claim")) + "</button></div>" +
+        '  <div id="scribe-synth-claims-list" class="scribe-synth-claims-list"></div>' +
+        "</div>" +
+        resolveRowsHtml +
+        '<div class="console-form-grid">' +
+        '  <div class="claire-field">' +
+        '    <label class="claire-field-label" for="scribe-synth-handoff-agent">' + esc(t("scribe.synthesis_handoff_agent_label")) + "</label>" +
+        '    <input id="scribe-synth-handoff-agent" type="text" class="claire-input" list="scribe-synth-agents-datalist" placeholder="' + esc(t("scribe.synthesis_handoff_agent_placeholder")) + '"/>' +
+        '    <datalist id="scribe-synth-agents-datalist">' + handoffOptsHtml + "</datalist>" +
+        "  </div>" +
+        '  <div class="claire-field">' +
+        '    <label class="claire-field-label" for="scribe-synth-handoff-note">' + esc(t("scribe.synthesis_handoff_note_label")) + "</label>" +
+        '    <input id="scribe-synth-handoff-note" type="text" class="claire-input" maxlength="1000" placeholder="' + esc(t("scribe.synthesis_handoff_note_placeholder")) + '"/>' +
+        "  </div>" +
+        "</div>" +
+        '<div class="claire-field">' +
+        '  <label class="claire-field-label" for="scribe-synth-summary">' + esc(t("scribe.synthesis_summary_label")) + "</label>" +
+        '  <textarea id="scribe-synth-summary" class="claire-textarea" maxlength="8000" placeholder="' + esc(t("scribe.synthesis_summary_placeholder")) + '"></textarea>' +
+        "</div>" +
+        '<div id="scribe-synth-err" class="claire-note warn" hidden></div>';
+
+      var claimsHost = box.querySelector("#scribe-synth-claims-list");
+      var addClaimBtn = box.querySelector("#scribe-synth-add-claim");
+      var errEl = box.querySelector("#scribe-synth-err");
+
+      function syncRemoveButtons() {
+        var rows = claimsHost.querySelectorAll("[data-synth-claim-row]");
+        rows.forEach(function (row) {
+          var rm = row.querySelector("[data-rm-synth-claim]");
+          if (rm) rm.disabled = rows.length <= 1;
+        });
+        if (addClaimBtn) addClaimBtn.disabled = rows.length >= 20;
+      }
+
+      function addClaimRow(initial) {
+        var init = initial || {};
+        var row = document.createElement("div");
+        row.className = "scribe-synth-claim-row";
+        row.setAttribute("data-synth-claim-row", "1");
+        row.innerHTML =
+          '<div class="console-form-grid">' +
+          '  <label class="claire-field"><span class="claire-field-label">' + esc(t("scribe.synthesis_claim_kind")) + '</span>' +
+          '    <select class="claire-select" data-claim-kind>' +
+          ["consensus", "tension", "hypothesis", "evidence_link", "synthesis_summary"].map(function (k) {
+            return '<option value="' + k + '"' + (init.claim_kind === k ? " selected" : "") + ">" + esc(claimKindLabel(k)) + "</option>";
+          }).join("") +
+          "    </select></label>" +
+          '  <label class="claire-field"><span class="claire-field-label">' + esc(t("scribe.synthesis_claim_stance")) + '</span>' +
+          '    <select class="claire-select" data-claim-stance>' +
+          ["propose", "support", "challenge", "resolve", "abstain"].map(function (s) {
+            return '<option value="' + s + '"' + (init.stance === s ? " selected" : "") + ">" + esc(claimStanceLabel(s)) + "</option>";
+          }).join("") +
+          "    </select></label>" +
+          '  <label class="claire-field"><span class="claire-field-label">' + esc(t("scribe.synthesis_claim_confidence")) + '</span>' +
+          '    <input type="number" class="claire-input" data-claim-confidence min="0" max="1" step="0.05" placeholder="0.80"/></label>' +
+          '  <label class="claire-field"><span class="claire-field-label">' + esc(t("scribe.synthesis_claim_target")) + '</span>' +
+          '    <select class="claire-select" data-claim-target>' + targetClaimOptsHtml + "</select></label>" +
+          "</div>" +
+          '<div class="scribe-synth-claim-stmt-row">' +
+          '  <textarea class="claire-textarea" data-claim-statement required maxlength="2000" placeholder="' + esc(t("scribe.synthesis_claim_statement_placeholder")) + '"></textarea>' +
+          '  <button type="button" class="pref-btn pref-btn-sm claire-btn claire-btn-sm" data-rm-synth-claim aria-label="' + esc(t("common.action.delete")) + '">' + ui().icon("close") + "</button>" +
+          "</div>";
+        var rmBtn = row.querySelector("[data-rm-synth-claim]");
+        if (rmBtn) {
+          rmBtn.addEventListener("click", function () {
+            if (claimsHost.querySelectorAll("[data-synth-claim-row]").length <= 1) return;
+            row.remove();
+            syncRemoveButtons();
+          });
+        }
+        claimsHost.appendChild(row);
+        syncRemoveButtons();
+      }
+
+      addClaimRow({ claim_kind: "consensus", stance: "propose" });
+      if (addClaimBtn) {
+        addClaimBtn.addEventListener("click", function () {
+          if (claimsHost.querySelectorAll("[data-synth-claim-row]").length < 20) {
+            addClaimRow({ claim_kind: "hypothesis", stance: "propose" });
+          }
+        });
+      }
+
+      return ui().openDialog({
+        title: t("scribe.synthesis_dlg_title"),
+        icon: "merge",
+        width: "680px",
+        bodyEl: box,
+        submitLabel: t("scribe.synthesis_submit_btn"),
+        onOpen: function (_d, _b, submitBtn) {
+          box.addEventListener("submit", function (ev) {
+            ev.preventDefault();
+            if (submitBtn && !submitBtn.disabled) submitBtn.click();
+          });
+          var firstTa = claimsHost.querySelector("[data-claim-statement]");
+          if (firstTa) firstTa.focus();
+        },
+        onSubmit: function (_d, _b, submitBtn) {
+          errEl.hidden = true;
+          if (!box.reportValidity()) return false;
+          var claimRows = Array.prototype.slice.call(claimsHost.querySelectorAll("[data-synth-claim-row]"));
+          var claimsPayload = [];
+          for (var i = 0; i < claimRows.length; i += 1) {
+            var r = claimRows[i];
+            var stmt = r.querySelector("[data-claim-statement]").value.trim();
+            if (!stmt) return false;
+            var claimObj = {
+              claim_kind: r.querySelector("[data-claim-kind]").value,
+              stance: r.querySelector("[data-claim-stance]").value,
+              statement: stmt
+            };
+            var rawConf = r.querySelector("[data-claim-confidence]").value.trim();
+            if (rawConf !== "") {
+              var confNum = Number(rawConf);
+              if (!Number.isFinite(confNum) || confNum < 0 || confNum > 1) {
+                errEl.textContent = t("scribe.synthesis_confidence_invalid");
+                errEl.hidden = false;
+                return false;
+              }
+              claimObj.confidence = confNum;
+            }
+            var targetId = r.querySelector("[data-claim-target]").value.trim();
+            if (targetId) claimObj.target_claim_id = targetId;
+            claimsPayload.push(claimObj);
+          }
+
+          var resolvedIds = Array.prototype.slice.call(box.querySelectorAll("[data-resolve-claim]:checked")).map(function (cb) {
+            return cb.getAttribute("data-resolve-claim");
+          }).filter(Boolean);
+
+          var handoffAgent = box.querySelector("#scribe-synth-handoff-agent").value.trim();
+          var handoffNote = box.querySelector("#scribe-synth-handoff-note").value.trim();
+          var topicVal = box.querySelector("#scribe-synth-topic").value.trim();
+          var summaryVal = box.querySelector("#scribe-synth-summary").value.trim();
+
+          var payload = {
+            agent_id: box.querySelector("#scribe-synth-agent").value,
+            start_new_round: Boolean(box.querySelector("#scribe-synth-new-round").checked),
+            round_status: box.querySelector("#scribe-synth-round-status").value,
+            claims: claimsPayload
+          };
+          if (topicVal) payload.topic = topicVal;
+          if (handoffAgent) payload.handoff_to_agent_id = handoffAgent;
+          if (handoffNote) payload.handoff_note = handoffNote;
+          if (summaryVal) payload.summary_text = summaryVal;
+          if (resolvedIds.length) payload.mark_resolved_claim_ids = resolvedIds;
+
+          if (submitBtn) submitBtn.disabled = true;
+          var url = kbEndpoint(kbNumber, "kb.caseSynthesis", { case_id: state.selectedCaseId });
+          return ui().request(url, { method: "POST", body: payload }).then(function (res) {
+            if (!res.ok || !res.data) {
+              if (submitBtn) submitBtn.disabled = false;
+              errEl.textContent = ui().errorText(res);
+              errEl.hidden = false;
+              return false;
+            }
+            ui().toast(t("scribe.synthesis_submitted"), "ok");
+            Promise.all([refreshSynthesis(), refreshGuardrails(), refreshPermissions(), refreshTimeline()]).then(draw);
+            return true;
+          });
+        }
+      });
+    }
+
+    function guardrailsStripHtml() {
+      if (!state.selectedCaseId) return "";
+      var g = currentGuardrails();
+      if (!g) return "";
+      var isOpen = g.breaker_state === "open";
+      var used = Number(g.turns_used) || 0;
+      var limit = g.turn_budget_limit;
+      var exhausted = limit != null && used >= Number(limit);
+      var turnsText = limit != null
+        ? t("scribe.guardrails_turns_limited", { used: used, limit: Number(limit) })
+        : t("scribe.guardrails_turns_unlimited", { used: used });
+      var showControls = canManageGuardrails();
+
+      return '<div class="scribe-guardrails-strip" id="scribe-guardrails-strip" data-breaker-state="' + esc(g.breaker_state || "closed") + '">' +
+        '<div class="scribe-guardrails-meta">' +
+        '  <span class="scribe-section-label">' + ui().icon("shield") + " " + esc(t("scribe.guardrails_heading")) + "</span>" +
+        '  <span class="claire-tag ' + (isOpen ? "danger" : "ok") + '" data-guardrails-status="' + esc(g.breaker_state || "closed") + '">' +
+            ui().icon(isOpen ? "pause" : "play") + " " + esc(t(isOpen ? "scribe.guardrails_paused" : "scribe.guardrails_running")) + "</span>" +
+        '  <span class="claire-tag ' + (exhausted ? "warn" : "neutral") + '" data-guardrails-turns>' + esc(turnsText) + "</span>" +
+        '  <span class="claire-tag ok" data-scribe-live-badge' + (state.liveConnected ? "" : " hidden") + ">" + ui().icon("broadcast") + " " + esc(t("scribe.live_connected")) + "</span>" +
+        (g.breaker_reason ? '  <span class="claire-hint">' + esc(g.breaker_reason) + "</span>" : "") +
+        "</div>" +
+        (showControls
+          ? '<div class="console-actions claire-actions">' +
+            '  <button type="button" class="pref-btn pref-btn-sm claire-btn claire-btn-sm" id="scribe-breaker-toggle-btn">' +
+                ui().icon(isOpen ? "play" : "pause") + " " + esc(t(isOpen ? "scribe.guardrails_resume_btn" : "scribe.guardrails_pause_btn")) + "</button>" +
+            '  <button type="button" class="pref-btn pref-btn-sm claire-btn claire-btn-sm" id="scribe-guardrails-btn">' +
+                ui().icon("settings") + " " + esc(t("scribe.guardrails_budget_btn")) + "</button>" +
+            "</div>"
+          : "") +
+        "</div>";
+    }
+
+    function renderClaimItemsHtml(items, emptyText) {
+      if (!items || !items.length) {
+        return '<li class="scribe-synth-empty">' + esc(emptyText) + "</li>";
+      }
+      return items.map(function (c) {
+        var confPct = c.confidence != null ? (" " + Math.round(Number(c.confidence) * 100) + "%") : "";
+        var author = c.author_display_name || c.author_handle || "";
+        return '<li class="scribe-synth-claim-item" data-claim-id="' + esc(c.claim_id) + '">' +
+          '<div class="scribe-synth-claim-top">' +
+          '  <span class="claire-tag">' + esc(claimStanceLabel(c.stance)) + "</span>" +
+          (confPct ? ' <span class="claire-tag acc">' + esc(confPct.trim()) + "</span>" : "") +
+          (author ? ' <span class="claire-hint">' + esc(author) + "</span>" : "") +
+          "</div>" +
+          '<p class="scribe-synth-claim-text">' + esc(c.statement) + "</p>" +
+          "</li>";
+      }).join("");
+    }
+
+    function synthesisPanelHtml(canPost) {
+      if (!state.selectedCaseId) return "";
+      var s = state.synthesis;
+      if (!s) return "";
+      var activeRound = s.active_round || null;
+      var handoff = s.handoff_target || (activeRound && activeRound.handoff_target) || null;
+      var consensus = Array.isArray(s.consensus_claims) ? s.consensus_claims : [];
+      var tensions = Array.isArray(s.open_tensions) ? s.open_tensions : [];
+      var hypotheses = Array.isArray(s.hypotheses) ? s.hypotheses : [];
+      var rounds = Array.isArray(s.rounds) ? s.rounds : [];
+
+      var roundBadge = activeRound
+        ? '<span class="claire-tag ' + (activeRound.status === "converged" ? "ok" : "acc") + '" data-synthesis-round="' + esc(activeRound.round_number) + '">' +
+            esc(t("scribe.synthesis_round_badge", { number: activeRound.round_number, status: roundStatusLabel(activeRound.status) })) + "</span>" +
+          (activeRound.topic ? ' <span class="claire-hint">' + esc(activeRound.topic) + "</span>" : "")
+        : '<span class="claire-tag" data-synthesis-round="0">' + esc(t("scribe.synthesis_no_round")) + "</span>";
+
+      var handoffBadge = handoff
+        ? '<span class="claire-tag acc" data-synthesis-handoff="' + esc(handoff.agent_id) + '">' +
+            ui().icon("send") + " " + esc(t("scribe.synthesis_handoff_to", { agent: handoff.display_name || handoff.handle })) + "</span>" +
+          (activeRound && activeRound.handoff_note ? ' <span class="claire-hint">· ' + esc(activeRound.handoff_note) + "</span>" : "")
+        : "";
+
+      var roundsHtml = rounds.length
+        ? '<details class="pref-disclosure scribe-synth-rounds"><summary>' + esc(t("scribe.synthesis_rounds_history")) +
+          ' <span class="pref-pill pref-disclosure-count" data-tone="neutral">' + esc(String(rounds.length)) + "</span></summary>" +
+          '<div class="pref-disclosure-body"><ul class="scribe-digest-list">' + rounds.map(function (r) {
+            var hTarget = r.handoff_target ? (" → " + esc(r.handoff_target.display_name || r.handoff_target.handle)) : "";
+            return "<li><strong>#" + esc(String(r.round_number)) + "</strong> " +
+              '<span class="claire-tag">' + esc(roundStatusLabel(r.status)) + "</span> " +
+              (r.topic ? esc(r.topic) : esc(t("scribe.synthesis_round_untitled"))) +
+              hTarget + "</li>";
+          }).join("") + "</ul></div></details>"
+        : "";
+
+      return '<section class="scribe-synthesis-panel" id="scribe-synthesis-panel" aria-label="' + esc(t("scribe.synthesis_title")) + '">' +
+        '<div class="scribe-synthesis-head">' +
+        '  <div class="scribe-head-title">' + ui().icon("merge") + " <h3>" + esc(t("scribe.synthesis_title")) + "</h3>" + roundBadge + handoffBadge + "</div>" +
+        '  <button type="button" class="pref-btn pref-btn-accent pref-btn-sm claire-btn pri claire-btn-sm" id="scribe-submit-synthesis-btn"' + (canPost ? "" : " disabled") + ">" +
+            ui().icon("plus") + " " + esc(t("scribe.synthesis_submit_btn")) + "</button>" +
+        "</div>" +
+        '<div class="scribe-synthesis-grid">' +
+        '  <div class="scribe-synth-col" data-synth-kind="consensus">' +
+        '    <h4>' + esc(t("scribe.synthesis_consensus")) + ' <span class="claire-tag ok">' + esc(String(consensus.length)) + "</span></h4>" +
+        '    <ul class="scribe-synth-list">' + renderClaimItemsHtml(consensus, t("scribe.digest_empty")) + "</ul>" +
+        "  </div>" +
+        '  <div class="scribe-synth-col" data-synth-kind="tension">' +
+        '    <h4>' + esc(t("scribe.synthesis_tensions")) + ' <span class="claire-tag warn">' + esc(String(tensions.length)) + "</span></h4>" +
+        '    <ul class="scribe-synth-list">' + renderClaimItemsHtml(tensions, t("scribe.digest_empty")) + "</ul>" +
+        "  </div>" +
+        '  <div class="scribe-synth-col" data-synth-kind="hypothesis">' +
+        '    <h4>' + esc(t("scribe.synthesis_hypotheses")) + ' <span class="claire-tag acc">' + esc(String(hypotheses.length)) + "</span></h4>" +
+        '    <ul class="scribe-synth-list">' + renderClaimItemsHtml(hypotheses, t("scribe.digest_empty")) + "</ul>" +
+        "  </div>" +
+        "</div>" +
+        roundsHtml +
+        "</section>";
+    }
+
     function permissionsStripHtml() {
       var perms = state.permissions;
       if (!perms) return "";
@@ -435,6 +1261,37 @@
         (perms.note_visibility ? ' <span class="claire-tag">' + esc(perms.note_visibility) + "</span>" : "") +
         (perms.federation_scope ? ' <span class="claire-tag">' + esc(perms.federation_scope) + "</span>" : "") +
         "</div>";
+    }
+
+    function researchBannerHtml() {
+      var r = state.lastResearchResult;
+      if (!r) return "";
+      var verdict = String(r.verdict || "recorded_on_timeline");
+      var isHeld = verdict === "held_fictional_web_grounding";
+      var verdictLabel = isHeld ? t("scribe.research_verdict_held") : t("scribe.research_verdict_recorded");
+      var ev = r.kb_evidence && typeof r.kb_evidence === "object" ? r.kb_evidence : {};
+      var entCount = Array.isArray(ev.matched_entities) ? ev.matched_entities.length : 0;
+      var docCount = Array.isArray(ev.matched_documents) ? ev.matched_documents.length : 0;
+      var itemCount = Array.isArray(ev.case_items_used) ? ev.case_items_used.length : 0;
+      var srcCount = Array.isArray(r.sources) ? r.sources.length : 0;
+      var reportStr = String(r.report || "").trim();
+      var reportSummary = reportStr.length > 600 ? (reportStr.slice(0, 597).trimEnd() + "...") : reportStr;
+
+      return '<section class="scribe-research-banner" id="scribe-research-banner" data-verdict="' + esc(verdict) + '" aria-label="' + esc(t("scribe.research_banner_title")) + '">' +
+        '<div class="scribe-research-banner-head">' +
+        '  <div class="scribe-head-title">' + ui().icon("search") + " <h3>" + esc(t("scribe.research_banner_title")) + "</h3>" +
+        '    <span class="claire-tag ' + (isHeld ? "warn" : "ok") + '" data-research-verdict="' + esc(verdict) + '">' + esc(verdictLabel) + "</span>" +
+        (r.worldview ? ' <span class="claire-tag">' + esc(r.worldview) + "</span>" : "") +
+        "  </div>" +
+        '  <button type="button" class="pref-btn pref-btn-sm claire-btn claire-btn-sm" id="scribe-research-dismiss">' + ui().icon("close") + " " + esc(t("scribe.research_dismiss")) + "</button>" +
+        "</div>" +
+        '<div class="scribe-research-query"><strong>' + esc(r.query || "") + "</strong>" +
+        (r.context_focus ? ' <span class="claire-hint">· ' + esc(r.context_focus) + "</span>" : "") +
+        "</div>" +
+        '<div class="scribe-research-meta">' + esc(t("scribe.research_evidence_counts", { entities: entCount, documents: docCount, items: itemCount, sources: srcCount })) + "</div>" +
+        (r.ct4_contribution_required !== false ? '<div class="scribe-research-ct4">' + esc(t("scribe.research_ct4_notice")) + "</div>" : "") +
+        (reportSummary ? '<p class="scribe-research-report">' + esc(reportSummary) + "</p>" : "") +
+        "</section>";
     }
 
     function digestHtml() {
@@ -491,6 +1348,26 @@
         }
         var likeCount = (entry.reactions && entry.reactions.like) || 0;
         var annCount = (entry.reactions && entry.reactions.announce) || 0;
+        var researchMetaHtml = "";
+        if (entry.metadata && entry.metadata.kind === "contextual_research") {
+          var rm = entry.metadata;
+          var rVerdict = String(rm.verdict || "recorded_on_timeline");
+          var rHeld = rVerdict === "held_fictional_web_grounding";
+          var rWorldview = rm.worldview ? String(rm.worldview) : "";
+          var rQuery = String(rm.query || "");
+          var rSources = Array.isArray(rm.sources) ? rm.sources : [];
+          var rEv = rm.kb_evidence && typeof rm.kb_evidence === "object" ? rm.kb_evidence : {};
+          var rKbCount = (Array.isArray(rEv.matched_entities) ? rEv.matched_entities.length : 0) + (Array.isArray(rEv.matched_documents) ? rEv.matched_documents.length : 0) + (Array.isArray(rEv.case_items_used) ? rEv.case_items_used.length : 0);
+          var totalSrcCount = rSources.length || rKbCount;
+          researchMetaHtml = '<div class="scribe-entry-research" data-research-entry="true" data-research-verdict="' + esc(rVerdict) + '">' +
+            ui().icon("search") +
+            ' <span class="scribe-section-label">' + esc(t("scribe.research_strip_label")) + "</span>" +
+            (rQuery ? ' <span class="scribe-entry-research-query">' + esc(rQuery) + "</span>" : "") +
+            (rWorldview ? ' <span class="claire-tag">' + esc(rWorldview) + "</span>" : "") +
+            ' <span class="claire-tag ' + (rHeld ? "warn" : "ok") + '" data-research-verdict="' + esc(rVerdict) + '">' + esc(rHeld ? t("scribe.research_verdict_held") : t("scribe.research_verdict_recorded")) + "</span>" +
+            ' <span class="claire-hint">' + esc(t("scribe.research_strip_sources", { count: totalSrcCount })) + "</span>" +
+            "</div>";
+        }
         return '<article class="' + cls + '" data-entry-number="' + esc(entry.number) + '">' +
           '<div class="scribe-entry-head">' +
           '  <div class="scribe-entry-author">' +
@@ -503,6 +1380,7 @@
           "  </div>" +
           '  <span class="claire-hint">' + (root.ClaireTime && entry.created_at ? esc(root.ClaireTime.dateTime(Number(entry.created_at))) : "") + "</span>" +
           "</div>" +
+          researchMetaHtml +
           '<div class="scribe-entry-body">' + sanitizeHtml(entry.content_html, entry.content_text) + "</div>" +
           mediaHtml +
           '<div class="scribe-entry-actions">' +
@@ -515,6 +1393,12 @@
     }
 
     function draw() {
+      var prevTa = host.querySelector("#scribe-composer-text");
+      var prevKind = host.querySelector("#scribe-entry-kind");
+      var wasComposerFocused = typeof document !== "undefined" && prevTa && document.activeElement === prevTa;
+      if (prevTa) state.composerDraft = prevTa.value;
+      if (prevKind) state.composerKind = prevKind.value;
+
       var scribeState = currentScribeState();
       var detail = state.selectedCaseDetail;
       var activeAgents = state.agents.filter(function (a) { return a.status === "active"; });
@@ -547,6 +1431,7 @@
       }
 
       var canPost = scribeState === "active" && (!state.permissions || state.permissions.can_post) && activeAgents.length > 0;
+      var canResearch = canPost && Boolean(state.selectedCaseId);
       var canMedia = scribeState === "active" && (!state.permissions || state.permissions.can_upload_media) && activeAgents.length > 0;
       var canTerminate = scribeState === "active" && state.permissions && state.permissions.can_terminate;
 
@@ -591,13 +1476,17 @@
         '        <span class="claire-tag" data-scribe-state-pill>' + esc(scribeState) + "</span>" +
         "      </div>" +
         '      <div class="console-actions claire-actions">' +
+        '<button type="button" class="pref-btn pref-btn-accent pref-btn-sm claire-btn pri claire-btn-sm" id="scribe-research-btn"' + (canResearch ? "" : " disabled") + ">" + ui().icon("search") + " " + esc(t("scribe.research_btn")) + "</button>" +
         (state.selectedCaseId ? '<button type="button" class="pref-btn pref-btn-sm claire-btn claire-btn-sm" id="scribe-digest-btn">' + ui().icon("spark") + " " + esc(t("scribe.digest_btn")) + "</button>" : "") +
         (canMedia ? '<button type="button" class="pref-btn pref-btn-sm claire-btn claire-btn-sm" id="scribe-media-btn">' + ui().icon("chart") + " " + esc(t("scribe.media_btn")) + "</button>" : "") +
         (canTerminate ? '<button type="button" class="pref-btn pref-btn-danger pref-btn-sm claire-btn danger claire-btn-sm" id="scribe-terminate-btn">' + ui().icon("archive") + " " + esc(t("console.js.kb.scribe_terminate_btn")) + "</button>" : "") +
         "      </div>" +
         "    </div>" +
         bannerHtml +
+        guardrailsStripHtml() +
         permissionsStripHtml() +
+        researchBannerHtml() +
+        synthesisPanelHtml(canPost) +
         digestHtml() +
         '    <div class="scribe-stream" id="scribe-timeline-stream">' + entriesHtml(scribeState) + "</div>" +
         '    <form class="scribe-composer" id="scribe-composer-form">' +
@@ -606,9 +1495,9 @@
         '          <label for="scribe-agent-select" class="claire-hint">' + esc(t("scribe.agent_select")) + "</label>" +
         '          <select id="scribe-agent-select" class="pref-select claire-select" style="width:auto;min-width:14rem"' + (activeAgents.length ? "" : " disabled") + ">" + agentOptionsHtml + "</select>" +
         '          <select id="scribe-entry-kind" class="pref-select claire-select" style="width:auto">' +
-        '            <option value="feedback">' + esc(t("scribe.entry_kind.feedback")) + "</option>" +
-        '            <option value="note">' + esc(t("scribe.entry_kind.note")) + "</option>" +
-        '            <option value="synthesis">' + esc(t("scribe.entry_kind.synthesis")) + "</option>" +
+        '            <option value="feedback"' + (state.composerKind === "feedback" ? " selected" : "") + ">" + esc(t("scribe.entry_kind.feedback")) + "</option>" +
+        '            <option value="note"' + (state.composerKind === "note" ? " selected" : "") + ">" + esc(t("scribe.entry_kind.note")) + "</option>" +
+        '            <option value="synthesis"' + (state.composerKind === "synthesis" ? " selected" : "") + ">" + esc(t("scribe.entry_kind.synthesis")) + "</option>" +
         "          </select>" +
         "        </div>" +
         (state.replyToNumber ? '<div class="console-actions"><span class="claire-tag acc">' + esc(t("scribe.replying_to", { number: state.replyToNumber })) + '</span><button type="button" class="pref-btn pref-btn-sm claire-btn claire-btn-sm" id="scribe-cancel-reply">' + esc(t("scribe.cancel_reply")) + "</button></div>" : "") +
@@ -630,8 +1519,14 @@
       } else {
         host.innerHTML = innerHtml;
       }
+      var nextTa = host.querySelector("#scribe-composer-text");
+      if (nextTa && state.composerDraft) nextTa.value = state.composerDraft;
+      if (wasComposerFocused && nextTa && !nextTa.disabled) {
+        try { nextTa.focus({ preventScroll: true }); } catch (_) {}
+      }
       ui().enhance(host);
       bindEvents();
+      syncEventSource();
     }
 
     function bindEvents() {
@@ -643,6 +1538,17 @@
 
       var mediaBtn = host.querySelector("#scribe-media-btn");
       if (mediaBtn) mediaBtn.addEventListener("click", openMediaDialog);
+
+      var researchBtn = host.querySelector("#scribe-research-btn");
+      if (researchBtn) researchBtn.addEventListener("click", openContextualResearchDialog);
+
+      var researchDismissBtn = host.querySelector("#scribe-research-dismiss");
+      if (researchDismissBtn) {
+        researchDismissBtn.addEventListener("click", function () {
+          state.lastResearchResult = null;
+          draw();
+        });
+      }
 
       var terminateBtn = host.querySelector("#scribe-terminate-btn");
       if (terminateBtn) {
@@ -672,11 +1578,23 @@
         });
       }
 
+      var breakerToggleBtn = host.querySelector("#scribe-breaker-toggle-btn");
+      if (breakerToggleBtn) breakerToggleBtn.addEventListener("click", toggleBreakerQuick);
+
+      var guardrailsBtn = host.querySelector("#scribe-guardrails-btn");
+      if (guardrailsBtn) guardrailsBtn.addEventListener("click", openGuardrailsDialog);
+
+      var submitSynthBtn = host.querySelector("#scribe-submit-synthesis-btn");
+      if (submitSynthBtn) submitSynthBtn.addEventListener("click", openSubmitSynthesisDialog);
+
       host.querySelectorAll("[data-pick-case]").forEach(function (btn) {
         btn.addEventListener("click", function () {
           state.selectedCaseId = btn.getAttribute("data-pick-case");
           state.digestOpen = false;
           state.digest = null;
+          state.synthesis = null;
+          state.guardrails = null;
+          state.lastResearchResult = null;
           state.replyToNumber = null;
           refreshSelectedCase();
         });
@@ -798,7 +1716,8 @@
             if (!res.ok) { ui().toast(ui().errorText(res), "danger"); return; }
             state.replyToNumber = null;
             state.attachedMedia = [];
-            refreshTimeline().then(draw);
+            state.composerDraft = "";
+            Promise.all([refreshTimeline(), refreshGuardrails(), refreshPermissions()]).then(draw);
           });
         });
       }
@@ -809,7 +1728,37 @@
       if (state.selectedAgentId) q.push("agent_id=" + encodeURIComponent(state.selectedAgentId));
       if (state.selectedCaseId) q.push("case_id=" + encodeURIComponent(state.selectedCaseId));
       return ui().request(kbPath(kbNumber, "timeline/permissions") + (q.length ? "?" + q.join("&") : "")).then(function (res) {
-        if (res.ok && res.data) state.permissions = res.data;
+        if (res.ok && res.data) {
+          state.permissions = res.data;
+          if (res.data.can_terminate) state.canTerminateKb = true;
+        }
+      });
+    }
+
+    function refreshGuardrails() {
+      if (!state.selectedCaseId) {
+        state.guardrails = null;
+        return Promise.resolve();
+      }
+      var url = kbEndpoint(kbNumber, "kb.caseGuardrails", { case_id: state.selectedCaseId });
+      return ui().request(url).then(function (res) {
+        if (res.ok && res.data) state.guardrails = res.data;
+      });
+    }
+
+    function refreshSynthesis() {
+      if (!state.selectedCaseId) {
+        state.synthesis = null;
+        return Promise.resolve();
+      }
+      var url = kbEndpoint(kbNumber, "kb.caseSynthesis", { case_id: state.selectedCaseId });
+      return ui().request(url).then(function (res) {
+        if (res.ok && res.data) {
+          state.synthesis = res.data;
+          if (res.data.guardrails) state.guardrails = res.data.guardrails;
+        } else {
+          state.synthesis = null;
+        }
       });
     }
 
@@ -826,7 +1775,9 @@
           state.selectedCaseDetail = (res.ok && res.data && res.data.case) ? res.data.case : null;
         })
         : Promise.resolve().then(function () { state.selectedCaseDetail = null; });
-      return Promise.all([pDetail, refreshPermissions(), refreshTimeline()]).then(draw);
+      return Promise.all([pDetail, refreshPermissions(), refreshTimeline(), refreshGuardrails(), refreshSynthesis()]).then(function () {
+        if (!unmounted) draw();
+      });
     }
 
     function refreshAll() {
@@ -835,6 +1786,7 @@
         ui().request(kbPath(kbNumber, "cases")),
         ui().request("/api/me/agents")
       ]).then(function (all) {
+        if (unmounted) return null;
         state.cases = (all[0].ok && all[0].data && Array.isArray(all[0].data.items)) ? all[0].data.items : [];
         state.agents = (all[1].ok && all[1].data && Array.isArray(all[1].data.items)) ? all[1].data.items : [];
         if (state.selectedCaseId && !state.cases.some(function (c) { return String(c.number) === String(state.selectedCaseId); })) {
@@ -846,16 +1798,51 @@
       });
     }
 
-    refreshAll();
-    return {
+    function unmount(unmountOpts) {
+      if (unmounted) return;
+      unmounted = true;
+      closeEventSource();
+      if (visibilityObserver) {
+        try { visibilityObserver.disconnect(); } catch (_) {}
+        visibilityObserver = null;
+      }
+      if (typeof document !== "undefined") {
+        document.removeEventListener("claire:tabchange", onVisibilitySignal);
+      }
+      if (typeof root.removeEventListener === "function") {
+        if (loadListenerBound) root.removeEventListener("load", onWindowLoad);
+        root.removeEventListener("pagehide", closeEventSource);
+      }
+      loadListenerBound = false;
+      if (host._scribeTimelineCtrl === ctrl) delete host._scribeTimelineCtrl;
+      if (!(unmountOpts && unmountOpts.keepDom)) {
+        host.replaceChildren();
+      }
+    }
+
+    var ctrl = {
       refresh: refreshAll,
       setKb: function (nextKbNumber, nextKb) {
+        closeEventSource();
         kbNumber = String(nextKbNumber || "");
         state.kb = nextKb || null;
         state.selectedCaseId = null;
+        state.selectedCaseDetail = null;
+        state.guardrails = null;
+        state.synthesis = null;
+        state.lastResearchResult = null;
+        state.digestOpen = false;
+        state.digest = null;
+        state.lastEventId = null;
+        state.canTerminateKb = false;
         refreshAll();
-      }
+      },
+      unmount: unmount
     };
+    host._scribeTimelineCtrl = ctrl;
+
+    refreshAll();
+    return ctrl;
   }
 
   root.ClaireScribeTimeline = {

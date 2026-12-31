@@ -352,7 +352,7 @@
 | `/admin/idp` | IdP 항목: 추가·편집·삭제, client secret, IdP 점검, 초대 가입·신뢰 가입 (`idp.py`, `console_admin.js`의 `initIdpSection`, §10) |
 | `/admin/providers` | 서버 작업의 AI: 지금 적용 중인 설정, Google AI Studio 키, 모델(캐시 상태·수동 새로고침 포함), 멤버 기본 AI/서버 등급 모델(`#prov-tier-model-form`, `PATCH /api/admin/server-tier`), 음성 전사(고정 프로바이더, 모델 선택, 켬/끔·언어), 고급 설정. 폼마다 따로 저장하고 결과를 버튼 옆에 보인다(`manage_panels.js`, [PROVIDERS.md](PROVIDERS.md) §5A) |
 | `/admin/limits` | 서버 적재 제한·슬라이싱 예산(`/limits`) |
-| `/admin/plugins` | 유형별 탭 메뉴(`ingest_adapter`, `agent_client`, `ui_style`): 적재 어댑터 폴더·새 적재 플러그인 자동 활성화 스위치(`#admin-plugins-auto-enable`, 첫 배포 기본값 켜짐)·상태·버전·겹침 그룹·켜기/끄기(추가 인증 없음), 에이전트 클라이언트 마켓플레이스 번들 목록, UI 스타일 팩 목록 및 서버 기본값 선택 (`plugins.py`, `GET`·`PUT`·`DELETE /api/admin/plugins`, [INGESTION.md](INGESTION.md) §2.2) |
+| `/admin/plugins` | 유형별 탭 메뉴(`ingest_adapter`, `agent_plugin`, `ui_style`): 적재 어댑터 폴더·새 적재 플러그인 자동 활성화 스위치(`#admin-plugins-auto-enable`, 첫 배포 기본값 켜짐)·상태·버전·겹침 그룹·켜기/끄기(추가 인증 없음), 에이전트 플러그인 마켓플레이스 번들 목록, UI 스타일 팩 목록 및 서버 기본값 선택 (`plugins.py`, `GET`·`PUT`·`DELETE /api/admin/plugins`, [INGESTION.md](INGESTION.md) §2.2) |
 | `/admin/audit` | 서버 감사 기록. `/admin/federation`과 같은 탭 부품(`console_ui.console_tabs`, `#admin-audit-tabs`)으로 두 탭을 둔다: 관리자 작업(`admin` 탭, `auth.db`의 `admin_audit` 최신 100행을 서버가 그린다. 기록에는 계정 번호만 있으므로 화면은 계정의 현재 USERNAME을 함께 보이고, 없는 계정은 `#번호 (계정 없음)`), MCP 호출(`mcp` 탭, `mcp_telemetry` 표, `GET /api/admin/mcp/telemetry`) (`console_audit_panels.py`, `console_admin.js`의 `initAuditSection`) |
 | `/admin/mcp` | RBAC·MCP 권한 비교표. MCP 호출 감사 표는 `/admin/audit`에, 서버 서포트 번들은 `/support/bundles`에 있다 |
 | `/admin/webmcp` | WebMCP 서버 정책만 둔다: 페이지 도구 등록 전역 허용 스위치(`#admin-webmcp-enabled`, 프로토타입). 계정별 WebMCP 설정은 `/account/webmcp`에 있다 |
@@ -397,7 +397,7 @@
 | `/account/bundles` | — | 호환 308 → `/support/bundles` (옛 `/settings/bundles`도 같은 곳으로 간다) |
 | `/account/backups` | `workspace` | 계정 백업 만들기·내려받기·삭제, 자동 백업 주기·보존 개수. `/api/me/backups*`를 쓴다(§14) |
 | `/account/providers` | `ai` | 내 계정의 AI 작업에 무엇이 적용되는지 보여 주는 화면: 적용 현황(기능별 모델·출처·한도), 개인 키 카드 하나(저장·다시 확인·삭제), 접힌 복호화 기록(§5.8 WebUI). 추출 모드 선택기는 없다: 적재 창이 적재마다 고른다(AED4-rev, [WEBUI.md](WEBUI.md)). 옛 경로는 `/settings/keys`다 |
-| `/account/mcp` | `ai` (선택 테마의 예시 표시) | `/account/mcp` 상단의 빠른 시작 가이드(`#pref-mcp-agent-guide`, `<ol class="pref-flow">` 2단계 녹색 `data-ok="true"` / 붉은색 `data-ok="false"` 진행 상태 표시: ① 내장 OAuth 2.1 인가 연결 → ② 첫 `agent_client` 추출 커밋, 추출 수와 대기 수 표시), 공식 GitHub 마켓플레이스(`#pref-mcp-client-bundles`, `fofwisdom/claire-agents` 또는 `CLAIRE_AGENT_MARKETPLACE_REPO` · Git URL · GitHub Releases 안내), OAuth 2.1 부여 관리 카드(`#pref-mcp-oauth-grants-host` / `#pref-mcp-grants-card`, `ClaireConsoleUI` 기반 `.console-subcard` + `.pref-btn-danger`, `/api/me/oauth/grants` 조회 및 단건·클라이언트별·전체 폐기) |
+| `/account/mcp` | `ai` (선택 테마의 예시 표시) | `/account/mcp` 상단의 빠른 시작 가이드(`#pref-mcp-agent-guide`, `<ol class="pref-flow">` 2단계 녹색 `data-ok="true"` / 붉은색 `data-ok="false"` 진행 상태 표시: ① 내장 OAuth 2.1 인가 연결 → ② 첫 `agent_plugin` 추출 커밋, 추출 수와 대기 수 표시), 공식 GitHub 마켓플레이스(`#pref-mcp-client-bundles`, `fofwisdom/claire-agents` 또는 `CLAIRE_AGENT_MARKETPLACE_REPO` · Git URL · GitHub Releases 안내), OAuth 2.1 부여 관리 카드(`#pref-mcp-oauth-grants-host` / `#pref-mcp-grants-card`, `ClaireConsoleUI` 기반 `.console-subcard` + `.pref-btn-danger`, `/api/me/oauth/grants` 조회 및 단건·클라이언트별·전체 폐기) |
 | `/account/webmcp` | `ai` (선택 테마) | 이용자용 WebMCP 페이지 도구 설정과 시뮬레이터(제안 단계, 브라우저에만 저장). 서버 정책은 `/admin/webmcp`에 있다 |
 | `/account/tokens` | — | 퇴역·제거됨 (`404 Not Found`; OAuth 2.1 부여 관리는 `/account/mcp` 사용) |
 
@@ -543,6 +543,8 @@
 | `graph_reference_cleanup` | `POST /api/admin/graph/references/cleanup` 성공 | `kb`(번호 또는 `all`), `counts`(`heal_graph` 결과) |
 | `alias_correction_settings` | `PUT /api/admin/alias-correction/settings` 성공 | `changed`(설정 이름), `values` |
 | `alias_correction_sweep` | `POST /api/admin/alias-correction/sweep`이 일괄 점검을 시작함 | `kb`(번호 또는 `all`) |
+| `plugin.submission_policy` | `PUT /api/admin/plugins` 등으로 에이전트 어댑터 제출 정책을 바꿈 (`src/claire/plugin_host/service.py::update_submission_policies`) | `agent_adapter_submission_policy`, `auto_review_submitted_adapters`, `auto_activate_reviewed_adapters` |
+| `plugin_submission.create`, `plugin_submission.review`, `plugin_submission.approve`, `plugin_submission.reject` | 에이전트 어댑터 제출 생성·리뷰·승인·반려 (`src/claire/plugin_host/submissions.py`) | `submission_id`, `plugin_id`, `revision`, `digest`, `status`, `via` |
 
 - **[코드]** 로그인 성공·실패, 로그아웃, 재인증은 감사 기록에 남기지 않는다. 로그인 실패는 `login_throttle`에만 남는다.
 - **[코드]** 조회는 `list_admin_audit`(최근 것부터)이며, 이를 노출하는 HTTP 경로는 없다.

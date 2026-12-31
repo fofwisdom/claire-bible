@@ -1011,8 +1011,10 @@ def test_identity_lookup_and_login_trailing_slash_normalization(conn):
 
     adb.record_identity_login(conn, iss="https://ak.example.org/application/o/claire", sub="sub-ak", now=1234.0)
     adb.record_identity_login(conn, iss="https://kc.example.org/realms/claire/", sub="sub-kc", now=5678.0)
-    assert adb.find_account_identity(conn, iss="https://ak.example.org/application/o/claire/", sub="sub-ak").last_login_at == 1234.0
-    assert adb.find_account_identity(conn, iss="https://kc.example.org/realms/claire", sub="sub-kc").last_login_at == 5678.0
+    found_ak_after = adb.find_account_identity(conn, iss="https://ak.example.org/application/o/claire/", sub="sub-ak")
+    assert found_ak_after is not None and found_ak_after.last_login_at == 1234.0
+    found_kc_after = adb.find_account_identity(conn, iss="https://kc.example.org/realms/claire", sub="sub-kc")
+    assert found_kc_after is not None and found_kc_after.last_login_at == 5678.0
 
     assert adb.unlink_account_identity(conn, account_id=1, provider_id="authentik", iss="https://ak.example.org/application/o/claire", sub="sub-ak") is True
     assert adb.find_account_identity(conn, iss="https://ak.example.org/application/o/claire/", sub="sub-ak") is None

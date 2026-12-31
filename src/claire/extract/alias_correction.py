@@ -500,7 +500,7 @@ def _given_by_a_source(conn: sqlite3.Connection, kb_id: int, ent: Entity, norm: 
             continue
         found = given.get(ent.id)
         if found is None:
-            # The document is a source of the entity, but its resolution log does not name the entity (for example an agent client named the entity by its ID): what it gave is not known.
+            # The document is a source of the entity, but its resolution log does not name the entity (for example an agent plugin named the entity by its ID): what it gave is not known.
             unknown = True
             continue
         if any(normalize_name(a) == norm for a in found[1]):

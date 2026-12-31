@@ -1,6 +1,6 @@
 """`PT4` (EXTRACTION_PATH_PARITY_DESIGN.md Section 9.4, unit `PP6`): the E2E test of the judgement requests of the agent path.
 
-An agent client uses the MCP tools as in production: `extract_stage`, `extract_claim`, `extract_read`, `extract_submit` with `dry_run=True` until no request is open, then `extract_submit` with `dry_run=False`. The server code is not mocked; the embedding provider is the mock provider of the `claire_factory` fixture. The HTTP status of a refused commit is checked on the v1 route (`/api/v1/extraction/sources/{id}/submit`).
+An agent plugin uses the MCP tools as in production: `extract_stage`, `extract_claim`, `extract_read`, `extract_submit` with `dry_run=True` until no request is open, then `extract_submit` with `dry_run=False`. The server code is not mocked; the embedding provider is the mock provider of the `claire_factory` fixture. The HTTP status of a refused commit is checked on the v1 route (`/api/v1/extraction/sources/{id}/submit`).
 """
 
 from __future__ import annotations
@@ -57,7 +57,7 @@ def _kb_db(env: ClaireTestEnv, account: SeededAccount) -> str:
 
 
 class _Agent:
-    """One agent client of one account: the MCP calls of the extractor procedure."""
+    """One agent plugin of one account: the MCP calls of the extractor procedure."""
 
     def __init__(self, env: ClaireTestEnv, account: SeededAccount) -> None:
         self.env = env
@@ -279,7 +279,7 @@ def test_e2e_pt4_dry_run_requests_and_commit_with_answers_and_without_answers(cl
     assert (row["watch_enabled"], row["watch_interval"]) == (1, 604800)
     assert row["watch_reason"] == "llm: The product page changes with each release"
     meta = json.loads(row["meta"])
-    assert meta["extraction_origin"] == "agent_client" and meta["client_extraction"]["judgements"] == judgements
+    assert meta["extraction_origin"] == "agent_plugin" and meta["client_extraction"]["judgements"] == judgements
     acme_decisions = [d for d in meta["resolution_log"] if d.get("target_entity_id") == stored["id"]]
     assert len(acme_decisions) == 1
     assert [(c["id"], c["outcome"]) for c in acme_decisions[0]["candidates"] if c["id"] == stored["id"]] == [(stored["id"], "judge_same")]

@@ -378,8 +378,12 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         "/cases",
         "/cases/{case_id}",
         "/cases/{case_id}/digest",
+        "/cases/{case_id}/synthesis",
+        "/cases/{case_id}/guardrails",
         "/timeline",
         "/timeline/permissions",
+        "/events/stream",
+        "/events/inbox",
     }
     read_post = {"/search", "/mcp", "/share", "/entities/{entity_id}/share", "/api/interaction-timing"}
     # SHARED_KNOWLEDGE_BASES_AND_THEMES_DESIGN.md Section 6.6 route review: ``write`` replaces ``collaborator``; presentations need ``owner``.
@@ -403,9 +407,12 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         "/api/client-extraction/sources/{document_id}/submit",
         "/cases",
         "/cases/{case_id}/items",
+        "/cases/{case_id}/research",
+        "/cases/{case_id}/synthesis",
         "/timeline",
         "/timeline/media",
         "/timeline/{post_id}/react",
+        "/events/ack",
     }
     write_methods = {
         ("DELETE", "/share"),
@@ -449,6 +456,8 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         "/api/me/agents",
         "/members/bulk",
         "/scribe-federation/terminate",
+        "/webhooks",
+        "/webhooks/{webhook_id}/rotate-secret",
         "/api/v1/me/oauth/grants",
     }
     owner_methods = {
@@ -493,6 +502,13 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         ("PATCH", "/api/me/agents/{agent_id}"),
         ("DELETE", "/api/me/agents/{agent_id}"),
         ("DELETE", "/cases/{case_id}/items/{item_kind}/{item_id}"),
+        ("PATCH", "/cases/{case_id}/guardrails"),
+        ("GET", "/webhooks"),
+        ("HEAD", "/webhooks"),
+        ("PATCH", "/webhooks/{webhook_id}"),
+        ("DELETE", "/webhooks/{webhook_id}"),
+        ("GET", "/webhooks/{webhook_id}/deliveries"),
+        ("HEAD", "/webhooks/{webhook_id}/deliveries"),
         *((method, "/api/v1/me/oauth/grants") for method in ("GET", "HEAD", "POST", "DELETE")),
         *((method, "/api/invites") for method in ("GET", "HEAD", "POST", "PATCH")),
         # 통합 콘솔 settings/ 영역 (D1–D3)
@@ -725,6 +741,8 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
                 "/api/admin/graph/document-merge/proposals",
                 "/admin/plugins",
                 "/api/admin/plugins",
+                "/api/admin/plugin-submissions",
+                "/api/admin/plugin-submissions/{id}",
             )
             for method in ("GET", "HEAD")
         ),
@@ -744,6 +762,9 @@ def test_route_policy_is_exact_method_path_matrix_with_explicit_head():
         ("PUT", "/api/admin/plugins/{id}"),
         ("PUT", "/api/admin/server/ui-style"),
         ("DELETE", "/api/admin/plugins/{id}"),
+        ("POST", "/api/admin/plugin-submissions/{id}/review"),
+        ("POST", "/api/admin/plugin-submissions/{id}/approve"),
+        ("POST", "/api/admin/plugin-submissions/{id}/reject"),
         ("GET", "/openapi/admin.json"),
         ("HEAD", "/openapi/admin.json"),
     }

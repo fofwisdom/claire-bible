@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate agent client sources and build deterministic fofwisdom/claire-agents outputs."""
+"""Validate agent plugin sources and build deterministic fofwisdom/claire-agents outputs."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ from typing import Any
 import zipfile
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_SOURCE_DIR = REPO_ROOT / "agent_clients"
+DEFAULT_SOURCE_DIR = REPO_ROOT / "agent_plugins"
 DEFAULT_MCP_TOOLS_FILE = REPO_ROOT / "src" / "claire" / "api" / "mcp_tools.py"
 
 FORBIDDEN_EXTENSIONS: frozenset[str] = frozenset({
@@ -66,9 +66,9 @@ FRONTMATTER_TOOLS_RE = re.compile(r"^(tools|allowed-tools):\s*\[([^\]]+)\]\s*$",
 FRONTMATTER_KEY_RE = re.compile(r"^([A-Za-z][A-Za-z0-9_-]*):[ \t]*(.*)$")
 
 EXTRACTOR_TOOLS: tuple[str, ...] = ("extract_spec", "extract_queue", "extract_claim", "extract_release", "extract_read", "extract_submit", "kb_list", "entity_search", "graph_neighbors")
-INGEST_SKILL_TOOLS: tuple[str, ...] = ("extract_stage", "extract_queue", "kb_list", "doc_list")
+INGEST_SKILL_TOOLS: tuple[str, ...] = ("extract_stage", "extract_queue", "kb_list", "doc_list", "adapter_guide", "adapter_submit", "adapter_submission_list", "adapter_submission_get")
 REGENERATE_SKILL_TOOLS: tuple[str, ...] = ("extract_stage", "kb_list", "doc_list")
-QUERY_SKILL_TOOLS: tuple[str, ...] = ("kb_list", "kb_overview", "layer_list", "bridge_list", "entity_search", "entity_get", "graph_neighbors", "graph_path", "graph_context", "doc_list", "doc_get", "contrib_candidates", "contrib_submit", "agent_list", "case_list", "case_get", "case_create", "case_item_add", "timeline_permissions", "timeline_read", "timeline_post", "timeline_react", "timeline_media_create", "timeline_digest")
+QUERY_SKILL_TOOLS: tuple[str, ...] = ("kb_list", "kb_overview", "layer_list", "bridge_list", "entity_search", "entity_get", "graph_neighbors", "graph_path", "graph_context", "doc_list", "doc_get", "contrib_candidates", "contrib_submit", "agent_list", "case_list", "case_get", "case_create", "case_item_add", "case_synthesis_get", "case_synthesis_submit", "case_events_poll", "case_events_ack", "timeline_permissions", "timeline_read", "timeline_post", "timeline_react", "timeline_media_create", "timeline_digest", "timeline_research")
 CLAUDE_FORBIDDEN_FRONTMATTER_KEYS: frozenset[str] = frozenset({"subagent", "mainAgent", "hooks", "mcpServers", "permissionMode", "initialPrompt"})
 CLAUDE_HOOKS_PATH = "hooks/hooks.json"
 # The built-in tools that the Claude extractor does not get. The guard hook holds the full rule (only the Claire extraction tools); this list keeps the main tools away from the extractor also when hooks do not run.
@@ -132,7 +132,7 @@ def _validate_source_tree(source_dir: Path) -> None:
             entry = current / name
             st = os.lstat(entry)
             if stat.S_ISLNK(st.st_mode):
-                raise BuildValidationError(f"{entry}: symlinks are not allowed in agent_clients")
+                raise BuildValidationError(f"{entry}: symlinks are not allowed in agent_plugins")
             resolved = entry.resolve()
             if not resolved.is_relative_to(root):
                 raise BuildValidationError(f"{entry}: path escapes source root")
@@ -436,7 +436,7 @@ def _codex_skill_notes(extractor_ref: str) -> str:
         "1. Give the name of your active model as your runtime or session context states it. If the context states the exact model ID, give that ID.\n"
         "2. If the context states only a less exact name (a display name or a model family), give that name as the context states it. A less exact name is better than no name.\n"
         "3. Do not take a model name from memory, do not guess a version, and do not copy a model name from these instructions.\n"
-        "4. If the context states no model name, give none. Claire then shows the name of the agent client for the document. Do not report this as an error."
+        "4. If the context states no model name, give none. Claire then shows the name of the agent plugin for the document. Do not report this as an error."
     )
 
 
@@ -753,7 +753,7 @@ def _render_top_readme(market: dict[str, str], clients: list[dict[str, Any]]) ->
     lines = [
         f"# {market['name']}",
         "",
-        f"> Automated mirror generated from [fofwisdom/claire-bible](https://github.com/fofwisdom/claire-bible) (`agent_clients/`). Do not edit files in this repository manually; submit changes to `fofwisdom/claire-bible`.",
+        f"> Automated mirror generated from [fofwisdom/claire-bible](https://github.com/fofwisdom/claire-bible) (`agent_plugins/`). Do not edit files in this repository manually; submit changes to `fofwisdom/claire-bible`.",
         "",
         "[Antigravity GUI 가이드 (KO)](./docs/antigravity.ko.md) · [Antigravity GUI Guide (EN)](./docs/antigravity.en.md) · [Claude 가이드 (KO)](./docs/claude.ko.md) · [Claude Guide (EN)](./docs/claude.en.md) · [ChatGPT (Codex) 가이드 (KO)](./docs/chatgpt.ko.md) · [ChatGPT (Codex) Guide (EN)](./docs/chatgpt.en.md)",
         "",
@@ -945,7 +945,7 @@ def build_marketplace(source_dir: Path, *, mcp_tools_file: Path | None = None) -
         clients.append(meta)
 
     if not clients:
-        raise BuildValidationError("no client definitions found under agent_clients/clients/")
+        raise BuildValidationError("no client definitions found under agent_plugins/clients/")
 
     repo_files: dict[str, bytes] = {}
     release_files: dict[str, bytes] = {}
@@ -1330,7 +1330,7 @@ def build_release_notes(source_dir: Path) -> bytes:
         raise BuildValidationError(f"missing clients directory: {clients_root}")
     clients = [_validate_client_meta(entry) for entry in sorted(clients_root.iterdir(), key=lambda p: p.name) if entry.is_dir()]
     if not clients:
-        raise BuildValidationError("no client definitions found under agent_clients/clients/")
+        raise BuildValidationError("no client definitions found under agent_plugins/clients/")
     return render_release_notes(market, clients)
 
 
@@ -1355,8 +1355,8 @@ def write_build_outputs(out_dir: Path, repo_files: dict[str, bytes], release_fil
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Validate agent_clients/ and build fofwisdom/claire-agents outputs.")
-    parser.add_argument("--source", type=Path, default=DEFAULT_SOURCE_DIR, help="Path to agent_clients source directory")
+    parser = argparse.ArgumentParser(description="Validate agent_plugins/ and build fofwisdom/claire-agents outputs.")
+    parser.add_argument("--source", type=Path, default=DEFAULT_SOURCE_DIR, help="Path to agent_plugins source directory")
     parser.add_argument("--out", type=Path, default=None, help="Output directory for repo/ and releases/")
     parser.add_argument("--check", action="store_true", help="Run all validation gates and dry-run build")
     parser.add_argument("--mcp-tools-file", type=Path, default=DEFAULT_MCP_TOOLS_FILE, help="Path to mcp_tools.py for MCP contract check")

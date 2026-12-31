@@ -303,7 +303,7 @@ def test_settings_mcp_client_bundles_panel_is_localized(env, monkeypatch: pytest
     assert 'id="pref-mcp-marketplace-git" class="pref-mono">https://github.com/fofwisdom/claire-agents.git<' in en_resp.text
     assert 'href="https://github.com/fofwisdom/claire-agents/releases"' in en_resp.text
     en_boot = _bootstrap(en_resp.text)
-    assert len(en_boot["syndication"]["mcp_tools"]) == 31
+    assert len(en_boot["syndication"]["mcp_tools"]) == 36
     assert en_boot["syndication"]["agent_marketplace"] == {
         "repo": "fofwisdom/claire-agents",
         "git_url": "https://github.com/fofwisdom/claire-agents.git",
@@ -384,8 +384,8 @@ def test_settings_mcp_client_bundles_panel_is_localized(env, monkeypatch: pytest
 
 def test_settings_mcp_agent_guide_and_bundle_prominence_localized(env):
     for lang, expected_title, expected_steps_heading, expected_step in (
-        ("en", "Agent-Driven Extraction Quick Start", "Setup Progress Steps", "In the web UI ingest dialog, select &quot;Wait for the agent client&quot;"),
-        ("ko", "에이전트 주도 추출 빠른 시작 가이드", "설정 진행 절차", "Web UI 적재 창에서 &#x27;에이전트 클라이언트 대기&#x27;를 고르거나"),
+        ("en", "Agent-Driven Extraction Quick Start", "Setup Progress Steps", "In the web UI ingest dialog, select &quot;Wait for the agent plugin&quot;"),
+        ("ko", "에이전트 주도 추출 빠른 시작 가이드", "설정 진행 절차", "Web UI 적재 창에서 &#x27;에이전트 플러그인 대기&#x27;를 고르거나"),
     ):
         resp = env.client.get("/account/mcp", headers={**env.alice_owner, "Accept-Language": lang})
         assert resp.status_code == 200
@@ -419,7 +419,7 @@ def test_settings_mcp_agent_onboarding_step_states_green_and_red(env):
     assert 'data-step="1" data-ok="true"' in s1_html
     assert 'data-step="2" data-ok="false"' in s1_html
 
-    # Step 2: Record an agent_client extraction in the user's personal KB -> the 2 steps green!
+    # Step 2: Record an agent_plugin extraction in the user's personal KB -> the 2 steps green!
     conn = dbm.connect_existing(env.db_file)
     try:
         conn.execute(
@@ -427,7 +427,7 @@ def test_settings_mcp_agent_onboarding_step_states_green_and_red(env):
             ("doc-step3", int(env.alice_def.id), "https://example.test/1", "Doc Step 3", now),
         )
         conn.execute(
-            "INSERT INTO extractions (document_id, kb_id, provider, model, prompt_version, raw_response, created_at) VALUES (?, ?, 'agent_client', 'antigravity', 'agent-extract-v1', '{}', ?)",
+            "INSERT INTO extractions (document_id, kb_id, provider, model, prompt_version, raw_response, created_at) VALUES (?, ?, 'agent_plugin', 'antigravity', 'agent-extract-v1', '{}', ?)",
             ("doc-step3", int(env.alice_def.id), now),
         )
         conn.commit()

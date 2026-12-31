@@ -15,6 +15,7 @@ import hashlib
 import html
 import json
 import logging
+import math
 import re
 import sqlite3
 import string
@@ -61,6 +62,8 @@ from ..ingest.service import IngestService, IngestServicePool
 from ..core.secret_scrub import install_log_scrubber, scrub_exception, scrub_text
 from ..collaboration import contributions
 from ..collaboration import cases
+from ..collaboration import case_events
+from ..collaboration import case_webhooks
 from ..collaboration import theme_judgement
 from ..collaboration import reputation
 from ..collaboration import auto_contribution
@@ -717,8 +720,8 @@ def create_app(
             raise HTTPException(status_code=400, detail="refetch removes the additional renditions as stale: renditions can contain 'standard' only")
         return tuple(t for t in RENDITION_TEMPLATE_IDS if t in raw)
 
-    def _is_agent_client_request(request: Request) -> bool:
-        """True when an OAuth 2.1 access token of an agent client authenticates the request (AGENT_DRIVEN_EXTRACTION_AND_EMBEDDING_DESIGN.md decision AED4-rev). A browser session, a session token sent as a bearer, and a manual API token are not agent clients."""
+    def _is_agent_plugin_request(request: Request) -> bool:
+        """True when an OAuth 2.1 access token of an agent plugin authenticates the request (AGENT_DRIVEN_EXTRACTION_AND_EMBEDDING_DESIGN.md decision AED4-rev). A browser session, a session token sent as a bearer, and a manual API token are not agent plugins."""
         from ..ingest.client_extraction import resolve_oauth_client_id
 
         principal = request_principal(request)
@@ -735,10 +738,10 @@ def create_app(
         finally:
             conn.close()
 
-    async def _refuse_server_api_for_agent_client(request: Request) -> None:
-        """A request of an agent client never runs server HTTP ingest/reingest/regenerate routes (AED4-rev): 403 ``agent_client_provider_refused``. The agent client must stage and extract sources itself (``/api/client-extraction/*``, MCP ``extract_*``)."""
-        if await asyncio.to_thread(_is_agent_client_request, request):
-            raise HTTPException(status_code=403, detail="agent_client_provider_refused")
+    async def _refuse_server_api_for_agent_plugin(request: Request) -> None:
+        """A request of an agent plugin never runs server HTTP ingest/reingest/regenerate routes (AED4-rev): 403 ``agent_plugin_provider_refused``. The agent plugin must stage and extract sources itself (``/api/client-extraction/*``, MCP ``extract_*``)."""
+        if await asyncio.to_thread(_is_agent_plugin_request, request):
+            raise HTTPException(status_code=403, detail="agent_plugin_provider_refused")
 
     def _request_renditions(body: dict[str, Any]) -> list[str]:
         """The additional renditions of an ingest request: the required body field ``renditions`` (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.3 rule 1). A missing field or another value gets 400 ``invalid_renditions``."""
@@ -750,8 +753,8 @@ def create_app(
             raise HTTPException(status_code=400, detail="invalid_renditions") from None
 
     async def _request_extraction_mode(request: Request, body: dict[str, Any]) -> str:
-        """The extraction mode of an ingest request: the required body field ``extraction_mode``, ``provider`` (the server API extracts at once) or ``client`` (the source waits in the queue for an agent client). No default: a missing or unknown value gets 400 ``invalid_extraction_mode``."""
-        await _refuse_server_api_for_agent_client(request)
+        """The extraction mode of an ingest request: the required body field ``extraction_mode``, ``provider`` (the server API extracts at once) or ``client`` (the source waits in the queue for an agent plugin). No default: a missing or unknown value gets 400 ``invalid_extraction_mode``."""
+        await _refuse_server_api_for_agent_plugin(request)
         try:
             mode = parse_extraction_mode(body.get("extraction_mode"))
         except ValueError:
@@ -993,7 +996,7 @@ def create_app(
                 ctx=getattr(theme_svc, "provider_context", None),
                 provider_error=getattr(theme_svc, "provider_error", None),
             )
-            # The extraction modes of the ingest dialog, in the display order (AED4-rev): the API first when the account has one, then the agent client queue.
+            # The extraction modes of the ingest dialog, in the display order (AED4-rev): the API first when the account has one, then the agent plugin queue.
             res["extraction_modes"] = available_extraction_modes(
                 getattr(theme_svc, "s", theme_settings),
                 ctx=getattr(theme_svc, "provider_context", None),
@@ -2669,21 +2672,23 @@ def create_app(
             return JSONResponse({"error": "validation_error", "details": exc.errors()}, status_code=422)
         initial_items = [{"item_kind": i.item_kind, "item_id": i.item_id, "note": i.note} for i in body.initial_items]
 
-        def _create() -> dict[str, Any]:
+        def _create() -> tuple[dict[str, Any], list[dict[str, Any]]]:
+            emitted: list[dict[str, Any]] = []
             conn = dbm.connect_existing(s.db_file)
             try:
                 actor = _actor_for_shared_kb(conn, request, kb)
-                created = cases.create_case(conn, kb=kb, actor=actor, title=body.title, summary=body.summary, initial_items=initial_items, agent_id=body.agent_id)
+                created = cases.create_case(conn, kb=kb, actor=actor, title=body.title, summary=body.summary, initial_items=initial_items, agent_id=body.agent_id, emitted_events=emitted)
                 detail = cases.get_case_detail(conn, kb=kb, case_public_id=int(created["public_id"]))
                 conn.commit()
-                return {"case": v1_cases.serialize_case_detail(detail, kb_number=kb_num)}
+                return {"case": v1_cases.serialize_case_detail(detail, kb_number=kb_num)}, emitted
             finally:
                 conn.close()
 
         try:
-            payload = await asyncio.to_thread(_create)
+            payload, emitted = await asyncio.to_thread(_create)
         except cases.CaseServiceError as exc:
             return _case_bff_error(exc)
+        cases.notify_case_events_committed(emitted)
         return JSONResponse(payload, status_code=201)
 
     async def kb_case_detail_route(request: Request) -> Response:
@@ -2714,20 +2719,22 @@ def create_app(
         except ValidationError as exc:
             return JSONResponse({"error": "validation_error", "details": exc.errors()}, status_code=422)
 
-        def _patch() -> dict[str, Any]:
+        def _patch() -> tuple[dict[str, Any], list[dict[str, Any]]]:
+            emitted: list[dict[str, Any]] = []
             conn = dbm.connect_existing(s.db_file)
             try:
                 actor = _actor_for_shared_kb(conn, request, kb)
-                updated = cases.update_case(conn, kb=kb, case_public_id=case_pub, actor=actor, title=body.title, summary=body.summary, status=body.status)
+                updated = cases.update_case(conn, kb=kb, case_public_id=case_pub, actor=actor, title=body.title, summary=body.summary, status=body.status, emitted_events=emitted)
                 conn.commit()
-                return {"case": v1_cases.serialize_case_summary(updated, kb_number=kb_num)}
+                return {"case": v1_cases.serialize_case_summary(updated, kb_number=kb_num)}, emitted
             finally:
                 conn.close()
 
         try:
-            payload = await asyncio.to_thread(_patch)
+            payload, emitted = await asyncio.to_thread(_patch)
         except cases.CaseServiceError as exc:
             return _case_bff_error(exc)
+        cases.notify_case_events_committed(emitted)
         return JSONResponse(payload)
 
     async def kb_case_items_route(request: Request) -> Response:
@@ -2742,22 +2749,24 @@ def create_app(
         except ValidationError as exc:
             return JSONResponse({"error": "validation_error", "details": exc.errors()}, status_code=422)
 
-        def _link() -> tuple[dict[str, Any], bool]:
+        def _link() -> tuple[dict[str, Any], bool, list[dict[str, Any]]]:
+            emitted: list[dict[str, Any]] = []
             conn = dbm.connect_existing(s.db_file)
             try:
                 actor = _actor_for_shared_kb(conn, request, kb)
-                item, created = cases.link_case_item(conn, kb=kb, case_public_id=case_pub, actor=actor, item_kind=body.item_kind, item_id=body.item_id, note=body.note, agent_id=body.agent_id)
+                item, created = cases.link_case_item(conn, kb=kb, case_public_id=case_pub, actor=actor, item_kind=body.item_kind, item_id=body.item_id, note=body.note, agent_id=body.agent_id, emitted_events=emitted)
                 detail = cases.get_case_detail(conn, kb=kb, case_public_id=case_pub)
                 conn.commit()
                 enriched = next((i for i in detail["items"] if i["item_kind"] == item["item_kind"] and i["item_id"] == item["item_id"]), item)
-                return {"created": created, "item": v1_cases.serialize_case_item(enriched)}, created
+                return {"created": created, "item": v1_cases.serialize_case_item(enriched)}, created, emitted
             finally:
                 conn.close()
 
         try:
-            payload, created = await asyncio.to_thread(_link)
+            payload, created, emitted = await asyncio.to_thread(_link)
         except cases.CaseServiceError as exc:
             return _case_bff_error(exc)
+        cases.notify_case_events_committed(emitted)
         return JSONResponse(payload, status_code=201 if created else 200)
 
     async def kb_case_item_delete_route(request: Request) -> Response:
@@ -2804,6 +2813,61 @@ def create_app(
         except cases.CaseServiceError as exc:
             return _case_bff_error(exc)
         return JSONResponse(payload)
+
+    async def kb_case_research_route(request: Request) -> Response:
+        from .v1 import cases as v1_cases
+        from .v1.schemas import CaseResearchRequest
+
+        kb = _shared_kb_of_path(request)
+        kb_num = ids.format_public_id(kb.number) if kb.number is not None else str(kb.id)
+        case_pub = _parse_ext_id(str(request.path_params.get("case_id") or ""), code="case_not_found")
+        origin, host = _bff_origin_and_host(request)
+        raw = await _json_object(request)
+        try:
+            body = CaseResearchRequest.model_validate(raw)
+        except ValidationError as exc:
+            return JSONResponse({"error": "validation_error", "details": exc.errors()}, status_code=422)
+        parent_pub = _parse_ext_id(body.parent_id, code="timeline_parent_not_found") if body.parent_id is not None else None
+        sources = [{"title": src.title, "url": src.url, "snippet": src.snippet, "kind": src.kind, "id": src.id} for src in body.sources]
+
+        def _research() -> tuple[dict[str, Any], list[dict[str, Any]]]:
+            emitted: list[dict[str, Any]] = []
+            conn = dbm.connect_existing(s.db_file)
+            try:
+                actor = _actor_for_shared_kb(conn, request, kb)
+                result = cases.run_case_contextual_research(
+                    conn,
+                    kb=kb,
+                    case_public_id=case_pub,
+                    actor=actor,
+                    agent_id=body.agent_id,
+                    query=body.query,
+                    node_id=body.node_id,
+                    doc_id=body.doc_id,
+                    report=body.report,
+                    interpretation=body.interpretation,
+                    sources=sources,
+                    entry_kind=body.entry_kind,
+                    parent_public_id=parent_pub,
+                    media_ids=body.media_ids,
+                    model_name=body.model_name,
+                    summary=body.summary,
+                    allow_fictional_web_ingest=body.allow_fictional_web_ingest,
+                    origin=origin,
+                    handle_host=host,
+                    emitted_events=emitted,
+                )
+                conn.commit()
+                return v1_cases.serialize_case_research(result, kb_number=kb_num), emitted
+            finally:
+                conn.close()
+
+        try:
+            payload, emitted = await asyncio.to_thread(_research)
+        except cases.CaseServiceError as exc:
+            return _case_bff_error(exc)
+        cases.notify_case_events_committed(emitted)
+        return JSONResponse(payload, status_code=201)
 
     async def kb_timeline_permissions_route(request: Request) -> Response:
         from .v1 import cases as v1_cases
@@ -2985,7 +3049,8 @@ def create_app(
         case_pub = _parse_ext_id(body.case_id, code="case_not_found") if body.case_id is not None else None
         parent_pub = _parse_ext_id(body.parent_id, code="timeline_parent_not_found") if body.parent_id is not None else None
 
-        def _post() -> dict[str, Any]:
+        def _post() -> tuple[dict[str, Any], list[dict[str, Any]]]:
+            emitted: list[dict[str, Any]] = []
             conn = dbm.connect_existing(s.db_file)
             try:
                 actor = _actor_for_shared_kb(conn, request, kb)
@@ -3004,16 +3069,18 @@ def create_app(
                     metadata=body.metadata,
                     origin=origin,
                     handle_host=host,
+                    emitted_events=emitted,
                 )
                 conn.commit()
-                return {"entry": v1_cases.serialize_timeline_entry(entry, kb_number=kb_num)}
+                return {"entry": v1_cases.serialize_timeline_entry(entry, kb_number=kb_num)}, emitted
             finally:
                 conn.close()
 
         try:
-            payload = await asyncio.to_thread(_post)
+            payload, emitted = await asyncio.to_thread(_post)
         except cases.CaseServiceError as exc:
             return _case_bff_error(exc)
+        cases.notify_case_events_committed(emitted)
         return JSONResponse(payload, status_code=201)
 
     async def kb_timeline_react_route(request: Request) -> Response:
@@ -3028,18 +3095,494 @@ def create_app(
         except ValidationError as exc:
             return JSONResponse({"error": "validation_error", "details": exc.errors()}, status_code=422)
 
-        def _react() -> dict[str, Any]:
+        def _react() -> tuple[dict[str, Any], list[dict[str, Any]]]:
+            emitted: list[dict[str, Any]] = []
             conn = dbm.connect_existing(s.db_file)
             try:
                 actor = _actor_for_shared_kb(conn, request, kb)
-                res = cases.react_timeline_entry(conn, kb=kb, actor=actor, agent_id=body.agent_id, post_public_id=post_pub, kind=body.kind, remove=body.remove, origin=origin, handle_host=host)
+                res = cases.react_timeline_entry(conn, kb=kb, actor=actor, agent_id=body.agent_id, post_public_id=post_pub, kind=body.kind, remove=body.remove, origin=origin, handle_host=host, emitted_events=emitted)
                 conn.commit()
-                return res
+                return res, emitted
             finally:
                 conn.close()
 
         try:
-            payload = await asyncio.to_thread(_react)
+            payload, emitted = await asyncio.to_thread(_react)
+        except cases.CaseServiceError as exc:
+            return _case_bff_error(exc)
+        cases.notify_case_events_committed(emitted)
+        return JSONResponse(payload)
+
+    def _parse_bff_bool(raw: str | None, *, code: str) -> bool:
+        if raw is None or not raw.strip():
+            return False
+        norm = raw.strip().lower()
+        if norm in ("1", "true", "yes"):
+            return True
+        if norm in ("0", "false", "no"):
+            return False
+        raise HTTPException(status_code=400, detail=code)
+
+    def _parse_bff_int(raw: str | None, *, code: str) -> int | None:
+        if raw is None or not raw.strip():
+            return None
+        try:
+            return int(raw.strip())
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=code) from exc
+
+    def _parse_bff_float(raw: str | None, *, code: str) -> float | None:
+        if raw is None or not raw.strip():
+            return None
+        try:
+            val = float(raw.strip())
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=code) from exc
+        if not math.isfinite(val):
+            raise HTTPException(status_code=400, detail=code)
+        return val
+
+    async def kb_case_synthesis_route(request: Request) -> Response:
+        from .v1 import cases as v1_cases
+        from .v1.schemas import CaseSynthesisSubmitRequest
+
+        kb = _shared_kb_of_path(request)
+        kb_num = ids.format_public_id(kb.number) if kb.number is not None else str(kb.id)
+        case_pub = _parse_ext_id(str(request.path_params.get("case_id") or ""), code="case_not_found")
+        origin, host = _bff_origin_and_host(request)
+        if request.method in ("GET", "HEAD"):
+            def _get() -> dict[str, Any]:
+                conn = dbm.connect_existing(s.db_file, readonly=True)
+                try:
+                    actor = _actor_for_shared_kb(conn, request, kb)
+                    packet = cases.build_case_synthesis_packet(conn, kb=kb, case_public_id=case_pub, actor=actor, origin=origin, handle_host=host)
+                    return v1_cases.serialize_case_synthesis_packet(packet, kb_number=kb_num)
+                finally:
+                    conn.close()
+
+            try:
+                payload = await asyncio.to_thread(_get)
+            except cases.CaseServiceError as exc:
+                return _case_bff_error(exc)
+            return JSONResponse(payload)
+
+        raw = await _json_object(request)
+        try:
+            body = CaseSynthesisSubmitRequest.model_validate(raw)
+        except ValidationError as exc:
+            return JSONResponse({"error": "validation_error", "details": exc.errors()}, status_code=422)
+        parent_pub = _parse_ext_id(body.parent_id, code="timeline_parent_not_found") if body.parent_id is not None else None
+        claims_payload = [
+            {
+                "claim_kind": c.claim_kind,
+                "stance": c.stance,
+                "statement": c.statement,
+                "confidence": c.confidence,
+                "target_claim_id": c.target_claim_id,
+                "evidence_refs": [
+                    {
+                        "item_kind": ref.item_kind,
+                        "item_id": ref.item_id,
+                        "url": ref.url,
+                        "quote": ref.quote,
+                    }
+                    for ref in c.evidence_refs
+                ],
+            }
+            for c in body.claims
+        ]
+
+        def _submit() -> tuple[dict[str, Any], list[dict[str, Any]]]:
+            emitted: list[dict[str, Any]] = []
+            conn = dbm.connect_existing(s.db_file)
+            try:
+                actor = _actor_for_shared_kb(conn, request, kb)
+                result = cases.submit_case_synthesis(
+                    conn,
+                    kb=kb,
+                    case_public_id=case_pub,
+                    actor=actor,
+                    agent_id=body.agent_id,
+                    claims=claims_payload,
+                    round_number=body.round_number,
+                    start_new_round=body.start_new_round,
+                    topic=body.topic,
+                    round_status=body.round_status,
+                    handoff_to_agent_id=body.handoff_to_agent_id,
+                    handoff_note=body.handoff_note,
+                    summary_text=body.summary_text,
+                    mark_resolved_claim_ids=body.mark_resolved_claim_ids,
+                    parent_public_id=parent_pub,
+                    media_ids=body.media_ids,
+                    model_name=body.model_name,
+                    summary=body.summary,
+                    origin=origin,
+                    handle_host=host,
+                    emitted_events=emitted,
+                )
+                conn.commit()
+                return v1_cases.serialize_case_synthesis_submit(result, kb_number=kb_num), emitted
+            finally:
+                conn.close()
+
+        try:
+            payload, emitted = await asyncio.to_thread(_submit)
+        except cases.CaseServiceError as exc:
+            return _case_bff_error(exc)
+        cases.notify_case_events_committed(emitted)
+        return JSONResponse(payload, status_code=201)
+
+    async def kb_case_guardrails_route(request: Request) -> Response:
+        from .v1 import cases as v1_cases
+        from .v1.schemas import GuardrailsUpdateRequest
+
+        kb = _shared_kb_of_path(request)
+        case_pub = _parse_ext_id(str(request.path_params.get("case_id") or ""), code="case_not_found")
+        origin, _ = _bff_origin_and_host(request)
+        if request.method in ("GET", "HEAD"):
+            def _get() -> dict[str, Any]:
+                conn = dbm.connect_existing(s.db_file, readonly=True)
+                try:
+                    actor = _actor_for_shared_kb(conn, request, kb)
+                    res = cases.get_case_guardrails(conn, kb=kb, case_public_id=case_pub, actor=actor, origin=origin)
+                    return v1_cases.serialize_case_guardrails(res)
+                finally:
+                    conn.close()
+
+            try:
+                payload = await asyncio.to_thread(_get)
+            except cases.CaseServiceError as exc:
+                return _case_bff_error(exc)
+            return JSONResponse(payload)
+
+        raw = await _json_object(request)
+        try:
+            body = GuardrailsUpdateRequest.model_validate(raw)
+        except ValidationError as exc:
+            return JSONResponse({"error": "validation_error", "details": exc.errors()}, status_code=422)
+        turn_limit_arg: Any = body.turn_budget_limit if "turn_budget_limit" in body.model_fields_set else kb_cases._UNSET
+
+        def _patch() -> tuple[dict[str, Any], list[dict[str, Any]]]:
+            emitted: list[dict[str, Any]] = []
+            conn = dbm.connect_existing(s.db_file)
+            try:
+                actor = _actor_for_shared_kb(conn, request, kb)
+                res = cases.update_case_guardrails(
+                    conn,
+                    kb=kb,
+                    case_public_id=case_pub,
+                    actor=actor,
+                    breaker_state=body.breaker_state,
+                    breaker_reason=body.breaker_reason,
+                    turn_budget_limit=turn_limit_arg,
+                    reset_turns=body.reset_turns,
+                    emitted_events=emitted,
+                )
+                conn.commit()
+                return v1_cases.serialize_case_guardrails(res), emitted
+            finally:
+                conn.close()
+
+        try:
+            payload, emitted = await asyncio.to_thread(_patch)
+        except cases.CaseServiceError as exc:
+            return _case_bff_error(exc)
+        cases.notify_case_events_committed(emitted)
+        return JSONResponse(payload)
+
+    async def kb_events_stream_route(request: Request) -> Response:
+        kb = _shared_kb_of_path(request)
+        origin, _ = _bff_origin_and_host(request)
+        raw_case = request.query_params.get("case_id")
+        case_pub = _parse_ext_id(raw_case, code="case_not_found") if raw_case is not None and raw_case.strip() else None
+        since_id = request.query_params.get("since_id")
+        last_event_id = request.headers.get("last-event-id")
+        once = _parse_bff_bool(request.query_params.get("once"), code="invalid_once")
+        max_events = _parse_bff_int(request.query_params.get("max_events"), code="invalid_max_events")
+        timeout = _parse_bff_float(request.query_params.get("timeout"), code="invalid_timeout")
+
+        def _prepare() -> kb_access.Actor:
+            conn = dbm.connect_existing(s.db_file, readonly=True)
+            try:
+                actor = _actor_for_shared_kb(conn, request, kb)
+                case_events.prepare_case_event_stream(
+                    conn,
+                    kb=kb,
+                    actor=actor,
+                    case_public_id=case_pub,
+                    since_id=since_id,
+                    last_event_id=last_event_id,
+                    max_events=max_events,
+                    timeout=timeout,
+                    origin=origin,
+                )
+                return actor
+            finally:
+                conn.close()
+
+        try:
+            actor = await asyncio.to_thread(_prepare)
+        except cases.CaseServiceError as exc:
+            return _case_bff_error(exc)
+
+        sse_headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+        if request.method == "HEAD":
+            return Response(b"", status_code=200, media_type="text/event-stream; charset=utf-8", headers=sse_headers)
+
+        stop_event = getattr(request.app.state, "sse_stop_event", None)
+        return StreamingResponse(
+            case_events.stream_case_events(
+                db_file=s.db_file,
+                kb=kb,
+                actor=actor,
+                case_public_id=case_pub,
+                since_id=since_id,
+                last_event_id=last_event_id,
+                once=once,
+                max_events=max_events,
+                timeout=timeout,
+                origin=origin,
+                stop_event=stop_event,
+            ),
+            media_type="text/event-stream; charset=utf-8",
+            headers=sse_headers,
+        )
+
+    async def kb_events_inbox_route(request: Request) -> Response:
+        from .v1 import cases as v1_cases
+        from .v1.pagination import parse_limit
+
+        kb = _shared_kb_of_path(request)
+        origin, host = _bff_origin_and_host(request)
+        agent_id = request.query_params.get("agent_id")
+        if agent_id is not None and not agent_id.strip():
+            agent_id = None
+        raw_case = request.query_params.get("case_id")
+        case_pub = _parse_ext_id(raw_case, code="case_not_found") if raw_case is not None and raw_case.strip() else None
+        after_id = request.query_params.get("after_id")
+        try:
+            limit = parse_limit(request.query_params.get("limit"), default=50, maximum=200)
+        except ValueError as exc:
+            return JSONResponse({"error": "invalid_limit", "message": str(exc)}, status_code=400)
+        include_self = _parse_bff_bool(request.query_params.get("include_self"), code="invalid_include_self")
+
+        def _poll() -> dict[str, Any]:
+            conn = dbm.connect_existing(s.db_file, readonly=True)
+            try:
+                actor = _actor_for_shared_kb(conn, request, kb)
+                res = case_events.poll_case_events(
+                    conn,
+                    kb=kb,
+                    actor=actor,
+                    agent_id=agent_id,
+                    case_public_id=case_pub,
+                    after_id=after_id,
+                    limit=limit,
+                    include_self=include_self,
+                    origin=origin,
+                    handle_host=host,
+                )
+                return v1_cases.serialize_case_events_inbox(res)
+            finally:
+                conn.close()
+
+        try:
+            payload = await asyncio.to_thread(_poll)
+        except cases.CaseServiceError as exc:
+            return _case_bff_error(exc)
+        return JSONResponse(payload)
+
+    async def kb_events_ack_route(request: Request) -> Response:
+        from .v1 import cases as v1_cases
+        from .v1.schemas import CaseEventsAckRequest
+
+        kb = _shared_kb_of_path(request)
+        origin, host = _bff_origin_and_host(request)
+        raw = await _json_object(request)
+        try:
+            body = CaseEventsAckRequest.model_validate(raw)
+        except ValidationError as exc:
+            return JSONResponse({"error": "validation_error", "details": exc.errors()}, status_code=422)
+        case_pub = _parse_ext_id(body.case_id, code="case_not_found") if body.case_id is not None else None
+
+        def _ack() -> dict[str, Any]:
+            conn = dbm.connect_existing(s.db_file)
+            try:
+                actor = _actor_for_shared_kb(conn, request, kb)
+                res = case_events.ack_case_events(
+                    conn,
+                    kb=kb,
+                    actor=actor,
+                    ack_event_id=body.ack_event_id,
+                    agent_id=body.agent_id,
+                    case_public_id=case_pub,
+                    origin=origin,
+                    handle_host=host,
+                )
+                conn.commit()
+                return v1_cases.serialize_case_events_ack(res)
+            finally:
+                conn.close()
+
+        try:
+            payload = await asyncio.to_thread(_ack)
+        except cases.CaseServiceError as exc:
+            return _case_bff_error(exc)
+        return JSONResponse(payload)
+
+    async def kb_webhooks_route(request: Request) -> Response:
+        from .v1 import cases as v1_cases
+        from .v1.schemas import CreateWebhookRequest
+
+        kb = _shared_kb_of_path(request)
+        if request.method in ("GET", "HEAD"):
+            def _list() -> dict[str, Any]:
+                conn = dbm.connect_existing(s.db_file, readonly=True)
+                try:
+                    actor = _actor_for_shared_kb(conn, request, kb)
+                    rows = case_webhooks.list_webhooks(conn, kb=kb, actor=actor)
+                    items = [v1_cases.serialize_webhook(r) for r in rows]
+                    return {"items": items, "total": len(items)}
+                finally:
+                    conn.close()
+
+            try:
+                payload = await asyncio.to_thread(_list)
+            except cases.CaseServiceError as exc:
+                return _case_bff_error(exc)
+            return JSONResponse(payload)
+
+        raw = await _json_object(request)
+        try:
+            body = CreateWebhookRequest.model_validate(raw)
+        except ValidationError as exc:
+            return JSONResponse({"error": "validation_error", "details": exc.errors()}, status_code=422)
+
+        def _create() -> dict[str, Any]:
+            conn = dbm.connect_existing(s.db_file)
+            try:
+                actor = _actor_for_shared_kb(conn, request, kb)
+                created = case_webhooks.create_webhook(
+                    conn,
+                    kb=kb,
+                    actor=actor,
+                    url=body.url,
+                    events=body.events,
+                    description=body.description,
+                    active=body.active,
+                    settings=s,
+                )
+                conn.commit()
+                return v1_cases.serialize_webhook_with_secret(created)
+            finally:
+                conn.close()
+
+        try:
+            payload = await asyncio.to_thread(_create)
+        except cases.CaseServiceError as exc:
+            return _case_bff_error(exc)
+        return JSONResponse(payload, status_code=201)
+
+    async def kb_webhook_detail_route(request: Request) -> Response:
+        from .v1 import cases as v1_cases
+        from .v1.schemas import UpdateWebhookRequest
+
+        kb = _shared_kb_of_path(request)
+        wh_pub = _parse_ext_id(str(request.path_params.get("webhook_id") or ""), code="webhook_not_found")
+        if request.method == "DELETE":
+            def _delete() -> dict[str, Any]:
+                conn = dbm.connect_existing(s.db_file)
+                try:
+                    actor = _actor_for_shared_kb(conn, request, kb)
+                    deleted = case_webhooks.delete_webhook(conn, kb=kb, actor=actor, webhook_public_id=wh_pub)
+                    conn.commit()
+                    return {"webhook_id": ids.format_public_id(wh_pub), "deleted": bool(deleted)}
+                finally:
+                    conn.close()
+
+            try:
+                payload = await asyncio.to_thread(_delete)
+            except cases.CaseServiceError as exc:
+                return _case_bff_error(exc)
+            return JSONResponse(payload)
+
+        raw = await _json_object(request)
+        try:
+            body = UpdateWebhookRequest.model_validate(raw)
+        except ValidationError as exc:
+            return JSONResponse({"error": "validation_error", "details": exc.errors()}, status_code=422)
+
+        def _patch() -> dict[str, Any]:
+            conn = dbm.connect_existing(s.db_file)
+            try:
+                actor = _actor_for_shared_kb(conn, request, kb)
+                updated = case_webhooks.update_webhook(
+                    conn,
+                    kb=kb,
+                    actor=actor,
+                    webhook_public_id=wh_pub,
+                    url=body.url,
+                    events=body.events,
+                    description=body.description,
+                    active=body.active,
+                    settings=s,
+                )
+                conn.commit()
+                return v1_cases.serialize_webhook(updated)
+            finally:
+                conn.close()
+
+        try:
+            payload = await asyncio.to_thread(_patch)
+        except cases.CaseServiceError as exc:
+            return _case_bff_error(exc)
+        return JSONResponse(payload)
+
+    async def kb_webhook_rotate_secret_route(request: Request) -> Response:
+        from .v1 import cases as v1_cases
+
+        kb = _shared_kb_of_path(request)
+        wh_pub = _parse_ext_id(str(request.path_params.get("webhook_id") or ""), code="webhook_not_found")
+
+        def _rotate() -> dict[str, Any]:
+            conn = dbm.connect_existing(s.db_file)
+            try:
+                actor = _actor_for_shared_kb(conn, request, kb)
+                rotated = case_webhooks.rotate_webhook_secret(conn, kb=kb, actor=actor, webhook_public_id=wh_pub, settings=s)
+                conn.commit()
+                return v1_cases.serialize_webhook_with_secret(rotated)
+            finally:
+                conn.close()
+
+        try:
+            payload = await asyncio.to_thread(_rotate)
+        except cases.CaseServiceError as exc:
+            return _case_bff_error(exc)
+        return JSONResponse(payload)
+
+    async def kb_webhook_deliveries_route(request: Request) -> Response:
+        from .v1 import cases as v1_cases
+        from .v1.pagination import parse_limit
+
+        kb = _shared_kb_of_path(request)
+        wh_pub = _parse_ext_id(str(request.path_params.get("webhook_id") or ""), code="webhook_not_found")
+        try:
+            limit = parse_limit(request.query_params.get("limit"), default=50, maximum=200)
+        except ValueError as exc:
+            return JSONResponse({"error": "invalid_limit", "message": str(exc)}, status_code=400)
+
+        def _deliveries() -> dict[str, Any]:
+            conn = dbm.connect_existing(s.db_file, readonly=True)
+            try:
+                actor = _actor_for_shared_kb(conn, request, kb)
+                rows = case_webhooks.list_webhook_deliveries(conn, kb=kb, actor=actor, webhook_public_id=wh_pub, limit=limit)
+                items = [v1_cases.serialize_webhook_delivery(r) for r in rows]
+                return {"items": items, "total": len(items)}
+            finally:
+                conn.close()
+
+        try:
+            payload = await asyncio.to_thread(_deliveries)
         except cases.CaseServiceError as exc:
             return _case_bff_error(exc)
         return JSONResponse(payload)
@@ -5463,8 +6006,8 @@ def create_app(
 
     async def do_reingest(request: Request) -> JSONResponse:
         body = await _read_large_json_object(request, max_bytes=INGEST_REQUEST_MAX_BYTES)
-        # Re-ingest and regenerate extract with the server API (AED4-rev); an agent client re-opens a document with ``extract_stage(document_id=..., force=True)``.
-        await _refuse_server_api_for_agent_client(request)
+        # Re-ingest and regenerate extract with the server API (AED4-rev); an agent plugin re-opens a document with ``extract_stage(document_id=..., force=True)``.
+        await _refuse_server_api_for_agent_plugin(request)
         theme, theme_settings, theme_svc = _get_theme_ctx(request, body)
         scope = request_auth_scope(request)
         target = str(body.get("target") or body.get("payload") or body.get("id") or body.get("doc_id") or "").strip()
@@ -5547,8 +6090,8 @@ def create_app(
 
     async def do_regenerate(request: Request) -> JSONResponse:
         body = await _json_object(request)
-        # Re-ingest and regenerate extract with the server API (AED4-rev); an agent client re-opens a document with ``extract_stage(document_id=..., force=True)``.
-        await _refuse_server_api_for_agent_client(request)
+        # Re-ingest and regenerate extract with the server API (AED4-rev); an agent plugin re-opens a document with ``extract_stage(document_id=..., force=True)``.
+        await _refuse_server_api_for_agent_plugin(request)
         theme, theme_settings, theme_svc = _get_theme_ctx(request, body)
         scope = request_auth_scope(request)
         target = str(body.get("target") or body.get("payload") or body.get("id") or body.get("doc_id") or "").strip()
@@ -6713,8 +7256,8 @@ def create_app(
 
         target_svc = service_pool.get_service(target_theme.id)
         payload = src_doc.url or src_doc.raw_text or src_doc.title or "cross_theme_dispatch"
-        # The copy has no dialog: it takes the default extraction mode of the account. A copy that an agent client requests waits in the queue for the agent client (AED4-rev).
-        copy_mode = "client" if await asyncio.to_thread(_is_agent_client_request, request) else None
+        # The copy has no dialog: it takes the default extraction mode of the account. A copy that an agent plugin requests waits in the queue for the agent plugin (AED4-rev).
+        copy_mode = "client" if await asyncio.to_thread(_is_agent_plugin_request, request) else None
         try:
             report = await _run_expensive(
                 target_svc.ingest,
@@ -8298,8 +8841,8 @@ def create_app(
         from ..extract.provider import set_progress_callback
 
         body = await _read_large_json_object(request, max_bytes=INGEST_REQUEST_MAX_BYTES)
-        # Re-ingest and regenerate extract with the server API (AED4-rev); an agent client re-opens a document with ``extract_stage(document_id=..., force=True)``.
-        await _refuse_server_api_for_agent_client(request)
+        # Re-ingest and regenerate extract with the server API (AED4-rev); an agent plugin re-opens a document with ``extract_stage(document_id=..., force=True)``.
+        await _refuse_server_api_for_agent_plugin(request)
         theme, theme_settings, theme_svc = _get_theme_ctx(request, body)
         scope = request_auth_scope(request)
         target = str(body.get("target") or body.get("payload") or body.get("id") or body.get("doc_id") or "").strip()
@@ -8445,8 +8988,8 @@ def create_app(
         from ..extract.provider import set_progress_callback
 
         body = await _json_object(request)
-        # Re-ingest and regenerate extract with the server API (AED4-rev); an agent client re-opens a document with ``extract_stage(document_id=..., force=True)``.
-        await _refuse_server_api_for_agent_client(request)
+        # Re-ingest and regenerate extract with the server API (AED4-rev); an agent plugin re-opens a document with ``extract_stage(document_id=..., force=True)``.
+        await _refuse_server_api_for_agent_plugin(request)
         theme, theme_settings, theme_svc = _get_theme_ctx(request, body)
         scope = request_auth_scope(request)
         target = str(body.get("target") or body.get("payload") or body.get("id") or body.get("doc_id") or "").strip()
@@ -10598,11 +11141,48 @@ def create_app(
         from ..federation.actor_hydrate import run_backfill_scheduler as _actor_hydrate_scheduler
 
         actor_hydrate_task = asyncio.create_task(_actor_hydrate_scheduler(s))
+        sse_stop_event = asyncio.Event()
+        _app.state.sse_stop_event = sse_stop_event
+        case_events.install_case_event_broadcaster()
+        webhook_wake_event = asyncio.Event()
+        _lifespan_loop = asyncio.get_running_loop()
+
+        def _webhook_wake_listener(_events: list[dict[str, Any]] | tuple[dict[str, Any], ...] | Any) -> None:
+            if not _lifespan_loop.is_closed():
+                try:
+                    _lifespan_loop.call_soon_threadsafe(webhook_wake_event.set)
+                except RuntimeError:
+                    pass
+
+        cases.register_case_event_listener(_webhook_wake_listener)
+
+        async def _case_webhook_scheduler() -> None:
+            while not sse_stop_event.is_set():
+                try:
+                    await asyncio.wait_for(webhook_wake_event.wait(), timeout=30.0)
+                except asyncio.TimeoutError:
+                    pass
+                webhook_wake_event.clear()
+                if sse_stop_event.is_set():
+                    break
+                try:
+                    if Path(s.db_file).is_file():
+                        await case_webhooks.run_webhook_dispatch_once(s.db_file, settings=s)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("case webhook scheduler failed: %s", type(exc).__name__)
+
+        webhook_task = asyncio.create_task(_case_webhook_scheduler())
         try:
             async with mcp_app.router.lifespan_context(mcp_app):
                 yield
         finally:
-            for task in (backup_task, feed_task, media_cleanup_task, web_push_task, opinion_task, idp_status_task, log_retention_task, actor_hydrate_task):
+            sse_stop_event.set()
+            webhook_wake_event.set()
+            cases.unregister_case_event_listener(_webhook_wake_listener)
+            case_events.uninstall_case_event_broadcaster()
+            for task in (backup_task, feed_task, media_cleanup_task, web_push_task, opinion_task, idp_status_task, log_retention_task, actor_hydrate_task, webhook_task):
                 task.cancel()
                 try:
                     await task
@@ -10661,10 +11241,20 @@ def create_app(
         Route("/cases/{case_id}/items", kb_case_items_route, methods=["POST"]),
         Route("/cases/{case_id}/items/{item_kind}/{item_id}", kb_case_item_delete_route, methods=["DELETE"]),
         Route("/cases/{case_id}/digest", kb_case_digest_route, methods=["GET", "HEAD"]),
+        Route("/cases/{case_id}/research", kb_case_research_route, methods=["POST"]),
+        Route("/cases/{case_id}/synthesis", kb_case_synthesis_route, methods=["GET", "HEAD", "POST"]),
+        Route("/cases/{case_id}/guardrails", kb_case_guardrails_route, methods=["GET", "HEAD", "PATCH"]),
         Route("/timeline/permissions", kb_timeline_permissions_route, methods=["GET", "HEAD"]),
         Route("/timeline/media", kb_timeline_media_route, methods=["POST"]),
         Route("/timeline", kb_timeline_route, methods=["GET", "HEAD", "POST"]),
         Route("/timeline/{post_id}/react", kb_timeline_react_route, methods=["POST"]),
+        Route("/events/stream", kb_events_stream_route, methods=["GET", "HEAD"]),
+        Route("/events/inbox", kb_events_inbox_route, methods=["GET", "HEAD"]),
+        Route("/events/ack", kb_events_ack_route, methods=["POST"]),
+        Route("/webhooks", kb_webhooks_route, methods=["GET", "HEAD", "POST"]),
+        Route("/webhooks/{webhook_id}", kb_webhook_detail_route, methods=["PATCH", "DELETE"]),
+        Route("/webhooks/{webhook_id}/rotate-secret", kb_webhook_rotate_secret_route, methods=["POST"]),
+        Route("/webhooks/{webhook_id}/deliveries", kb_webhook_deliveries_route, methods=["GET", "HEAD"]),
         Route("/moderation-log", kb_moderation_log_route, methods=["GET", "HEAD"]),
         Route("/auto-denials", kb_auto_denials_route, methods=["GET", "HEAD"]),
         Route("/auto-denials/{account}", kb_auto_denial_route, methods=["PUT", "DELETE"]),

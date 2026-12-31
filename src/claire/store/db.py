@@ -32,7 +32,7 @@ T = TypeVar("T")
 DB_BUSY_TIMEOUT_MS = 30000
 DB_BUSY_TIMEOUT_SEC = 30.0
 
-SCHEMA_VERSION = 100
+SCHEMA_VERSION = 102
 SCHEMA_LINEAGE = "claire-bible/common"
 PAIR_REVIEW_BACKFILL_KEY = "pair_review_backfill_v38"
 RETIRED_SCHEMA_VERSIONS = frozenset({12})
@@ -816,6 +816,135 @@ CREATE TABLE IF NOT EXISTS kb_auto_contribution_denials (
 );
 CREATE INDEX IF NOT EXISTS idx_kb_auto_contribution_denials_account
     ON kb_auto_contribution_denials(account_id);
+
+CREATE TABLE IF NOT EXISTS kb_cases (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    public_id INTEGER UNIQUE NOT NULL,
+    kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'in_progress', 'resolved', 'archived')),
+    created_by_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    resolved_at REAL,
+    turn_budget_limit INTEGER CHECK (turn_budget_limit IS NULL OR turn_budget_limit >= 0),
+    turns_used INTEGER NOT NULL DEFAULT 0 CHECK (turns_used >= 0),
+    breaker_state TEXT NOT NULL DEFAULT 'closed' CHECK (breaker_state IN ('closed', 'open')),
+    breaker_reason TEXT NOT NULL DEFAULT '',
+    breaker_updated_at REAL,
+    breaker_updated_by_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS idx_kb_cases_kb ON kb_cases(kb_id, public_id DESC);
+
+CREATE TABLE IF NOT EXISTS case_synthesis_rounds (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    public_id INTEGER UNIQUE NOT NULL,
+    kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+    case_id INTEGER NOT NULL REFERENCES kb_cases(id) ON DELETE CASCADE,
+    round_number INTEGER NOT NULL CHECK (round_number >= 1),
+    topic TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'converged', 'superseded')),
+    initiated_by_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+    initiated_by_agent_id INTEGER REFERENCES agent_identities(id) ON DELETE SET NULL,
+    handoff_to_agent_id INTEGER REFERENCES agent_identities(id) ON DELETE SET NULL,
+    handoff_note TEXT NOT NULL DEFAULT '',
+    summary_entry_id INTEGER REFERENCES scribe_timeline_entries(id) ON DELETE SET NULL,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    converged_at REAL,
+    UNIQUE (case_id, round_number)
+);
+CREATE INDEX IF NOT EXISTS idx_case_synthesis_rounds_case ON case_synthesis_rounds(kb_id, case_id, round_number DESC);
+
+CREATE TABLE IF NOT EXISTS case_synthesis_claims (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    public_id INTEGER UNIQUE NOT NULL,
+    kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+    case_id INTEGER NOT NULL REFERENCES kb_cases(id) ON DELETE CASCADE,
+    round_id INTEGER NOT NULL REFERENCES case_synthesis_rounds(id) ON DELETE CASCADE,
+    author_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+    author_agent_id INTEGER REFERENCES agent_identities(id) ON DELETE SET NULL,
+    timeline_entry_id INTEGER REFERENCES scribe_timeline_entries(id) ON DELETE SET NULL,
+    claim_kind TEXT NOT NULL CHECK (claim_kind IN ('consensus', 'tension', 'hypothesis', 'evidence_link', 'synthesis_summary')),
+    stance TEXT NOT NULL DEFAULT 'propose' CHECK (stance IN ('propose', 'support', 'challenge', 'resolve', 'abstain')),
+    statement TEXT NOT NULL,
+    confidence REAL CHECK (confidence IS NULL OR (confidence >= 0.0 AND confidence <= 1.0)),
+    target_claim_id INTEGER REFERENCES case_synthesis_claims(id) ON DELETE SET NULL,
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'resolved', 'superseded', 'retracted')),
+    evidence_refs_json TEXT NOT NULL DEFAULT '[]',
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_case_synthesis_claims_case ON case_synthesis_claims(kb_id, case_id, round_id, id);
+
+CREATE TABLE IF NOT EXISTS case_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    public_id INTEGER UNIQUE NOT NULL,
+    kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+    case_id INTEGER REFERENCES kb_cases(id) ON DELETE CASCADE,
+    event_type TEXT NOT NULL,
+    visibility TEXT NOT NULL CHECK (visibility IN ('public', 'unlisted', 'followers', 'kb')),
+    actor_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+    actor_agent_id INTEGER REFERENCES agent_identities(id) ON DELETE SET NULL,
+    payload_json TEXT NOT NULL,
+    created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_case_events_kb_id ON case_events(kb_id, id ASC);
+CREATE INDEX IF NOT EXISTS idx_case_events_case_id ON case_events(kb_id, case_id, id ASC);
+
+CREATE TABLE IF NOT EXISTS case_event_cursors (
+    kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+    case_scope_id INTEGER NOT NULL DEFAULT 0,
+    consumer_key TEXT NOT NULL,
+    last_acked_event_id INTEGER NOT NULL DEFAULT 0,
+    updated_at REAL NOT NULL,
+    PRIMARY KEY (kb_id, case_scope_id, consumer_key)
+);
+
+CREATE TABLE IF NOT EXISTS case_webhooks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    public_id INTEGER UNIQUE NOT NULL,
+    kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+    created_by_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+    url TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    events_json TEXT NOT NULL DEFAULT '["*"]',
+    secret_ciphertext BLOB NOT NULL,
+    secret_nonce BLOB NOT NULL,
+    secret_key_version INTEGER NOT NULL DEFAULT 1,
+    secret_fingerprint TEXT NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    consecutive_failures INTEGER NOT NULL DEFAULT 0,
+    last_delivery_at REAL,
+    last_status_code INTEGER,
+    last_error TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_case_webhooks_kb ON case_webhooks(kb_id, active, id);
+
+CREATE TABLE IF NOT EXISTS case_webhook_deliveries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    delivery_id TEXT UNIQUE NOT NULL,
+    webhook_id INTEGER NOT NULL REFERENCES case_webhooks(id) ON DELETE CASCADE,
+    kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+    event_id INTEGER NOT NULL REFERENCES case_events(id) ON DELETE CASCADE,
+    event_type TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'retrying', 'delivered', 'failed', 'ssrf_blocked', 'cancelled')),
+    attempt_count INTEGER NOT NULL DEFAULT 0,
+    max_attempts INTEGER NOT NULL DEFAULT 5,
+    next_attempt_at REAL NOT NULL,
+    http_status INTEGER,
+    error_code TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    delivered_at REAL,
+    UNIQUE (webhook_id, event_id)
+);
+CREATE INDEX IF NOT EXISTS idx_case_webhook_deliveries_due ON case_webhook_deliveries(status, next_attempt_at, id);
+CREATE INDEX IF NOT EXISTS idx_case_webhook_deliveries_wh ON case_webhook_deliveries(webhook_id, id DESC);
 """ + "\n" + PROPOSITION_EVIDENCE_DOCUMENT_DELETE_TRIGGER + "\n" + PROPOSITION_EVIDENCE_EXTRACTION_DELETE_TRIGGER + "\n"
 
 
@@ -1900,6 +2029,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_v99_prose_language_columns(conn)
     if SCHEMA_VERSION >= 100 and _table_exists(conn, "accounts"):
         _migrate_v100_cases_and_scribe_federation(conn)
+    if SCHEMA_VERSION >= 101:
+        _migrate_v101_agent_plugin_terminology(conn)
+    if SCHEMA_VERSION >= 102 and _table_exists(conn, "kb_cases"):
+        _migrate_v102_realtime_collab_synthesis_and_guardrails(conn)
     _migrate_v33_knowledge_federation_limits(conn)
     _migrate_judged_counts(conn)
     _purge_markdown_bodies(conn)
@@ -3602,14 +3735,15 @@ def _migrate_v81_outbox_move(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_federation_outbox_ready ON federation_outbox(status, id)")
 
 
-# v82: the agent path wrote this value into ``documents.meta.extraction_origin`` and wrote the confidence 0.9 into its relations (EXTRACTION_PATH_PARITY_DESIGN.md D1). The reference value of an asserted relation is 1.0.
-_V82_AGENT_EXTRACTION_ORIGIN = "agent_client"
+# v82: the agent path wrote this value (renamed from ``agent_client`` to ``agent_plugin`` in v101) into ``documents.meta.extraction_origin`` and wrote the confidence 0.9 into its relations (EXTRACTION_PATH_PARITY_DESIGN.md D1). The reference value of an asserted relation is 1.0.
+_V82_AGENT_EXTRACTION_ORIGIN = "agent_plugin"
+_V82_AGENT_EXTRACTION_ORIGINS = frozenset({"agent_plugin", "agent_client"})
 _V82_AGENT_CONFIDENCE = 0.9
 _V82_REFERENCE_CONFIDENCE = 1.0
 
 
 def _v82_agent_only_sources(conn: sqlite3.Connection, raw_sources: object, agent_documents: dict[str, bool]) -> bool:
-    """Return True only when ``raw_sources`` is the JSON text of a list with one or more entries, and each entry is the ID of a document whose ``meta.extraction_origin`` is ``agent_client``. All other data gives False: text that is not JSON, a value that is not a list, an empty list, an entry that is not text, an ID without a document row, and a document ``meta`` that is not a JSON object. ``agent_documents`` keeps the answer for each document ID of this run."""
+    """Return True only when ``raw_sources`` is the JSON text of a list with one or more entries, and each entry is the ID of a document whose ``meta.extraction_origin`` is ``agent_plugin`` (or legacy ``agent_client``). All other data gives False: text that is not JSON, a value that is not a list, an empty list, an entry that is not text, an ID without a document row, and a document ``meta`` that is not a JSON object. ``agent_documents`` keeps the answer for each document ID of this run."""
     if not isinstance(raw_sources, str):
         return False
     try:
@@ -3630,7 +3764,7 @@ def _v82_agent_only_sources(conn: sqlite3.Connection, raw_sources: object, agent
                     meta = json.loads(doc_row[0])
                 except (ValueError, RecursionError):
                     meta = None
-                is_agent = isinstance(meta, dict) and meta.get("extraction_origin") == _V82_AGENT_EXTRACTION_ORIGIN
+                is_agent = isinstance(meta, dict) and meta.get("extraction_origin") in _V82_AGENT_EXTRACTION_ORIGINS
             agent_documents[source] = is_agent
         if not is_agent:
             return False
@@ -4630,6 +4764,223 @@ def _migrate_v100_cases_and_scribe_federation(conn: sqlite3.Connection) -> None:
         """
     )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_scribe_followers_actor ON scribe_followers(actor_iri)")
+
+
+def _migrate_v101_agent_plugin_terminology(conn: sqlite3.Connection) -> None:
+    """v101: rename stored extraction origin/provider value ``agent_client`` to ``agent_plugin`` idempotently (A3)."""
+    if _table_exists(conn, "extractions"):
+        cols = _column_names(conn, "extractions")
+        if "provider" in cols:
+            conn.execute("UPDATE extractions SET provider = 'agent_plugin' WHERE provider = 'agent_client'")
+        if "raw_response" in cols:
+            ext_rows = conn.execute(
+                "SELECT id, raw_response FROM extractions WHERE raw_response LIKE '%agent_client%'"
+            ).fetchall()
+            for row in ext_rows:
+                raw_resp = row["raw_response"]
+                if not isinstance(raw_resp, str):
+                    continue
+                try:
+                    parsed = json.loads(raw_resp)
+                except (ValueError, RecursionError):
+                    continue
+                if not isinstance(parsed, dict):
+                    continue
+                changed = False
+                if parsed.get("extraction_origin") == "agent_client":
+                    parsed["extraction_origin"] = "agent_plugin"
+                    changed = True
+                if parsed.get("provider") == "agent_client":
+                    parsed["provider"] = "agent_plugin"
+                    changed = True
+                if changed:
+                    conn.execute(
+                        "UPDATE extractions SET raw_response = ? WHERE id = ?",
+                        (json.dumps(parsed, ensure_ascii=False), row["id"]),
+                    )
+    if _table_exists(conn, "documents"):
+        doc_cols = _column_names(conn, "documents")
+        if "meta" in doc_cols:
+            has_kb_id = "kb_id" in doc_cols
+            sql = (
+                "SELECT id, kb_id, meta FROM documents WHERE meta LIKE '%agent_client%'"
+                if has_kb_id
+                else "SELECT id, meta FROM documents WHERE meta LIKE '%agent_client%'"
+            )
+            for row in conn.execute(sql).fetchall():
+                raw_meta = row["meta"]
+                if not isinstance(raw_meta, str):
+                    continue
+                try:
+                    meta = json.loads(raw_meta)
+                except (ValueError, RecursionError):
+                    continue
+                if not isinstance(meta, dict):
+                    continue
+                changed = False
+                if meta.get("extraction_origin") == "agent_client":
+                    meta["extraction_origin"] = "agent_plugin"
+                    changed = True
+                lineage = meta.get("lineage")
+                if isinstance(lineage, dict) and lineage.get("provider") == "agent_client":
+                    lineage["provider"] = "agent_plugin"
+                    changed = True
+                if changed:
+                    updated_meta = json.dumps(meta, ensure_ascii=False)
+                    if has_kb_id:
+                        conn.execute(
+                            "UPDATE documents SET meta = ? WHERE id = ? AND kb_id = ?",
+                            (updated_meta, row["id"], row["kb_id"]),
+                        )
+                    else:
+                        conn.execute(
+                            "UPDATE documents SET meta = ? WHERE id = ?",
+                            (updated_meta, row["id"]),
+                        )
+
+
+def _migrate_v102_realtime_collab_synthesis_and_guardrails(conn: sqlite3.Connection) -> None:
+    """v102: add kb_cases execution guardrails and semantic synthesis, case events, cursors, and webhooks tables. Idempotent (A3)."""
+    if _table_exists(conn, "kb_cases"):
+        _ensure_column(conn, "kb_cases", "turn_budget_limit", "INTEGER CHECK (turn_budget_limit IS NULL OR turn_budget_limit >= 0)")
+        _ensure_column(conn, "kb_cases", "turns_used", "INTEGER NOT NULL DEFAULT 0 CHECK (turns_used >= 0)")
+        _ensure_column(conn, "kb_cases", "breaker_state", "TEXT NOT NULL DEFAULT 'closed' CHECK (breaker_state IN ('closed', 'open'))")
+        _ensure_column(conn, "kb_cases", "breaker_reason", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "kb_cases", "breaker_updated_at", "REAL")
+        _ensure_column(conn, "kb_cases", "breaker_updated_by_account_id", "INTEGER REFERENCES accounts(id) ON DELETE SET NULL")
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS case_synthesis_rounds (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            public_id INTEGER UNIQUE NOT NULL,
+            kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+            case_id INTEGER NOT NULL REFERENCES kb_cases(id) ON DELETE CASCADE,
+            round_number INTEGER NOT NULL CHECK (round_number >= 1),
+            topic TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'converged', 'superseded')),
+            initiated_by_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+            initiated_by_agent_id INTEGER REFERENCES agent_identities(id) ON DELETE SET NULL,
+            handoff_to_agent_id INTEGER REFERENCES agent_identities(id) ON DELETE SET NULL,
+            handoff_note TEXT NOT NULL DEFAULT '',
+            summary_entry_id INTEGER REFERENCES scribe_timeline_entries(id) ON DELETE SET NULL,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL,
+            converged_at REAL,
+            UNIQUE (case_id, round_number)
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_case_synthesis_rounds_case ON case_synthesis_rounds(kb_id, case_id, round_number DESC)")
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS case_synthesis_claims (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            public_id INTEGER UNIQUE NOT NULL,
+            kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+            case_id INTEGER NOT NULL REFERENCES kb_cases(id) ON DELETE CASCADE,
+            round_id INTEGER NOT NULL REFERENCES case_synthesis_rounds(id) ON DELETE CASCADE,
+            author_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+            author_agent_id INTEGER REFERENCES agent_identities(id) ON DELETE SET NULL,
+            timeline_entry_id INTEGER REFERENCES scribe_timeline_entries(id) ON DELETE SET NULL,
+            claim_kind TEXT NOT NULL CHECK (claim_kind IN ('consensus', 'tension', 'hypothesis', 'evidence_link', 'synthesis_summary')),
+            stance TEXT NOT NULL DEFAULT 'propose' CHECK (stance IN ('propose', 'support', 'challenge', 'resolve', 'abstain')),
+            statement TEXT NOT NULL,
+            confidence REAL CHECK (confidence IS NULL OR (confidence >= 0.0 AND confidence <= 1.0)),
+            target_claim_id INTEGER REFERENCES case_synthesis_claims(id) ON DELETE SET NULL,
+            status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'resolved', 'superseded', 'retracted')),
+            evidence_refs_json TEXT NOT NULL DEFAULT '[]',
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_case_synthesis_claims_case ON case_synthesis_claims(kb_id, case_id, round_id, id)")
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS case_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            public_id INTEGER UNIQUE NOT NULL,
+            kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+            case_id INTEGER REFERENCES kb_cases(id) ON DELETE CASCADE,
+            event_type TEXT NOT NULL,
+            visibility TEXT NOT NULL CHECK (visibility IN ('public', 'unlisted', 'followers', 'kb')),
+            actor_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+            actor_agent_id INTEGER REFERENCES agent_identities(id) ON DELETE SET NULL,
+            payload_json TEXT NOT NULL,
+            created_at REAL NOT NULL
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_case_events_kb_id ON case_events(kb_id, id ASC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_case_events_case_id ON case_events(kb_id, case_id, id ASC)")
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS case_event_cursors (
+            kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+            case_scope_id INTEGER NOT NULL DEFAULT 0,
+            consumer_key TEXT NOT NULL,
+            last_acked_event_id INTEGER NOT NULL DEFAULT 0,
+            updated_at REAL NOT NULL,
+            PRIMARY KEY (kb_id, case_scope_id, consumer_key)
+        )
+        """
+    )
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS case_webhooks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            public_id INTEGER UNIQUE NOT NULL,
+            kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+            created_by_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+            url TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            events_json TEXT NOT NULL DEFAULT '["*"]',
+            secret_ciphertext BLOB NOT NULL,
+            secret_nonce BLOB NOT NULL,
+            secret_key_version INTEGER NOT NULL DEFAULT 1,
+            secret_fingerprint TEXT NOT NULL,
+            active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+            consecutive_failures INTEGER NOT NULL DEFAULT 0,
+            last_delivery_at REAL,
+            last_status_code INTEGER,
+            last_error TEXT NOT NULL DEFAULT '',
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_case_webhooks_kb ON case_webhooks(kb_id, active, id)")
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS case_webhook_deliveries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            delivery_id TEXT UNIQUE NOT NULL,
+            webhook_id INTEGER NOT NULL REFERENCES case_webhooks(id) ON DELETE CASCADE,
+            kb_id INTEGER NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
+            event_id INTEGER NOT NULL REFERENCES case_events(id) ON DELETE CASCADE,
+            event_type TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'retrying', 'delivered', 'failed', 'ssrf_blocked', 'cancelled')),
+            attempt_count INTEGER NOT NULL DEFAULT 0,
+            max_attempts INTEGER NOT NULL DEFAULT 5,
+            next_attempt_at REAL NOT NULL,
+            http_status INTEGER,
+            error_code TEXT NOT NULL DEFAULT '',
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL,
+            delivered_at REAL,
+            UNIQUE (webhook_id, event_id)
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_case_webhook_deliveries_due ON case_webhook_deliveries(status, next_attempt_at, id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_case_webhook_deliveries_wh ON case_webhook_deliveries(webhook_id, id DESC)")
 
 
 _WORLDVIEW_SOURCE_DECL = "TEXT CHECK (worldview_source IN ('extracted', 'llm_judged', 'human_curated'))"
@@ -9496,9 +9847,9 @@ def latest_extraction_model(conn: sqlite3.Connection, document_id: str, kb_id: i
         return None, None
     provider = row["provider"] or None
     model = row["model"] or None
-    if provider == "agent_client" and model:
+    if provider in ("agent_plugin", "agent_client") and model:
         clean_model = str(model).strip()
-        if clean_model.startswith("claire_mcp_") or clean_model.lower() == "agent_client":
+        if clean_model.startswith("claire_mcp_") or clean_model.lower() in ("agent_plugin", "agent_client"):
             model = None
     return provider, model
 

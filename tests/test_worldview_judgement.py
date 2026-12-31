@@ -421,10 +421,10 @@ def test_the_routes_call_the_service_for_one_document_and_for_all(v1_world: _Wor
 
     monkeypatch.setattr(v1_world.fake_svc, "judge_worldviews", _judge_worldviews, raising=False)
 
-    # The judgement asks the server provider: an agent client is refused, and a read-only token has no access. (These requests come first: the client keeps the session cookie of a later response, and a request with two credentials gets 404.)
+    # The judgement asks the server provider: an agent plugin is refused, and a read-only token has no access. (These requests come first: the client keeps the session cookie of a later response, and a request with two credentials gets 404.)
     agent = v1_world.client.post("/api/v1/kbs/personal/worldview-judgement", headers=_bearer(v1_world.alice_oauth_write))
     assert agent.status_code == 403, agent.text
-    assert agent.json()["error"]["code"] == "agent_client_provider_refused"
+    assert agent.json()["error"]["code"] == "agent_plugin_provider_refused"
     readonly = v1_world.client.post("/api/v1/kbs/personal/worldview-judgement", headers=_bearer(v1_world.alice_oauth_readonly))
     assert readonly.status_code == 403
     assert calls == []

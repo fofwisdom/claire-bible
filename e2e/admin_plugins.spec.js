@@ -77,16 +77,20 @@ test('/admin/plugins: the server administrator installs, switches on and off, an
   const errors = watchErrors(page);
   await authenticateOwner(page, 'adminplug1');
 
-  // On first deployment auto_enable_new starts enabled; verify the plugin-type tabs and uncheck auto-enable to test manual control.
+  // On first deployment auto_enable_new starts enabled; verify the plugin-type tabs, submission policy controls, and queue card.
   await page.goto('/admin/plugins', { waitUntil: 'domcontentloaded' });
   await expect(page.locator('#admin-plugins-auto-enable')).toBeChecked();
+  await expect(page.locator('#admin-plugins-submission-policy')).toBeVisible();
+  await expect(page.locator('#admin-plugins-auto-review')).toBeVisible();
+  await expect(page.locator('#admin-plugins-auto-activate')).toBeVisible();
+  await expect(page.locator('#admin-plugin-submissions-card')).toBeVisible();
   await expect(row(page, 'claire.youtube')).toHaveAttribute('data-plugin-state', 'enabled');
   await expectNoRawKeys(page);
 
-  // Switch across plugin-type tabs: agent_client -> ui_style -> ingest_adapter.
-  await page.locator('#admin-plugins-tabs button[data-tab="agent_client"]').click();
+  // Switch across plugin-type tabs: agent_plugin -> ui_style -> ingest_adapter.
+  await page.locator('#admin-plugins-tabs button[data-tab="agent_plugin"]').click();
   await expect(page.locator('#admin-plugins-agent-table')).toBeVisible();
-  await expect(page.locator('tr[data-agent-client-id="claire-antigravity"]')).toBeVisible();
+  await expect(page.locator('tr[data-agent-plugin-id="claire-antigravity"]')).toBeVisible();
   await page.locator('#admin-plugins-tabs button[data-tab="ui_style"]').click();
   await expect(page.locator('#server-ui-style')).toBeVisible();
   await expect(page.locator('#admin-plugins-ui-styles-table')).toBeVisible();

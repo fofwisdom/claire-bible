@@ -410,7 +410,7 @@ def test_ingest_aed4_rev_and_stream(v1_world: _World) -> None:
     assert r_missing.json()["error"]["code"] == "invalid_extraction_mode"
     v1_world.client.cookies.clear()
 
-    # Agent client OAuth token receives 403 agent_client_provider_refused regardless of extraction_mode.
+    # Agent plugin OAuth token receives 403 agent_plugin_provider_refused regardless of extraction_mode.
     for path, body in (
         ("/api/v1/kbs/personal/ingest", {"payload": "Note text"}),
         ("/api/v1/kbs/personal/ingest", {"payload": "Note text", "extraction_mode": "provider", "renditions": []}),
@@ -423,7 +423,7 @@ def test_ingest_aed4_rev_and_stream(v1_world: _World) -> None:
             headers=_bearer(v1_world.alice_oauth_write),
         )
         assert r_refused.status_code == 403, path
-        assert r_refused.json()["error"]["code"] == "agent_client_provider_refused", path
+        assert r_refused.json()["error"]["code"] == "agent_plugin_provider_refused", path
 
     # Same-origin owner browser session with extraction_mode="client" succeeds (staged=True).
     r_client = v1_world.client.post(

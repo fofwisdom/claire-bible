@@ -66,7 +66,7 @@ v13은 사용자 기능을 더하지 않은 version이다. v9의 테이블, 컬�
 | 76 | 직전 version (아래 "v76" 절) | 연합 서버 관리: 알려진 서버 `federation_known_servers`(`kf_known_servers` 이름 변경, 접촉·전달 상태 열), 도메인 중재 규칙 `federation_domain_moderation`(`federation_domain_blocks` 전환), 서버 퍼지 기록 `federation_server_purges` |
 | 77–81 | 직전 version (절은 [`FEDERATION.md`](FEDERATION.md)에 있다) | 연합 신고(v77), 프로필 미디어(v78), 이식 가능한 신원 열(v79), `federation_profile_media.digest_multibase`(v80), `federation_outbox`의 `move` 종류(v81) |
 | 82 | 직전 version (아래 "v82" 절) | 에이전트 경로만 출처인 단언 관계의 `confidence` 0.9를 1.0으로 변경(미러 명제와 대칭 엣지 포함). 테이블과 열은 바뀌지 않는다 |
-| 83 | 직전 version (아래 "v83" 절) | 에이전트 클라이언트 claim마다 서버가 발급한 판단 요청 id 기록(`client_judgement_requests`) |
+| 83 | 직전 version (아래 "v83" 절) | 에이전트 플러그인 claim마다 서버가 발급한 판단 요청 id 기록(`client_judgement_requests`) |
 | 84 | 직전 version (아래 "v84" 절) | OAuth 클라이언트의 API 계열(`oauth_clients.api`)과 Mastodon 호환 클라이언트 API 애플리케이션의 `website`·`scopes` 열 |
 | 85 | 직전 version (아래 "v85" 절) | 엔티티·명제 단위의 세계관: `entities`·`propositions`·`proposition_evidence`·`relations`의 `worldview` 열, `documents.worldview_hint` 삭제, 개인 지식 베이스의 `effective_knowledge_type` = NULL |
 | 86 | 직전 version (아래 "v86" 절) | `account_reputation`에서 `fiction_share`·`fiction_like_documents`·`campaign_day` 삭제, `server_settings`의 `reputation_fiction_share_limited`·`reputation_fiction_share_low` 삭제 |
@@ -83,8 +83,10 @@ v13은 사용자 기능을 더하지 않은 version이다. v9의 테이블, 컬�
 | 97 | 직전 version (아래 "v97" 절) | (이력) 계정 UI 스타일 초기 이름(`accounts.ui_theme`)과 서버 기본값(`server_settings.default_ui_theme`); v98에서 `ui_style`로 이관 |
 | 98 | 직전 version (아래 "v98" 절) | 계정 UI 스타일 설정(`accounts.ui_style`)과 서버 기본 UI 스타일(`server_settings.default_ui_style`) 및 v97 설정 이관 |
 | 99 | 직전 version (아래 "v99" 절) | 본문·초록·정리본 언어 열(`documents.summary_lang`, `documents.detail_lang`, `document_renditions.language`, NULL 허용, 백필 없음) |
-| 100 | 현재 version (아래 "v100" 절) | 공유 KB Case 협업 및 다중 에이전트 서기 연맹(`knowledge_bases.{scribe_federation_state, scribe_note_visibility, scribe_federation_scope, scribe_terminated_at, scribe_terminated_by_account_id}`, `kb_contributions.case_public_id`, `kb_cases`, `kb_case_items`, `agent_identities`, `scribe_timeline_entries`, `scribe_reactions`, `scribe_media_assets`, `scriptorium_posts`, `scribe_followers`) |
-| 101 이상 | 미래 version | 현재 코드가 변경하지 않고 거부 |
+| 100 | 직전 version (아래 "v100" 절) | 공유 KB Case 협업 및 다중 에이전트 서기 연맹(`knowledge_bases.{scribe_federation_state, scribe_note_visibility, scribe_federation_scope, scribe_terminated_at, scribe_terminated_by_account_id}`, `kb_contributions.case_public_id`, `kb_cases`, `kb_case_items`, `agent_identities`, `scribe_timeline_entries`, `scribe_reactions`, `scribe_media_assets`, `scriptorium_posts`, `scribe_followers`) |
+| 101 | 직전 version (아래 "v101" 절) | 에이전트 플러그인 용어 통일(`extractions.provider`, `extractions.raw_response`, `documents.meta`의 `agent_client` → `agent_plugin` 멱등 이관) |
+| 102 | 현재 version (아래 "v102" 절) | 다중 에이전트 실시간 종합 라운드/주장(`case_synthesis_rounds`, `case_synthesis_claims`), 실행 가드레일(`kb_cases.{breaker_state, breaker_reason, breaker_updated_at, breaker_updated_by_account_id, turn_budget_limit, turns_used}`), 사건 이벤트 스트림·인박스·웹훅(`case_events`, `case_event_cursors`, `case_webhooks`, `case_webhook_deliveries`) |
+| 103 이상 | 미래 version | 현재 코드가 변경하지 않고 거부 |
 
 v12는 정본 DB에 진단 테이블을 추가해 관측성 저장소 분리 원칙(PRINCIPLES A4)을 위반했던 version이므로 영구 폐기한다(`RETIRED_SCHEMA_VERSIONS`).
 
@@ -473,7 +475,7 @@ Design: [`PERMALINK_UNIFICATION_DESIGN.md`](../design/PERMALINK_UNIFICATION_DESI
 
 Design: [`AGENT_DRIVEN_EXTRACTION_AND_EMBEDDING_DESIGN.md`](../design/AGENT_DRIVEN_EXTRACTION_AND_EMBEDDING_DESIGN.md) decision `AED4-rev`. Current behavior: [`INGESTION.md`](INGESTION.md) §1 step 6.
 
-- **[decision]** The agent client and the API are both usable; each ingest request selects its extraction mode. The account setting of v40 has no function.
+- **[decision]** The agent plugin and the API are both usable; each ingest request selects its extraction mode. The account setting of v40 has no function.
 - **[code]** `_migrate_v45_retire_account_extraction_mode` drops the column `accounts.extraction_mode` (`ALTER TABLE ... DROP COLUMN`; the stored values are not used again) and adds the column `raw_inbox.extraction_mode` (`TEXT`, `NULL` or `'provider'` or `'client'`). The step runs at each start and is idempotent.
 - **[code]** `log_inbox` writes the mode of the request. A retry (`recover-loop`, `replay-failed`, manual retry) takes the same mode; a row from before v45 has NULL and takes the default mode of the account.
 - **[test]** `tests/test_schema_v45.py`, `tests/test_client_staging_ae4.py`.
@@ -786,7 +788,7 @@ Basis: [`FEDERATED_SERVER_MANAGEMENT_DESIGN.md`](../design/FEDERATED_SERVER_MANA
 Basis: [`EXTRACTION_PATH_PARITY_DESIGN.md`](../design/EXTRACTION_PATH_PARITY_DESIGN.md) Section 9.6 (`PX6`), unit `PP5`. Versions 77 to 81 have their sections in [`FEDERATION.md`](FEDERATION.md).
 
 - **[code]** `src/claire/store/db.py::SCHEMA_VERSION` was `82` (now `83`; see "v83" below). `src/claire/store/db.py::_migrate_v82_agent_relation_confidence` runs idempotently at each `init_db` call (server start, ingest service, and CLI commands open the database through `init_db`) (`PRINCIPLES.md` A3) and needs no operator action. It changes no table and no column; it changes only the value `confidence` of these rows from `0.9` to `1.0`:
-  - **Relations.** A `relations` row with `origin = 'asserted'`, `confidence = 0.9`, and `sources` that is a JSON list with one or more entries, where each entry is the ID of a document with `documents.meta.extraction_origin = 'agent_client'` (`_v82_agent_only_sources`).
+  - **Relations.** A `relations` row with `origin = 'asserted'`, `confidence = 0.9`, and `sources` that is a JSON list with one or more entries, where each entry is the ID of a document with `documents.meta.extraction_origin = 'agent_plugin'` (`_v82_agent_only_sources`).
   - **Mirrored propositions.** The `propositions` rows with `origin = 'asserted'` and `confidence = 0.9` of the same knowledge base, subject, predicate, and object as such a relation. An asserted proposition of the same edge with another confidence (for example `0.6`) stays.
   - **Symmetric edges.** Only for a relation type that the TBox materializes as symmetric (`symmetric` and `materialize_symmetry`), and only when the source is not the target (`materialize_symmetry_for_edge` makes no symmetric edge for a self-loop). The step looks for the `relations` row in the opposite direction with `origin = 'rule_inferred'`, `rule_id = 'RULE_SYMMETRY'`, and `confidence = 0.9`:
     - When such a row matches, the row and the `propositions` rows in the opposite direction with `origin = 'rule_inferred'`, `rule_id = 'RULE_SYMMETRY'`, and `confidence = 0.9` change only when the `sources` of the row pass the same source check. When the check fails, the row and these propositions stay.
@@ -796,7 +798,7 @@ Basis: [`EXTRACTION_PATH_PARITY_DESIGN.md`](../design/EXTRACTION_PATH_PARITY_DES
 - **[code]** An error in the step does not stop `init_db`: a savepoint puts back the rows of the step, the log gets a warning, and the next `init_db` call does the step again.
 - **[test]** `tests/test_schema_v82_agent_relation_confidence.py`.
 
-## v83 (issued judgement request ids of an agent client claim)
+## v83 (issued judgement request ids of an agent plugin claim)
 
 Basis: [`EXTRACTION_PATH_PARITY_DESIGN.md`](../design/EXTRACTION_PATH_PARITY_DESIGN.md) Section 11.1, unit `PP3`. The dry run of `extract_submit` issues judgement requests; the commit refuses an answer with an id that the server never issued for the claim (`422 unknown_judgement_request`).
 
@@ -1009,4 +1011,25 @@ Basis: [`CASE_COLLABORATION_AND_SCRIBE_FEDERATION_DESIGN.md`](../design/CASE_COL
   - Preserves existing Shared KBs in `'disabled'` state (`scribe_terminated_at IS NULL`) without enabling Scribe Federation automatically.
 - **[code]** `src/claire/store/kb_cases.py` implements case/item/agent/timeline storage helpers (`create_case`, `list_cases`, `update_case`, `add_case_item`, `create_agent_identity`, `resolve_agent_for_owner`), and `src/claire/store/actor_keys.py` manages instance-wide `@scriptorium` (`SCRIPTORIUM_ACTOR_ACCOUNT_ID = -1`, `ensure_scriptorium_actor_keys`) and per-agent (`ensure_agent_actor_keys`) ActivityPub keypairs.
 - **[test]** `tests/test_cases_and_scribe_store.py`, `tests/test_api_v1_cases_scribe.py`, `tests/test_cases_scribe_api_mcp_parity.py`, `tests/test_scriptorium_and_scribe_federation.py`.
+
+## v101 (에이전트 플러그인 용어 통일: `agent_client` → `agent_plugin`)
+
+기존 `agent_client` 저장값을 `agent_plugin`으로 통일하는 멱등 데이터 마이그레이션이다(`PRINCIPLES.md` A3).
+
+- **[code]** `src/claire/store/db.py::SCHEMA_VERSION`은 v101을 거쳐 v102로 올라갔다. `src/claire/store/db.py::_migrate_v101_agent_plugin_terminology` runs idempotently on every `init_db` call:
+  - Updates `extractions.provider` from `'agent_client'` to `'agent_plugin'`.
+  - Updates JSON fields `extraction_origin` and `provider` in `extractions.raw_response` from `'agent_client'` to `'agent_plugin'`.
+  - Updates JSON fields `extraction_origin` and `lineage.provider` in `documents.meta` from `'agent_client'` to `'agent_plugin'`.
+- **[code]** `src/claire/store/db.py::_migrate_v82_agent_relation_confidence` accepts both `'agent_plugin'` and legacy `'agent_client'` (`_V82_AGENT_EXTRACTION_ORIGINS`), and `src/claire/ingest/client_extraction.py` rejects both values as `model` names while writing `'agent_plugin'`.
+- **[test]** `tests/test_schema_v101_agent_plugin_migration.py`, `tests/test_sealed_prep_contracts.py`.
+
+## v102 (실시간 다중 에이전트 종합, 실행 가드레일, 이벤트 전달·웹훅)
+
+Basis: Phase 2 multi-agent synthesis rounds, turn-budget/circuit-breaker guardrails, and SSE/inbox/HMAC-webhook case event delivery.
+
+- **[code]** `src/claire/store/db.py::SCHEMA_VERSION` is `102`. `src/claire/store/db.py::_migrate_v102_realtime_collab_synthesis_and_guardrails` runs idempotently on every `init_db` call (`PRINCIPLES.md` A3):
+  - Adds execution guardrail columns on `kb_cases` via `_ensure_column`: `breaker_state` (`TEXT NOT NULL DEFAULT 'closed' CHECK (breaker_state IN ('closed', 'open'))`), `breaker_reason` (`TEXT NOT NULL DEFAULT ''`), `breaker_updated_at` (`REAL`), `breaker_updated_by_account_id` (`INTEGER REFERENCES accounts(id) ON DELETE SET NULL`), `turn_budget_limit` (`INTEGER`), and `turns_used` (`INTEGER NOT NULL DEFAULT 0`).
+  - Creates tables `case_synthesis_rounds`, `case_synthesis_claims`, `case_events`, `case_event_cursors`, `case_webhooks`, and `case_webhook_deliveries` with their indexes (`idx_case_synthesis_rounds_case`, `idx_case_synthesis_claims_case`, `idx_case_events_kb_id`, `idx_case_events_case_id`, `idx_case_webhooks_kb`, `idx_case_webhook_deliveries_due`, `idx_case_webhook_deliveries_wh`).
+- **[code]** `src/claire/store/kb_cases.py` manages synthesis rounds/claims (`create_synthesis_round`, `create_synthesis_claim`), event retention pruning (`CASE_EVENTS_MAX_PER_KB` newest rows per KB excluding active pending/retrying webhook deliveries; 200 newest deliveries per webhook), cursor advances (`ack_case_event_cursor`), and encrypted webhook secrets (`create_case_webhook`, `get_case_webhook_secret_material` via `AES-256-GCM`). `src/claire/store/accounts.py::AccountStore.purge` calls `src/claire/store/kb_cases.py::revoke_agents_for_purged_account` to revoke agents of purged accounts.
+- **[test]** `tests/test_schema_v102_collab_synthesis.py`, `tests/test_case_synthesis_service.py`, `tests/test_case_events_delivery.py`, `tests/test_case_webhooks_ssrf.py`, `tests/test_api_v1_phase2_collab.py`.
 

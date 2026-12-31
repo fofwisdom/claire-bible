@@ -11,6 +11,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from ...ingest import client_extraction as ce
+from ...plugin_host import submissions as adapter_submissions
 from ...store import db as dbm
 from ._context import (
     INGEST_REQUEST_MAX_BYTES,
@@ -29,6 +30,12 @@ from ..extraction_rate_limit import ExtractionBucket, check_extraction_rate
 from .errors import V1Error, v1_endpoint
 from .pagination import decode_number_cursor, encode_number_cursor, paginated_payload, parse_limit
 from .schemas import (
+    AdapterGuideResponse,
+    AdapterSubmissionCreateRequest,
+    AdapterSubmissionDetailResponse,
+    AdapterSubmissionItem,
+    AdapterSubmissionListResponse,
+    AdapterSubmissionResponse,
     ExtractionClaimRequest,
     ExtractionClaimResponse,
     ExtractionReleaseRequest,
@@ -83,6 +90,62 @@ def _enforce_extraction_rate(ctx: V1Context, bucket: ExtractionBucket, principal
     limited = check_extraction_rate(bucket, principal, db_file=ctx.settings.db_file)
     if limited is not None:
         raise V1Error(429, "rate_limited", limited.message, details={"bucket": limited.bucket, "limit": limited.limit, "window_seconds": limited.window_seconds, "retry_after_seconds": limited.retry_after_seconds}, headers={"Retry-After": str(limited.retry_after_seconds)})
+
+
+_PUBLIC_SUBMISSION_KEYS = (
+    "submission_id",
+    "plugin_id",
+    "revision",
+    "digest",
+    "failed_url",
+    "failed_host",
+    "submitter_model",
+    "summary",
+    "status",
+    "static_findings",
+    "review_status",
+    "review_model",
+    "review_verdict",
+    "review_risk_level",
+    "review_report",
+    "reviewed_at",
+    "conformance_report",
+    "decision_via",
+    "decision_reason",
+    "decided_at",
+    "created_at",
+    "updated_at",
+)
+
+
+def serialize_adapter_submission(raw: dict[str, Any]) -> dict[str, Any]:
+    """Strip internal account integers and return a sealed public submission dictionary."""
+    return {key: raw.get(key) for key in _PUBLIC_SUBMISSION_KEYS}
+
+
+def _submission_v1_error(exc: adapter_submissions.SubmissionError) -> V1Error:
+    return V1Error(exc.status, exc.code, exc.message, details=exc.detail or None)
+
+
+def _count_caller_submissions(settings: Any, *, account_id: int, status_filter: str | None) -> int:
+    db_file = adapter_submissions.submissions_db_path(settings)
+    if not db_file.is_file():
+        return 0
+    conn = adapter_submissions.connect_submissions_db(settings)
+    try:
+        if status_filter is not None:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM adapter_submissions WHERE submitter_account_id = ? AND status = ?",
+                (account_id, status_filter),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM adapter_submissions WHERE submitter_account_id = ?",
+                (account_id,),
+            ).fetchone()
+        return int(row[0]) if row is not None else 0
+    finally:
+        conn.close()
 
 
 def build_extraction_handlers(ctx: V1Context) -> dict[str, Any]:
@@ -549,6 +612,128 @@ def build_extraction_handlers(ctx: V1Context) -> dict[str, Any]:
         finally:
             guard.release()
 
+    @v1_endpoint
+    async def get_adapter_guide(request: Request) -> JSONResponse:
+        principal = enforce_v1_auth_policy(request)
+        if principal.account_id is None or principal.is_anonymous:
+            raise V1Error(401, "authentication_required", "Authentication is required")
+        reject_retired_params(request)
+        payload = AdapterGuideResponse.model_validate(
+            await asyncio.to_thread(adapter_submissions.build_adapter_authoring_guide, ctx.settings)
+        )
+        return JSONResponse(payload.model_dump())
+
+    @v1_endpoint
+    async def submit_adapter(request: Request) -> JSONResponse:
+        principal = enforce_v1_auth_policy(request)
+        if principal.account_id is None or principal.is_anonymous:
+            raise V1Error(401, "authentication_required", "Authentication is required")
+        if principal.scope not in ("owner", "write"):
+            raise V1Error(403, "insufficient_scope", "Write scope is required")
+        reject_retired_params(request)
+        guard = LargePayloadGuard(request)
+        if not guard.check_initial():
+            raise V1Error(429, "server_busy", "Server is busy; retry later", headers={"Retry-After": "1"})
+        try:
+            raw_body = await read_v1_json_dict(guard.guarded_request(), max_bytes=INGEST_REQUEST_MAX_BYTES)
+            req = AdapterSubmissionCreateRequest.model_validate(raw_body)
+            account_id = int(principal.account_id)
+            is_admin = principal.server_role == "admin"
+
+            def _work() -> AdapterSubmissionResponse:
+                try:
+                    raw = adapter_submissions.submit_adapter_archive(
+                        failed_url=req.failed_url,
+                        plugin_id=req.plugin_id,
+                        archive_base64=req.archive_base64,
+                        summary=req.summary,
+                        submitter_account_id=account_id,
+                        submitter_is_admin=is_admin,
+                        submitter_model=req.model,
+                        settings=ctx.settings,
+                    )
+                except adapter_submissions.SubmissionError as exc:
+                    raise _submission_v1_error(exc) from exc
+                item = serialize_adapter_submission(raw)
+                ok = item["status"] != adapter_submissions.STATUS_REJECTED_STATIC
+                return AdapterSubmissionResponse.model_validate({"ok": ok, **item})
+
+            payload = await asyncio.to_thread(_work)
+            return JSONResponse(payload.model_dump(), status_code=202 if payload.ok else 422)
+        except LargePayloadBusy as exc:
+            raise V1Error(429, "server_busy", "Server is busy; retry later", headers={"Retry-After": "1"}) from exc
+        finally:
+            guard.release()
+
+    @v1_endpoint
+    async def list_adapter_submissions(request: Request) -> JSONResponse:
+        principal = enforce_v1_auth_policy(request)
+        if principal.account_id is None or principal.is_anonymous:
+            raise V1Error(401, "authentication_required", "Authentication is required")
+        reject_retired_params(request)
+        params = request.query_params
+        raw_status = (params.get("status") or "").strip() or None
+        if raw_status is not None and raw_status not in adapter_submissions.SUBMISSION_STATUSES:
+            raise V1Error(400, "invalid_status", f"status must be one of {list(adapter_submissions.SUBMISSION_STATUSES)}")
+        try:
+            limit = parse_limit(params.get("limit"), default=50, minimum=1, maximum=200)
+        except ValueError as exc:
+            raise V1Error(400, "invalid_limit", "limit must be an integer between 1 and 200") from exc
+        raw_cursor = params.get("cursor")
+        offset = 0
+        if raw_cursor:
+            try:
+                offset = decode_number_cursor(raw_cursor)
+            except ValueError as exc:
+                raise V1Error(400, "invalid_cursor", "Invalid pagination cursor") from exc
+        account_id = int(principal.account_id)
+
+        def _work() -> AdapterSubmissionListResponse:
+            total = _count_caller_submissions(ctx.settings, account_id=account_id, status_filter=raw_status)
+            rows = adapter_submissions.list_submissions(
+                status=raw_status,
+                submitter_account_id=account_id,
+                limit=limit,
+                offset=offset,
+                settings=ctx.settings,
+            )
+            page_items = [AdapterSubmissionItem.model_validate(serialize_adapter_submission(r)) for r in rows]
+            next_cursor = encode_number_cursor(offset + limit) if (offset + limit) < total else None
+            return AdapterSubmissionListResponse.model_validate(
+                paginated_payload(page_items, next_cursor=next_cursor, total=total)
+            )
+
+        payload = await asyncio.to_thread(_work)
+        return JSONResponse(payload.model_dump())
+
+    @v1_endpoint
+    async def get_adapter_submission(request: Request) -> JSONResponse:
+        principal = enforce_v1_auth_policy(request)
+        if principal.account_id is None or principal.is_anonymous:
+            raise V1Error(401, "authentication_required", "Authentication is required")
+        reject_retired_params(request)
+        submission_id = str(request.path_params.get("submission_id") or "").strip()
+        account_id = int(principal.account_id)
+
+        def _work() -> AdapterSubmissionDetailResponse:
+            try:
+                raw = adapter_submissions.get_submission(
+                    submission_id,
+                    include_files=False,
+                    viewer_account_id=account_id,
+                    viewer_is_admin=False,
+                    settings=ctx.settings,
+                )
+            except adapter_submissions.SubmissionError as exc:
+                raise _submission_v1_error(exc) from exc
+            return AdapterSubmissionDetailResponse(
+                ok=True,
+                submission=AdapterSubmissionItem.model_validate(serialize_adapter_submission(raw)),
+            )
+
+        payload = await asyncio.to_thread(_work)
+        return JSONResponse(payload.model_dump())
+
     return {
         "get_extraction_spec": get_extraction_spec,
         "stage_source": stage_source,
@@ -558,4 +743,8 @@ def build_extraction_handlers(ctx: V1Context) -> dict[str, Any]:
         "renew_source_claim": renew_source_claim,
         "release_source_claim": release_source_claim,
         "submit_extraction": submit_extraction,
+        "get_adapter_guide": get_adapter_guide,
+        "submit_adapter": submit_adapter,
+        "list_adapter_submissions": list_adapter_submissions,
+        "get_adapter_submission": get_adapter_submission,
     }

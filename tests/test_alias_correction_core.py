@@ -163,7 +163,7 @@ def test_the_rollback_does_not_add_an_alias_that_no_remaining_source_gave(conn: 
 
 
 def test_the_rollback_adds_the_alias_back_when_a_source_does_not_name_the_entity(conn: sqlite3.Connection) -> None:
-    # A source whose resolution log does not name the entity (an agent client named it by its ID): what it gave is not known, thus the alias comes back.
+    # A source whose resolution log does not name the entity (an agent plugin named it by its ID): what it gave is not known, thus the alias comes back.
     _put(conn, "VMware", "Org")
     _doc, _ = _ingest_doc(conn, [{"name": "Broadcom", "type": "Org", "aliases": ["AVGO"]}])
     other_doc, _ = _ingest_doc(conn, [{"name": "Pure Storage", "type": "Org"}])

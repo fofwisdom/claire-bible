@@ -234,7 +234,10 @@ test('Shared KB Case collaboration, rich media, digest, and irreversible Scribe 
   await expect(dlg).toBeHidden();
   await expect(casesCard.locator('[data-rm-media]')).toHaveCount(1);
 
-  await casesCard.locator('#scribe-agent-select').selectOption(String(setup.agentId));
+  await Promise.all([
+    page.waitForResponse((res) => res.url().includes(`/kb/${setup.kbNumber}/timeline/permissions`) && res.status() === 200),
+    casesCard.locator('#scribe-agent-select').selectOption(String(setup.agentId))
+  ]);
   await casesCard.locator('#scribe-composer-text').fill('Initial synthesis citing attached telemetry chart.');
   await casesCard.locator('#scribe-post-btn').click();
 
@@ -297,6 +300,137 @@ test('Shared KB Case collaboration, rich media, digest, and irreversible Scribe 
   await page.goto(`/kb/${setup.kbNumber}/`, { waitUntil: 'networkidle' });
   await expect(page.locator('#home-shared-cases-scribe [data-scribe-state="terminated"]')).toBeVisible();
   await expect(page.locator('#scribe-post-btn')).toBeDisabled();
+
+  expect(errors).toEqual([]);
+});
+
+test('Case Workspace Contextual Research dialog, timeline metadata strip, and fictional KB guardrail', async ({ page }) => {
+  test.setTimeout(90_000);
+  const errors = watchErrors(page);
+  await authenticateWithCookie(page, 'e2e-kbwspace4-token-0123456789abc', '/');
+
+  const setup = await page.evaluate(async () => {
+    const agRes = await fetch('/api/me/agents', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        agent_slug: 'scribe-research-e2e',
+        display_name: 'Scribe Researcher',
+        model_name: 'claude-sonnet-4',
+        client_kind: 'claude',
+        persona_summary: 'Deterministic contextual research analyst'
+      })
+    });
+    const agJson = await agRes.json();
+
+    const kbRes = await fetch('/kb', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        label: 'Contextual Research E2E KB',
+        knowledge_type: 'fictional',
+        description: 'E2E contextual research workspace',
+        scribe_federation: true,
+        scribe_note_visibility: 'public',
+        scribe_federation_scope: 'local_only'
+      })
+    });
+    const kbJson = await kbRes.json();
+    const contribRes = await fetch(`/kb/${kbJson.knowledge_base.number}/contributions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ document: 'doc-page-1' })
+    });
+    return {
+      agStatus: agRes.status,
+      kbStatus: kbRes.status,
+      contribStatus: contribRes.status,
+      kbNumber: kbJson.knowledge_base.number,
+      agentId: agJson.agent.agent_id
+    };
+  });
+  expect(setup.agStatus).toBe(201);
+  expect(setup.kbStatus).toBe(201);
+  expect(setup.contribStatus).toBe(201);
+
+  await page.goto(`/kb/${setup.kbNumber}/`, { waitUntil: 'networkidle' });
+  const casesCard = page.locator('#home-shared-cases-scribe');
+  await expect(casesCard).toBeVisible();
+  await expect(casesCard.locator('#scribe-research-btn')).toBeDisabled();
+
+  // Create a Case and link the contributed document so the anchor dropdown has a Case item.
+  await casesCard.locator('#scribe-new-case-btn').click();
+  let dlg = page.locator('dialog[open]');
+  await expect(dlg).toBeVisible();
+  await dlg.locator('#scribe-new-case-title').fill('Lore Grounding Audit');
+  await dlg.locator('#scribe-new-case-summary').fill('Check deterministic research and fictional web grounding guardrails.');
+  await dlg.locator('button.claire-btn.pri').last().click();
+  await expect(dlg).toBeHidden();
+
+  await expect(casesCard.locator('#scribe-research-btn')).toBeEnabled();
+
+  await casesCard.locator('#scribe-link-item-btn').click();
+  dlg = page.locator('dialog[open]');
+  await expect(dlg).toBeVisible();
+  await dlg.locator('#scribe-link-kind').selectOption('document');
+  await expect.poll(() => dlg.locator('#scribe-link-id option').first().getAttribute('value')).not.toBe('');
+  await dlg.locator('button.claire-btn.pri').last().click();
+  await expect(dlg).toBeHidden();
+  await expect(casesCard.locator('.scribe-item-list li')).toHaveCount(1);
+
+  // Open Contextual Research dialog and verify client-side URL validation fails closed.
+  await casesCard.locator('#scribe-research-btn').click();
+  dlg = page.locator('dialog[open]');
+  await expect(dlg).toBeVisible();
+  await dlg.locator('#scribe-research-query').fill('페이징 자료');
+  const anchorValue = await dlg.locator('#scribe-research-anchor option').nth(1).getAttribute('value');
+  expect(anchorValue).toBeTruthy();
+  await dlg.locator('#scribe-research-anchor').selectOption(anchorValue);
+  await dlg.locator('#scribe-research-sources').fill('javascript:alert(1)');
+  await dlg.locator('button.claire-btn.pri').last().click();
+  await expect(dlg).toBeVisible();
+  await expect(dlg.locator('#scribe-research-err')).toBeVisible();
+
+  // Clear unsafe source URL and run internal-only research on fictional KB -> recorded_on_timeline.
+  await dlg.locator('#scribe-research-sources').fill('');
+  await dlg.locator('button.claire-btn.pri').last().click();
+  await expect(dlg).toBeHidden();
+
+  const banner = casesCard.locator('#scribe-research-banner');
+  await expect(banner).toBeVisible();
+  await expect(banner).toHaveAttribute('data-verdict', 'recorded_on_timeline');
+  await expect(banner).toContainText('CT4');
+
+  const firstResearchStrip = casesCard.locator('.scribe-entry-research[data-research-entry="true"]').first();
+  await expect(firstResearchStrip).toBeVisible();
+  await expect(firstResearchStrip).toHaveAttribute('data-research-verdict', 'recorded_on_timeline');
+  await expect(firstResearchStrip).toContainText('페이징 자료');
+
+  // Run research with an external https:// source on the fictional KB -> held_fictional_web_grounding.
+  await casesCard.locator('#scribe-research-btn').click();
+  dlg = page.locator('dialog[open]');
+  await expect(dlg).toBeVisible();
+  await dlg.locator('#scribe-research-query').fill('External Lore Reference');
+  await dlg.locator('#scribe-research-report').fill('Session-synthesized report referencing external wiki.');
+  await dlg.locator('#scribe-research-sources').fill('https://fandom.example.org/lore-entry');
+  await dlg.locator('button.claire-btn.pri').last().click();
+  await expect(dlg).toBeHidden();
+
+  await expect(casesCard.locator('#scribe-research-banner')).toHaveAttribute('data-verdict', 'held_fictional_web_grounding');
+  await expect(casesCard.locator('.scribe-entry-research[data-research-verdict="held_fictional_web_grounding"]')).toBeVisible();
+
+  // Verify Console UI contract (zero nested cards inside research banner/strips, zero raw i18n keys, zero console/page errors).
+  await expect(casesCard.locator('#scribe-research-banner .console-subcard, #scribe-research-banner .claire-card, .scribe-entry-research .console-subcard, .scribe-entry-research .claire-card')).toHaveCount(0);
+  await expectNoRawKeys(page, '#home-shared-cases-scribe');
+
+  // Verify Stage 3 Cases console tab renders the same contextual research strip without Console UI contract violations.
+  await page.goto(`/syndication?stage=contribute&tab=kb_manage&kb=${setup.kbNumber}&subtab=cases`, { waitUntil: 'networkidle' });
+  const manageCard = page.locator('#kb-cases-scribe-card');
+  await expect(manageCard).toBeVisible();
+  await expect(manageCard.locator('#scribe-research-btn')).toBeEnabled();
+  await expect(manageCard.locator('.scribe-entry-research[data-research-verdict="held_fictional_web_grounding"]')).toBeVisible();
+  await expect(manageCard.locator('#kb-cases-scribe-card .console-subcard, .scribe-entry-research .console-subcard, .scribe-entry-research .claire-card')).toHaveCount(0);
+  await expectNoRawKeys(page, '#kb-cases-scribe-card');
 
   expect(errors).toEqual([]);
 });

@@ -238,9 +238,9 @@
     var hasRawText = Boolean(trunc.rawChars > 0 || dc.has_raw_file || (dc.raw_text && String(dc.raw_text).length > 0));
     var exModel = String(dc.extraction_model || "").trim();
     var exProvider = String(dc.extraction_provider || "").trim();
-    // An agent client that sent no model name: the badge shows the name of the client.
-    var exClient = exProvider === "agent_client" && !exModel ? String(dc.extraction_client || "").trim() : "";
-    var exModelLabel = exModel || (exProvider === "agent_client" ? exClient : exProvider);
+    // An agent plugin that sent no model name: the badge shows the name of the client.
+    var exClient = exProvider === "agent_plugin" && !exModel ? String(dc.extraction_client || "").trim() : "";
+    var exModelLabel = exModel || (exProvider === "agent_plugin" ? exClient : exProvider);
 
     var hasAnyFlags = trunc.isTrunc || trunc.isStt || isCc || isParserFallback || hasPresentation || isEncodingFlaw || isScanned || isVlm || hasRawText || Boolean(exModelLabel) || totalChars > 0;
     if ((showOrigin && !hasUrl && !hasRawLink && !trunc.isStt && !hasPresentation) && !hasAnyFlags) return "";

@@ -5,7 +5,7 @@
 - **기준 커밋**: `2051ea5a` + 마일스톤 M1–M5 + Stage-2 인수/챌린저 스위트 + 최종 회귀 수리
 - **최종 판정**: **PASS (Gate 1 + Gate 2 통과, 신규 회귀 0건, 기존 Biome 린트 오류 2건 해소)**
 - **스키마 버전**: `claire.db` `SCHEMA_VERSION = 100`, `client.db` `CLIENT_SCHEMA_VERSION = 28`, `auth.db` `AUTH_DB_SCHEMA_VERSION = 12`
-- **에이전트 클라이언트 / MCP**: `fofwisdom/claire-agents` `v0.0.28`, `CLAIRE_MCP_VERSION = "0.2.0"` (MCP 도구 31종, `/api/v1/*` 공개 엔드포인트 104개)
+- **에이전트 플러그인 / MCP**: `fofwisdom/claire-agents` `v0.0.28`, `CLAIRE_MCP_VERSION = "0.2.0"` (MCP 도구 31종, `/api/v1/*` 공개 엔드포인트 104개)
 
 ---
 
@@ -139,7 +139,7 @@ Stitch 프로젝트 `Claire Bible — Case Collaboration & Scribe Federation` (`
   - `local_only` 공유 KB는 로컬 루프백 전달만 허용하고 외부 S2S 활동을 `403`으로 차단하며, `external_allowed`는 도메인 모더레이션·SSRF 핀닝 검증을 거쳐 연합합니다.
   - 서기 연맹 종료 시 `Update(Group)` 활동(`update_actor`)을 아웃박스에 적재해 종료 사실을 전파합니다.
 
-### 3.4 REST API (`/api/v1/*`), MCP (`B5` 패리티), 에이전트 클라이언트 `v0.0.28`
+### 3.4 REST API (`/api/v1/*`), MCP (`B5` 패리티), 에이전트 플러그인 `v0.0.28`
 
 - **관련 파일**: `src/claire/api/v1/cases.py`, `src/claire/api/v1/router.py`, `src/claire/api/v1/schemas.py`, `src/claire/api/v1/kbs.py`, `src/claire/api/v1/collaboration.py`, `src/claire/api/server.py`, `src/claire/api/security.py`, `src/claire/api/mcp_tools.py`, `src/claire/api/v1/openapi.py`
 - **신규 `/api/v1/*` 19개 경로**:
@@ -152,8 +152,8 @@ Stitch 프로젝트 `Claire Bible — Case Collaboration & Scribe Federation` (`
 - **신규 MCP 도구 11종 + `contrib_submit` 확장**:
   - 읽기 전용(`readonly`): `agent_list`, `case_list`, `case_get`, `timeline_permissions`, `timeline_read`, `timeline_digest`
   - 쓰기(`write`): `case_create`, `case_item_add`, `timeline_post`, `timeline_react`, `timeline_media_create`, `contrib_submit`(`kb`, `case_id` 매개변수 지원)
-- **에이전트 클라이언트 `v0.0.28`**:
-  - `agent_clients/common/skills/query/SKILL.md.tmpl`, `agent_clients/marketplace.toml`, `agent_clients/clients/antigravity/client.toml`, `agent_clients/clients/claude/client.toml`, `agent_clients/clients/codex/client.toml`, `scripts/build_agent_marketplace.py`를 갱신했습니다.
+- **에이전트 플러그인 `v0.0.28`**:
+  - `agent_plugins/common/skills/query/SKILL.md.tmpl`, `agent_plugins/marketplace.toml`, `agent_plugins/clients/antigravity/client.toml`, `agent_plugins/clients/claude/client.toml`, `agent_plugins/clients/codex/client.toml`, `scripts/build_agent_marketplace.py`를 갱신했습니다.
   - 1계층 프롬프트 인젝션 방어를 위해 추출 격리 도구(`EXTRACTOR_TOOLS` 9종) 경계는 그대로 보존했습니다.
 
 ### 3.5 운영 프런트엔드 UI 및 다국어 (`en`/`ko`)

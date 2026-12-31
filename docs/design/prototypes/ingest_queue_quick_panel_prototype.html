@@ -841,7 +841,7 @@ progress.q-progress::-moz-progress-bar { background: var(--accent); border-radiu
         { id: "j_9024", status: "queued", order: 2, title: "Fedify ActivityPub 연합 서버 재시도 백오프 전략", source: "feed", kb: "연합 프로토콜", mode: "provider", age: "45초 대기", msg: "피드 폴링 유입 (#2)" },
         { id: "j_9025", status: "queued", order: 3, title: "YouTube — Distributed Consensus Raft 20분 해설", source: "video", kb: "분산 시스템", mode: "provider", age: "1분 10초 대기", msg: "자막 확인 후 STT/추출 예정 (#3)" },
         { id: "j_9026", status: "queued", order: 4, title: "OAuth 2.1 PKCE S256 및 Device Flow 구현 사례", source: "cli", kb: "보안", mode: "provider", age: "1분 38초 대기", msg: "CLI 적재 요청 (#4)" },
-        { id: "j_9027", status: "staged", order: null, title: "비공개 설계 메모: 그래프 엔티티 병합 임계치 조정안", source: "mcp", kb: "개인 KB", mode: "client", age: "3분 전 보관", msg: "원문 전체 보관됨(staged) · 에이전트 클라이언트 추출 대기" },
+        { id: "j_9027", status: "staged", order: null, title: "비공개 설계 메모: 그래프 엔티티 병합 임계치 조정안", source: "mcp", kb: "개인 KB", mode: "client", age: "3분 전 보관", msg: "원문 전체 보관됨(staged) · 에이전트 플러그인 추출 대기" },
         { id: "j_9019", status: "error", order: null, title: "https://media.example.org/broken-lecture.mp4", source: "telegram", kb: "강의 노트", mode: "provider", age: "5분 전", msg: "video_stt_failed: 자막 없음 및 오디오 스트림 추출 실패 (재시도 가능)" },
         { id: "j_9018", status: "done", order: null, title: "SQLite WAL 체크포인트 최적화", source: "web", kb: "데이터베이스", mode: "provider", age: "8분 전", msg: "적재 완료 · 엔티티 16개 연결" },
         { id: "j_9017", status: "done", order: null, title: "HTTP/3 QUIC 혼잡 제어 비교", source: "feed", kb: "네트워크", mode: "client", age: "14분 전", msg: "에이전트 제출 검증 통과 · 커밋 완료" }
@@ -1190,7 +1190,7 @@ progress.q-progress::-moz-progress-bar { background: var(--accent); border-radiu
     var groups = [
       { key: "running", title: "처리 중인 슬롯", items: listItems.filter(function (i) { return i.status === "running"; }) },
       { key: "queued", title: "대기 순서 (선입·우선 처리)", items: listItems.filter(function (i) { return i.status === "queued"; }) },
-      { key: "staged", title: "에이전트 클라이언트 대기 (원문 격리)", items: listItems.filter(function (i) { return i.status === "staged"; }) },
+      { key: "staged", title: "에이전트 플러그인 대기 (원문 격리)", items: listItems.filter(function (i) { return i.status === "staged"; }) },
       { key: "history", title: "최근 완료 · 오류", items: listItems.filter(function (i) { return i.status === "error" || i.status === "done"; }) }
     ];
 
@@ -1351,7 +1351,7 @@ progress.q-progress::-moz-progress-bar { background: var(--accent); border-radiu
       queued.forEach(function (item) {
         var li = el("li", "qb-tl-item st-" + item.status);
         var nd = el("div", "qb-tl-node mono", item.status === "queued" ? String(item.order) : "M");
-        if (item.status === "staged") nd.title = "에이전트 클라이언트(MCP) 추출 대기";
+        if (item.status === "staged") nd.title = "에이전트 플러그인(MCP) 추출 대기";
         li.appendChild(nd);
 
         var card = el("div", "qb-tl-card");
@@ -1496,7 +1496,7 @@ progress.q-progress::-moz-progress-bar { background: var(--accent); border-radiu
         det.appendChild(el("div", item.status === "error" ? "qa-err" : "qa-msg", item.msg));
         var dm = el("div", "qc-detail-meta mono");
         dm.appendChild(el("span", "", "ID: " + item.id));
-        dm.appendChild(el("span", "", "모드: " + (item.mode === "client" ? "에이전트 클라이언트" : "서버 API")));
+        dm.appendChild(el("span", "", "모드: " + (item.mode === "client" ? "에이전트 플러그인" : "서버 API")));
         det.appendChild(dm);
 
         var dActs = el("div", "qc-detail-actions");

@@ -27,6 +27,11 @@ revision = 2
 digest = "sha256:087db1cf2fc48521f48a6c5c67b135b0c6261bf2df0c5b0a99e59b0b9afc9c14"
 
 [[plugin]]
+id = "claire.naver_blog"
+revision = 1
+digest = "sha256:0b395b570173feb62e355a1fc80fe13156d471e7f64764c16751f05bdb37708c"
+
+[[plugin]]
 id = "claire.naver_clip"
 revision = 5
 digest = "sha256:824448bd0170efa648eddcada012b203f02c9df20bf876e14dac0e6322fe6381"

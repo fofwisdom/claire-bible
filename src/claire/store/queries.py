@@ -934,7 +934,7 @@ def _safe_file_name(name_or_path: Any) -> str | None:
 
 
 def latest_extraction_client(conn: sqlite3.Connection, document_id: str, kb_id: int | None = None) -> str | None:
-    """The name of the agent client that made the latest extraction of a document (``raw_response.client_name``). None when the server has no name for the client."""
+    """The name of the agent plugin that made the latest extraction of a document (``raw_response.client_name``). None when the server has no name for the client."""
     if kb_id is not None:
         row = conn.execute("SELECT raw_response FROM extractions WHERE document_id=? AND kb_id=? ORDER BY id DESC LIMIT 1", (document_id, kb_id)).fetchone()
     else:
@@ -951,10 +951,10 @@ def latest_extraction_client(conn: sqlite3.Connection, document_id: str, kb_id: 
         name = raw["client_name"]
         return name.strip() or None if isinstance(name, str) else None
     # An extraction from before the record of the name: the name comes from the OAuth client of the extraction.
-    from ..ingest.client_extraction import agent_client_name
+    from ..ingest.client_extraction import agent_plugin_name
 
     oauth_client_id = raw.get("oauth_client_id")
-    return agent_client_name(conn, oauth_client_id) if isinstance(oauth_client_id, str) else None
+    return agent_plugin_name(conn, oauth_client_id) if isinstance(oauth_client_id, str) else None
 
 
 def _document_raw_file(conn: sqlite3.Connection, document_id: str, meta: dict, kb_id: int | None = None) -> tuple[bool, str | None]:
@@ -1551,7 +1551,7 @@ def document_detail(
 
     has_raw_file, raw_file_name = _document_raw_file(conn, document_id, meta_dict, kb_id=kb_id)
     extraction_provider, extraction_model = dbm.latest_extraction_model(conn, document_id, kb_id=kb_id)
-    extraction_client = latest_extraction_client(conn, document_id, kb_id=kb_id) if extraction_provider == "agent_client" else None
+    extraction_client = latest_extraction_client(conn, document_id, kb_id=kb_id) if extraction_provider == "agent_plugin" else None
 
     if "original_requested_file" in meta_dict and meta_dict["original_requested_file"]:
         meta_dict["original_requested_file"] = _safe_file_name(meta_dict["original_requested_file"])
@@ -1638,7 +1638,7 @@ def document_detail(
         # The provider and the model of the latest extraction (ingestion or regeneration). None when the document has no extraction row.
         "extraction_provider": extraction_provider,
         "extraction_model": extraction_model,
-        # The name of the agent client of the latest extraction. None when a server provider made it or the server has no name for the client.
+        # The name of the agent plugin of the latest extraction. None when a server provider made it or the server has no name for the client.
         "extraction_client": extraction_client,
         "meta": meta_dict,
         "statement_counts": worldview_mod.document_statement_counts(conn, doc_kb_id, [document_id])[document_id],

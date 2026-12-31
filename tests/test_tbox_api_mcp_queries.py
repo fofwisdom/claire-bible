@@ -390,7 +390,7 @@ def test_federation_v3_contributions_preserve_propositions(tmp_path: Path) -> No
         }
         local_doc_id = "doc_local_p2"
         dbm.insert_document(conn, Document(id=local_doc_id, url="https://example.com/local", title="Local P2", raw_text="Mercury person Mercury implements CoreSpec", source_type="web", content_hash="h_local_p2"), kb_id=fic_kb.id)
-        dbm.log_extraction(conn, document_id=local_doc_id, provider="agent_client", model="gemini-3.8-flash", prompt_version="extract-v10", raw_response=json.dumps(local_raw), kb_id=fic_kb.id)
+        dbm.log_extraction(conn, document_id=local_doc_id, provider="agent_plugin", model="gemini-3.8-flash", prompt_version="extract-v10", raw_response=json.dumps(local_raw), kb_id=fic_kb.id)
         conn.commit()
         contributions.build_graph_from_extraction(conn, MockProvider(), s, kb_id=fic_kb.id, document_id=local_doc_id)
         merc_tool = conn.execute("SELECT id FROM entities WHERE kb_id=? AND name='Mercury' AND type='Tool'", (fic_kb.id,)).fetchone()

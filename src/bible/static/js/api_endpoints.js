@@ -25,7 +25,16 @@
     "kb.timeline": "/timeline",
     "kb.timelinePermissions": "/timeline/permissions",
     "kb.timelineMedia": "/timeline/media",
-    "kb.timelineReact": "/timeline/{post_id}/react"
+    "kb.timelineReact": "/timeline/{post_id}/react",
+    "kb.caseSynthesis": "/cases/{case_id}/synthesis",
+    "kb.caseGuardrails": "/cases/{case_id}/guardrails",
+    "kb.eventsStream": "/events/stream",
+    "kb.eventsInbox": "/events/inbox",
+    "kb.eventsAck": "/events/ack",
+    "kb.webhooks": "/webhooks",
+    "kb.webhook": "/webhooks/{webhook_id}",
+    "kb.webhookRotateSecret": "/webhooks/{webhook_id}/rotate-secret",
+    "kb.webhookDeliveries": "/webhooks/{webhook_id}/deliveries"
   });
 
   var ENDPOINTS = Object.freeze(Object.assign({

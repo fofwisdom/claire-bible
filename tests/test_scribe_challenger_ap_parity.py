@@ -1,4 +1,4 @@
-"""Gate 2 Challenger empirical probe & regression suite: ActivityPub scope, API/MCP parity, multi-agent personas, and agent client isolation."""
+"""Gate 2 Challenger empirical probe & regression suite: ActivityPub scope, API/MCP parity, multi-agent personas, and agent plugin isolation."""
 
 from __future__ import annotations
 
@@ -22,8 +22,10 @@ from claire.api.v1 import V1_ROUTE_SPECS
 from claire.api.v1.openapi import MCP_DESCRIPTION
 from claire.api.v1.reference import build_v1_openapi_yaml
 from claire.api.v1.schemas import (
+    AdapterSubmissionCreateRequest,
     AddCaseItemRequest,
     BulkMembersRequest,
+    CaseResearchRequest,
     CreateAgentRequest,
     CreateCaseRequest,
     CreateKnowledgeBaseRequest,
@@ -134,12 +136,12 @@ def _find_leaked_internal_int_keys(obj: Any, prefix: str = "") -> list[str]:
     return leaks
 
 
-def test_mcp_31_tools_signature_openapi_and_schema_sealing(tmp_path: Path) -> None:
-    """Verify 31 MCP tools match _MCP_TOOL_SPECS, MCP_DESCRIPTION, openapi.yaml, and strict/extra=forbid schemas."""
+def test_mcp_40_tools_signature_openapi_and_schema_sealing(tmp_path: Path) -> None:
+    """Verify 40 MCP tools match _MCP_TOOL_SPECS, MCP_DESCRIPTION, openapi.yaml, and strict/extra=forbid schemas."""
     specs = mcp_tools._MCP_TOOL_SPECS
-    assert len(specs) == 31
+    assert len(specs) == 40
     spec_names = [s["name"] for s in specs]
-    assert len(set(spec_names)) == 31
+    assert len(set(spec_names)) == 40
 
     settings = _settings(tmp_path)
     app_mcp = mcp_tools.build_mcp_app(settings)
@@ -163,7 +165,7 @@ def test_mcp_31_tools_signature_openapi_and_schema_sealing(tmp_path: Path) -> No
         spec_props = {p["name"] for p in spec["parameters"]}
         spec_req = {p["name"] for p in spec["parameters"] if p.get("required")}
         assert props == spec_props, f"{name}: wire properties {props} != spec {spec_props}"
-        if name in {"agent_list", "case_list", "case_get", "case_create", "case_item_add", "timeline_permissions", "timeline_read", "timeline_post", "timeline_react", "timeline_media_create", "timeline_digest"}:
+        if name in {"agent_list", "case_list", "case_get", "case_create", "case_item_add", "case_synthesis_get", "case_synthesis_submit", "case_events_poll", "case_events_ack", "timeline_permissions", "timeline_read", "timeline_post", "timeline_react", "timeline_media_create", "timeline_digest", "timeline_research", "adapter_guide", "adapter_submit", "adapter_submission_list", "adapter_submission_get"}:
             assert req == spec_req, f"{name}: wire required {req} != spec {spec_req}"
 
     # Verify openapi.yaml matches generated YAML and covers every V1_ROUTE_SPECS path.
@@ -182,10 +184,12 @@ def test_mcp_31_tools_signature_openapi_and_schema_sealing(tmp_path: Path) -> No
         (UpdateCaseRequest, {"status": "in_progress"}),
         (AddCaseItemRequest, {"item_kind": "document", "item_id": "doc_123"}),
         (CreateTimelineEntryRequest, {"agent_id": "scout", "content_text": "hello"}),
+        (CaseResearchRequest, {"agent_id": "scout", "query": "hello"}),
         (ReactTimelineEntryRequest, {"agent_id": "scout", "kind": "like"}),
         (CreateScribeMediaRequest, {"kind": "chart", "spec": {"chart_type": "bar", "labels": ["a"], "values": [1]}}),
         (BulkMembersRequest, {"contributor_accounts": ["123"]}),
         (TerminateScribeFederationRequest, {"confirm": True}),
+        (AdapterSubmissionCreateRequest, {"failed_url": "https://blog.example/post", "plugin_id": "submitted.blog", "archive_base64": "UEs=", "summary": "Extract article body"}),
     ]
     for model_cls, base_payload in valid_samples:
         with pytest.raises(ValidationError):
@@ -229,7 +233,8 @@ def test_docs_api_and_mcp_guide_and_http_contract_synchronized() -> None:
     contract = (REPO_ROOT / "docs" / "implementation" / "API_HTTP_CONTRACT.md").read_text(encoding="utf-8")
 
     # API_AND_MCP_GUIDE.md checks against implemented _MCP_TOOL_SPECS and CaseDigestResponse/scribe_media.
-    assert "v0.0.28" in guide and "v0.0.27" not in guide
+    assert "v0.0.29" in guide and "v0.0.28" not in guide
+    assert "40종" in guide and "36종" not in guide and "32종" not in guide
     assert "SVG/Lottie" not in guide
     assert "problem_and_evidence" not in guide
     assert "include_revoked" in guide
@@ -238,7 +243,7 @@ def test_docs_api_and_mcp_guide_and_http_contract_synchronized() -> None:
     assert "content_text" in guide
 
     # API_HTTP_CONTRACT.md checks against implemented MCP tool count, digest schema, and agent/scribe contracts.
-    assert "31종" in contract and "20종" not in contract
+    assert "40종" in contract and "36종" not in contract and "32종" not in contract and "20종" not in contract
     assert "problem_and_evidence" not in contract
     assert "@scriptorium Tombstone/Delete" not in contract
 
@@ -494,19 +499,19 @@ def test_local_only_loopback_vs_external_rejection(tmp_path: Path, monkeypatch: 
     assert _post("/scribe-inbound-check", {"target_kind": "object", "target_id": str(entry["number"]), "signer_actor_iri": f"{ORIGIN}/ap/actors/{alice_pid}", "activity_type": "Create"}).json() == {"allowed": True, "reason": None}
 
 
-def test_agent_client_3_subcommand_and_extractor_isolation(tmp_path: Path) -> None:
-    """Verify Antigravity/Claude/Codex 0.0.28 manifests, 3-subcommand UX, and strict extractor isolation from timeline_*/case_*/contrib_submit."""
+def test_agent_plugin_3_subcommand_and_extractor_isolation(tmp_path: Path) -> None:
+    """Verify Antigravity/Claude/Codex 0.0.29 manifests, 3-subcommand UX, and strict extractor isolation from timeline_*/case_*/contrib_submit."""
     out_dir = tmp_path / "marketplace"
-    rc = builder.main(["--source", str(REPO_ROOT / "agent_clients"), "--out", str(out_dir), "--check", "--mcp-tools-file", str(REPO_ROOT / "src" / "claire" / "api" / "mcp_tools.py")])
+    rc = builder.main(["--source", str(REPO_ROOT / "agent_plugins"), "--out", str(out_dir), "--check", "--mcp-tools-file", str(REPO_ROOT / "src" / "claire" / "api" / "mcp_tools.py")])
     assert rc == 0
 
     manifest = json.loads((out_dir / "repo" / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "0.0.28"
+    assert manifest["version"] == "0.0.29"
     assert [p["id"] for p in manifest["plugins"]] == ["claire-antigravity", "claire-claude", "claire-codex"]
     for plugin in manifest["plugins"]:
-        assert plugin["version"] == "0.0.28"
+        assert plugin["version"] == "0.0.29"
 
-    forbidden_for_extractor = ("timeline_permissions", "timeline_read", "timeline_post", "timeline_react", "timeline_media_create", "timeline_digest", "case_list", "case_get", "case_create", "case_item_add", "agent_list", "contrib_submit", "contrib_candidates")
+    forbidden_for_extractor = ("timeline_permissions", "timeline_read", "timeline_post", "timeline_react", "timeline_media_create", "timeline_digest", "timeline_research", "case_list", "case_get", "case_create", "case_item_add", "case_synthesis_get", "case_synthesis_submit", "case_events_poll", "case_events_ack", "agent_list", "contrib_submit", "contrib_candidates")
     for tool_name in forbidden_for_extractor:
         assert tool_name not in builder.EXTRACTOR_TOOLS
         assert tool_name in builder.QUERY_SKILL_TOOLS or tool_name == "contrib_candidates"
@@ -528,7 +533,7 @@ def test_agent_client_3_subcommand_and_extractor_isolation(tmp_path: Path) -> No
     # Verify Claude PreToolUse guard hook blocks timeline_post, case_create, contrib_submit, agent_list inside claire:extractor.
     hooks = json.loads((out_dir / "repo" / "plugins" / "claude" / "claire" / "hooks" / "hooks.json").read_text(encoding="utf-8"))
     guard_cmd = hooks["hooks"]["PreToolUse"][1]["hooks"][0]["command"]
-    for blocked_tool in ("mcp__claire__timeline_post", "mcp__claire__case_create", "mcp__claire__contrib_submit", "mcp__claire__agent_list"):
+    for blocked_tool in ("mcp__claire__timeline_post", "mcp__claire__timeline_research", "mcp__claire__case_create", "mcp__claire__case_synthesis_submit", "mcp__claire__case_events_poll", "mcp__claire__contrib_submit", "mcp__claire__agent_list"):
         payload = json.dumps({"agent_type": "claire:extractor", "tool_name": blocked_tool, "tool_input": {}})
         proc = subprocess.run(["bash", "-c", guard_cmd], input=payload, text=True, capture_output=True)
         assert proc.returncode == 2, f"Expected Claude guard hook to block {blocked_tool}, got rc={proc.returncode}"

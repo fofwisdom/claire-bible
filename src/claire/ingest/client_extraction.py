@@ -189,7 +189,7 @@ class ClientExtractionPayload(ExtractionContent):
     evidence: list[ClientSourceSpan] | None = None
     focus: str | None = None
     lang: str | None = None
-    model: str | None = Field(default=None, description="Exact processing LLM model identifier (for example 'gemini-3.8-flash' or 'claude-sonnet-4-6'). Never pass an OAuth client_id or 'agent_client'.")
+    model: str | None = Field(default=None, description="Exact processing LLM model identifier (for example 'gemini-3.8-flash' or 'claude-sonnet-4-6'). Never pass an OAuth client_id or 'agent_plugin'.")
     renditions: dict[str, str] = Field(default_factory=dict, description="One AsciiDoc body for each template of `rendition_prompts` of extract_read, written with that prompt (keys: the template identifiers). Exactly the requested templates; empty when extract_read gives no `rendition_prompts`.")
 
 
@@ -304,8 +304,8 @@ def resolve_oauth_client_name(conn: sqlite3.Connection, oauth_client_id: str | N
     return cid
 
 
-def agent_client_name(conn: sqlite3.Connection, oauth_client_id: str | None) -> str | None:
-    """The name that an agent client gave at its OAuth registration (for example ``Codex`` or ``Claude Code``). None when the server has no name for the client.
+def agent_plugin_name(conn: sqlite3.Connection, oauth_client_id: str | None) -> str | None:
+    """The name that an agent plugin gave at its OAuth registration (for example ``Codex`` or ``Claude Code``). None when the server has no name for the client.
 
     The item view shows this name when an extraction has no model name.
     """
@@ -338,12 +338,12 @@ RENDITION_REQUESTS_META_KEY = "rendition_requests"
 
 
 def request_client_renditions(conn: sqlite3.Connection, *, kb_id: int, document_id: str, templates: list[str]) -> None:
-    """Record the additional rendition templates (``concise``, ``academic``) of a document that waits for an agent client (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.3 rule 1). The client gets their prompts in ``extract_read`` and submits one body for each. The caller commits."""
+    """Record the additional rendition templates (``concise``, ``academic``) of a document that waits for an agent plugin (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.3 rule 1). The client gets their prompts in ``extract_read`` and submits one body for each. The caller commits."""
     if any(t not in ADDITIONAL_RENDITION_TEMPLATES for t in templates) or len(set(templates)) != len(templates):
         raise ClientExtractionError(400, "invalid_renditions", f"renditions must be distinct values of {list(ADDITIONAL_RENDITION_TEMPLATES)}.")
     row = dbm.get_document_row(conn, document_id, kb_id=kb_id)
     if row is None or (row["extraction_status"] or "extracted") != "pending":
-        raise ClientExtractionError(409, "document_not_staged", "Additional renditions of the agent client go with a staged document.")
+        raise ClientExtractionError(409, "document_not_staged", "Additional renditions of the agent plugin go with a staged document.")
     dbm.update_document_meta(conn, document_id, {RENDITION_REQUESTS_META_KEY: list(templates)}, kb_id=kb_id)
 
 
@@ -394,7 +394,7 @@ def get_extraction_spec() -> dict[str, Any]:
         "model_rules": {
             "set_active_model_when_known": True,
             "plain_model_name_only": True,
-            "forbid_values": ["claire_mcp_*", "agent_client"],
+            "forbid_values": ["claire_mcp_*", "agent_plugin", "agent_client"],
             "examples": ["gemini-3.8-flash", "claude-sonnet-4-6"],
         },
         "embedding_policy": {
@@ -512,13 +512,68 @@ def _inspect_document_claim_error(conn: sqlite3.Connection, document_id: str, *,
     return row, None
 
 
-def _finalize_stage_report(conn: sqlite3.Connection, *, report: Any, kb_id: int, title: str | None, source_type: str | None, allow_title_update: bool) -> dict[str, Any]:
+_NON_RECOVERABLE_HTTP_RE = re.compile(
+    r"\b(?:http(?:\s+error|\s+status)?\s*|status(?:\s+code)?\s*)(?:401|403|404)\b|\b(?:401|403|404)\s+(?:unauthorized|forbidden|not\s+found)\b",
+    re.IGNORECASE,
+)
+_SSRF_REFUSAL_MARKERS = ("ssrf policy violation", "ssrf", "private network", "refused address", "loopback")
+_MEDIA_STT_MARKERS = ("stt", "whisper", "transcrib", "youtube", "playlist", "caption", "audio", "video", "vlm")
+
+
+def _build_adapter_recovery(url: str, err_msg: str, *, exc: BaseException | None = None) -> dict[str, Any]:
+    """Build structured adapter recovery metadata for a failed http(s) URL staging attempt (AED9)."""
+    from .dom_outline import probe_sanitized_dom_outline
+    from .fetchers.http import BlockedAddressError
+    from .hosts import url_host
+
+    reason_only = (err_msg or "").lower().replace(url.lower(), "")
+    is_ssrf = isinstance(exc, BlockedAddressError) or any(marker in reason_only for marker in _SSRF_REFUSAL_MARKERS)
+    is_tombstoned = "tombstoned" in reason_only
+    is_non_recoverable_http = bool(_NON_RECOVERABLE_HTTP_RE.search(reason_only))
+    is_media_or_stt = any(marker in reason_only for marker in _MEDIA_STT_MARKERS)
+
+    eligible = not (is_ssrf or is_tombstoned or is_non_recoverable_http or is_media_or_stt)
+    outline: dict[str, Any] | None = None
+    if eligible:
+        try:
+            outline = probe_sanitized_dom_outline(url)
+        except BlockedAddressError:
+            eligible = False
+            outline = None
+        except Exception:  # noqa: BLE001 - outline probe failure must not hide original stage error
+            outline = None
+
+    return {
+        "eligible": eligible,
+        "failed_url": url,
+        "host": url_host(url) or "",
+        "failure_reason": err_msg,
+        "guide_tool": "adapter_guide",
+        "submit_tool": "adapter_submit",
+        "sanitized_dom_outline": outline,
+    }
+
+
+def _finalize_stage_report(
+    conn: sqlite3.Connection,
+    *,
+    report: Any,
+    kb_id: int,
+    title: str | None,
+    source_type: str | None,
+    allow_title_update: bool,
+    failed_url: str | None = None,
+    stage_exc: BaseException | None = None,
+) -> dict[str, Any]:
     """Apply optional metadata overrides after staging and format the standard stage response."""
     if report.error:
         err_msg = str(report.error)
         if "tombstoned" in err_msg and "force=True" not in err_msg:
             err_msg = f"{err_msg}. Ask the user whether to lift the tombstone and re-ingest with force=True."
-        raise ClientExtractionError(400, "stage_failed", err_msg)
+        metadata: dict[str, Any] | None = None
+        if failed_url:
+            metadata = {"adapter_recovery": _build_adapter_recovery(failed_url, err_msg, exc=stage_exc)}
+        raise ClientExtractionError(400, "stage_failed", err_msg, metadata=metadata)
 
     row = dbm.get_document_row(conn, report.document_id, kb_id=int(kb_id)) if report.document_id else None
     if row is not None and allow_title_update and (title or source_type):
@@ -585,7 +640,7 @@ def stage_source(
     data_dir: Path | None = None,
     fetch_fn: Any = None,
 ) -> dict[str, Any]:
-    """Stage full raw source content in the caller personal knowledge base with zero LLM calls. A request of an agent client never runs the server API (AED4-rev)."""
+    """Stage full raw source content in the caller personal knowledge base with zero LLM calls. A request of an agent plugin never runs the server API (AED4-rev)."""
     if not isinstance(force, bool):
         raise ClientExtractionError(400, "invalid_force", "force must be a boolean.")
     text_or_url = str(url_or_text or "").strip()
@@ -605,20 +660,54 @@ def stage_source(
             doc.content_hash = compute_content_hash(doc.raw_text)
         prefetched = doc
 
-    report = stage_raw(
-        text_or_url,
-        conn=conn,
-        fetch_fn=fetch_fn,
-        data_dir=data_dir,
-        source="mcp_stage",
-        prefetched=prefetched,
-        full_content=bool(full_content),
-        kb_id=int(kb_id),
-        settings=settings,
-        account_id=int(account_id),
-        force=force,
+    captured_exc: list[BaseException] = []
+    wrapped_fetch_fn = fetch_fn
+    if is_url:
+        def _tracking_fetch(payload: str, **kwargs: Any) -> Any:
+            from . import pipeline as pipeline_mod
+
+            base_fn = fetch_fn if fetch_fn is not None else pipeline_mod.default_fetch
+            try:
+                if kwargs:
+                    try:
+                        return base_fn(payload, **kwargs)
+                    except TypeError:
+                        return base_fn(payload)
+                return base_fn(payload)
+            except BaseException as exc:
+                captured_exc.append(exc)
+                raise
+
+        wrapped_fetch_fn = _tracking_fetch
+
+    try:
+        report = stage_raw(
+            text_or_url,
+            conn=conn,
+            fetch_fn=wrapped_fetch_fn,
+            data_dir=data_dir,
+            source="mcp_stage",
+            prefetched=prefetched,
+            full_content=bool(full_content),
+            kb_id=int(kb_id),
+            settings=settings,
+            account_id=int(account_id),
+            force=force,
+        )
+    except FetchError as exc:
+        err_msg = str(exc)
+        metadata = {"adapter_recovery": _build_adapter_recovery(text_or_url, err_msg, exc=exc)} if is_url else None
+        raise ClientExtractionError(400, "stage_failed", err_msg, metadata=metadata) from exc
+    return _finalize_stage_report(
+        conn,
+        report=report,
+        kb_id=kb_id,
+        title=title,
+        source_type=source_type,
+        allow_title_update=is_url,
+        failed_url=text_or_url if is_url else None,
+        stage_exc=captured_exc[-1] if captured_exc else None,
     )
-    return _finalize_stage_report(conn, report=report, kb_id=kb_id, title=title, source_type=source_type, allow_title_update=is_url)
 
 
 def stage_file_bytes(
@@ -744,7 +833,7 @@ def restage_existing_source(
     data_dir: Path | None = None,
     fetch_fn: Any = None,
 ) -> dict[str, Any]:
-    """Re-open an existing personal KB document for Agent Client extraction, optionally refetching its source URL."""
+    """Re-open an existing personal KB document for Agent Plugin extraction, optionally refetching its source URL."""
     doc_id = str(document_id or "").strip()
     if not doc_id:
         raise ClientExtractionError(400, "document_id_required", "document_id is required.")
@@ -840,7 +929,7 @@ def restage_existing_source(
             "content_hash": str(updated_row["content_hash"] or doc.content_hash),
             "raw_chars": int(updated_row["raw_chars"]) if updated_row["raw_chars"] is not None else raw_chars_val,
             "full_content": True,
-            "message": "Raw content refreshed; queued for Agent Client re-extraction",
+            "message": "Raw content refreshed; queued for Agent Plugin re-extraction",
         }
 
     raw_text = str(row["raw_text"] or "")
@@ -876,7 +965,7 @@ def restage_existing_source(
         "content_hash": doc_hash,
         "raw_chars": doc_chars,
         "full_content": True,
-        "message": "Existing source queued for Agent Client re-extraction",
+        "message": "Existing source queued for Agent Plugin re-extraction",
     }
 
 
@@ -1236,8 +1325,8 @@ def _validate_model(model: str | None, errors: list[dict[str, str]]) -> str | No
     stripped = str(model).strip()
     if not stripped:
         return None
-    if len(stripped) > MAX_MODEL_NAME_LEN or any(ord(ch) < 32 for ch in stripped) or _is_opaque_oauth_client_id(stripped) or stripped.lower() == "agent_client":
-        errors.append({"field": "model", "code": "model_invalid", "message": f"model must be a single-line model name (max {MAX_MODEL_NAME_LEN} chars), not an OAuth client_id or 'agent_client'."})
+    if len(stripped) > MAX_MODEL_NAME_LEN or any(ord(ch) < 32 for ch in stripped) or _is_opaque_oauth_client_id(stripped) or stripped.lower() in ("agent_plugin", "agent_client"):
+        errors.append({"field": "model", "code": "model_invalid", "message": f"model must be a single-line model name (max {MAX_MODEL_NAME_LEN} chars), not an OAuth client_id or 'agent_plugin'."})
         return None
     return stripped
 
@@ -2132,7 +2221,7 @@ def _precompute_entity_embeddings(
 
 
 def _committed_document_address(db_path: Path | str, root_settings: Any, document_id: str, kb_id: int) -> str | None:
-    """The Silvercord address of a committed document, for the report of the agent client to the user. None when the settings give no valid public address of the server or the address token cannot be made."""
+    """The Silvercord address of a committed document, for the report of the agent plugin to the user. None when the settings give no valid public address of the server or the address token cannot be made."""
     from ..collaboration.contributions import canonical_origin
     from ..store import permalinks
 
@@ -2184,12 +2273,12 @@ def submit_client_extraction(
         assert doc_row is not None
         current_lease = float(doc_row["lease_expires_at"]) if doc_row["lease_expires_at"] is not None else None
         raw_text = str(doc_row["raw_text"] or "")
-        claimed_by = str(doc_row["claimed_by_client_id"] or client_id or "agent_client")
+        claimed_by = str(doc_row["claimed_by_client_id"] or client_id or "agent_plugin")
         resolved_oauth_client = oauth_client_id or resolve_oauth_client_id(
             read_conn, account_id=account_id, credential_id=credential_id, credential_kind=credential_kind
         )
         resolved_oauth_client_name = resolve_oauth_client_name(read_conn, resolved_oauth_client)
-        recorded_client_name = agent_client_name(read_conn, resolved_oauth_client)
+        recorded_client_name = agent_plugin_name(read_conn, resolved_oauth_client)
         validated, cleaned_summary, detail_html, clean_claims, dry_plan, errors, validation_warnings = _validate_and_normalize_payload(read_conn, kb_id=int(kb_id), document_id=doc_id, raw_text=raw_text, raw_payload=payload, db_path=db_path)
         rendition_bodies: dict[str, str] = {}
         renditions_stale = False
@@ -2232,7 +2321,7 @@ def submit_client_extraction(
         return fail_res
 
     cleaned_model = (validated.model or "").strip() or None
-    notification_agent = resolved_oauth_client_name or (claimed_by if not _is_opaque_oauth_client_id(claimed_by) else "agent_client")
+    notification_agent = resolved_oauth_client_name or (claimed_by if not _is_opaque_oauth_client_id(claimed_by) else "agent_plugin")
 
     cleaned_detail = sanitize_rendered_detail(remove_leading_original_link(validated.detail.strip()), format="adoc").strip()
     # The dry run and the commit both compute the embeddings (`C2`: no fallback): the dry run runs the store of the commit (owner decision `PO8`), and the resolver needs the vectors to find the candidates.
@@ -2311,7 +2400,7 @@ def submit_client_extraction(
         "permalink_url": _committed_document_address(db_path, root_settings, doc_id, int(kb_id)),
         "kb_id": int(kb_id),
         "extraction_status": "extracted",
-        "extraction_origin": "agent_client",
+        "extraction_origin": "agent_plugin",
         "client_id": claimed_by,
         "oauth_client_id": resolved_oauth_client,
         "client_name": recorded_client_name,
@@ -2407,7 +2496,7 @@ def _run_store_transaction(atomic_conn: _AtomicConnection, inputs: _StoreInputs,
     # The side effects of a new body, as `set_document_detail` of the API path makes them (`D23`).
     dbm.mark_document_detail_changed(atomic_conn, doc_id, kb_id=kb_id)
     # The body is the 대표 정리본 of the template standard (Section 5.1 rule 4); the other bodies are the requested renditions.
-    lineage = {"provider": "agent_client", "model": inputs.cleaned_model or ""}
+    lineage = {"provider": "agent_plugin", "model": inputs.cleaned_model or ""}
     renditions_store.record_primary(atomic_conn, doc_id, kb_id, lineage=lineage, now=commit_ts)
     for template, body in inputs.rendition_bodies.items():
         renditions_store.store_additional(atomic_conn, doc_id, kb_id, template=template, detail=body, lineage=lineage, now=commit_ts)
@@ -2428,7 +2517,7 @@ def _run_store_transaction(atomic_conn: _AtomicConnection, inputs: _StoreInputs,
         "key_claims": inputs.clean_claims,
         "entities": [ee.model_dump() for ee in validated.entities],
         "relations": [rr.model_dump() for rr in validated.relations],
-        "extraction_origin": "agent_client",
+        "extraction_origin": "agent_plugin",
         "client_id": inputs.claimed_by,
         "oauth_client_id": inputs.oauth_client_id,
         "client_name": inputs.client_name,
@@ -2440,7 +2529,7 @@ def _run_store_transaction(atomic_conn: _AtomicConnection, inputs: _StoreInputs,
         "expected_content_hash": inputs.expected_content_hash,
     }
     doc_ref = document_ref(atomic_conn, doc_id, kb_id=kb_id)
-    dbm.log_extraction(atomic_conn, document_id=doc_id, provider="agent_client", model=inputs.cleaned_model or "", prompt_version=PROMPT_VERSION, raw_response=json.dumps(raw_response, ensure_ascii=False), kb_id=kb_id)
+    dbm.log_extraction(atomic_conn, document_id=doc_id, provider="agent_plugin", model=inputs.cleaned_model or "", prompt_version=PROMPT_VERSION, raw_response=json.dumps(raw_response, ensure_ascii=False), kb_id=kb_id)
     ext_row = atomic_conn.execute("SELECT id FROM extractions WHERE document_id=? AND kb_id=? ORDER BY id DESC LIMIT 1", (doc_id, kb_id)).fetchone()
     ext_id = int(ext_row[0]) if ext_row is not None else None
 
@@ -2471,7 +2560,7 @@ def _run_store_transaction(atomic_conn: _AtomicConnection, inputs: _StoreInputs,
     classify_watch = agent_watch_gate(staged_inbox=inbox_row is not None, inbox_source=inbox_row["source"] if inbox_row is not None else None, partial=bool(partial_row is not None and partial_row[0]), renditions_stale=inputs.renditions_stale)
 
     client_provenance = {
-        "extraction_origin": "agent_client",
+        "extraction_origin": "agent_plugin",
         "client_id": inputs.claimed_by,
         "oauth_client_id": inputs.oauth_client_id,
         "client_name": inputs.client_name,
@@ -2486,7 +2575,7 @@ def _run_store_transaction(atomic_conn: _AtomicConnection, inputs: _StoreInputs,
 
     def _finalize_provenance(store: es.StoreReport) -> tuple[dict[str, Any], tuple[str, ...]]:
         """The provenance keys of the agent path with the use of the judgement answers (interpretation 14); the keys of the API path go (`D9`, `D18`)."""
-        return {"extraction_origin": "agent_client", "client_extraction": {**client_provenance, "judgements": judgement_summary(store)}}, es.API_PROVENANCE_META_KEYS
+        return {"extraction_origin": "agent_plugin", "client_extraction": {**client_provenance, "judgements": judgement_summary(store)}}, es.API_PROVENANCE_META_KEYS
 
     # `is_revision`: the document row exists before the commit (the stage made it), as in the dedup rule of the API path (`D8`). The `simulate` mode runs no hooks and has no hook database.
     provenance = es.ExtractionProvenance(path="agent", extraction_id=ext_id, inbox_id=int(inbox_row["id"]) if inbox_row is not None else None, is_revision=True, graph_only=False, classify_watch=classify_watch, settings=inputs.settings, recorded_at=commit_ts, meta_finalizer=_finalize_provenance, cancel_check=None, on_progress=None, hook_db_path=Path(inputs.db_path) if mode == "atomic" else None)
@@ -2552,7 +2641,7 @@ def _simulated_dry_run(inputs: _StoreInputs, *, validation_warnings: list[dict[s
 
     warnings: list[dict[str, str]] = list(validation_warnings)
     if inputs.cleaned_model is None:
-        warnings.append({"field": "model", "code": "model_missing", "message": "model was omitted; set payload.model to the active processing LLM model name (for example 'gemini-3.8-flash' or 'claude-sonnet-4-6') when known. Without a model, the document shows the name of the agent client."})
+        warnings.append({"field": "model", "code": "model_missing", "message": "model was omitted; set payload.model to the active processing LLM model name (for example 'gemini-3.8-flash' or 'claude-sonnet-4-6') when known. Without a model, the document shows the name of the agent plugin."})
     warnings.extend(_reference_not_used_warnings(plan, report))
     for request_id in report.unused:
         warnings.append({"field": f"judgements.{request_id}", "code": "agent_unused", "message": f"The run with this payload does not ask the request {request_id!r}; its answer has no effect. An earlier answer can change the later requests."})

@@ -15,12 +15,14 @@ MANIFEST_VERSIONS: tuple[int, ...] = (1,)
 TYPE_INGEST_ADAPTER = "ingest_adapter"
 PLUGIN_TYPES: tuple[str, ...] = (TYPE_INGEST_ADAPTER,)
 
-# The publisher of project plugins (§6.1 rule 1).
+# The publisher of project plugins (§6.1 rule 1) and the reserved publisher of agent-submitted plugins.
 PROJECT_PUBLISHER = "claire"
+SUBMITTED_PUBLISHER = "submitted"
 
-# Origins (§6.5): the project plugin folder or the plugin folder of the server administrator.
+# Origins (§6.5): the project plugin folder, the administrator plugin folder, or the submitted plugin folder.
 ORIGIN_PROJECT = "project"
 ORIGIN_PLUGIN_FOLDER = "plugin_folder"
+ORIGIN_SUBMITTED = "submitted"
 
 # States (§8.1), in the order of the checks.
 STATE_INVALID = "invalid"
@@ -55,6 +57,7 @@ __all__ = [
     "MANIFEST_VERSIONS",
     "ORIGIN_PLUGIN_FOLDER",
     "ORIGIN_PROJECT",
+    "ORIGIN_SUBMITTED",
     "PLUGIN_API_LEVELS",
     "PLUGIN_TYPES",
     "PROJECT_PUBLISHER",
@@ -71,5 +74,6 @@ __all__ = [
     "STATE_REMOVED",
     "STATE_UNLOCKED",
     "STATES",
+    "SUBMITTED_PUBLISHER",
     "TYPE_INGEST_ADAPTER",
 ]

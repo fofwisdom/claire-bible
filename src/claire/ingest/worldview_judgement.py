@@ -52,7 +52,7 @@ STATUS_JUDGED = "judged"  # The provider judged each not-judged unit.
 STATUS_PARTLY_JUDGED = "partly_judged"  # The provider judged some units; the others stay not judged (``not_judged``).
 STATUS_ALREADY_JUDGED = "already_judged"  # The latest extraction is judged, and the graph rows of the document have its judgement: no provider call, no change.
 STATUS_GRAPH_UPDATED = "graph_updated"  # The latest extraction is judged; graph rows that were not judged got its judgement. No provider call.
-STATUS_NOT_EXTRACTED = "not_extracted"  # The document has no stored extraction, or waits for an agent client. A regeneration makes an extraction.
+STATUS_NOT_EXTRACTED = "not_extracted"  # The document has no stored extraction, or waits for an agent plugin. A regeneration makes an extraction.
 STATUS_EXTRACTION_UNREADABLE = "extraction_unreadable"  # The stored extraction is not a JSON object with lists of entity and relation objects. A regeneration replaces it.
 STATUS_CHANGED = "changed"  # A new extraction of the document came during the provider call: nothing is stored. A new run judges the new extraction.
 STATUS_FAILED = "failed"  # The provider call or the answer failed: nothing is stored (``error``).
@@ -553,7 +553,7 @@ def judge_document(conn: sqlite3.Connection, *, kb_id: int, document_id: str, pr
     result = DocumentJudgementResult(document_id=document_id)
     if (doc_row["extraction_status"] or "extracted") == "pending":
         result.status = STATUS_NOT_EXTRACTED
-        result.error = "the document waits for an agent client"
+        result.error = "the document waits for an agent plugin"
         return result
     ext = _latest_extraction(conn, kb_id, document_id)
     if ext is None or not str(ext["raw_response"] or "").strip():
@@ -630,7 +630,7 @@ def judge_document(conn: sqlite3.Connection, *, kb_id: int, document_id: str, pr
 
 
 def list_unjudged_documents(conn: sqlite3.Connection, kb_id: int) -> list[str]:
-    """The documents of a personal knowledge base that need a judgement, oldest first: a document with a minimum of one evidence row without a worldview for an asserted proposition, or whose latest extraction has a unit without a worldview. A document that waits for an agent client is not in the list. Cross-linked and inferred propositions are not units of an extraction (their evidence rows have no judgement of the document), thus they do not put a document in the list."""
+    """The documents of a personal knowledge base that need a judgement, oldest first: a document with a minimum of one evidence row without a worldview for an asserted proposition, or whose latest extraction has a unit without a worldview. A document that waits for an agent plugin is not in the list. Cross-linked and inferred propositions are not units of an extraction (their evidence rows have no judgement of the document), thus they do not put a document in the list."""
     require_personal_kb(conn, kb_id)
     out: dict[str, None] = {}
     rows = conn.execute(

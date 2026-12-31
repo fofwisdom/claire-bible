@@ -56,14 +56,17 @@ from .provider import (
     ExtractionResult,
     FollowSelection,
     MergeCandidate,
+    PluginSecurityReview,
     RelationCandidate,
     RelationJudgement,
     ResearchJudgement,
     WatchClassification,
     WorldviewJudgement,
     WorldviewJudgementRequest,
+    build_plugin_review_prompt,
     emit_progress,
     parse_worldview_judgement,
+    plugin_security_review_json_schema,
     worldview_judgement_json_schema,
 )
 
@@ -1037,6 +1040,39 @@ class GeminiProvider:
         if payload_text.startswith("```"):
             payload_text = re.sub(r"^```(?:json)?", "", payload_text).strip().rstrip("`").strip()
         return DocumentMergeJudgement.model_validate_json(payload_text)
+
+    def review_plugin_submission(
+        self,
+        *,
+        plugin_id: str,
+        failed_url: str,
+        manifest_toml: str,
+        files: dict[str, str],
+    ) -> PluginSecurityReview:
+        """Audit an untrusted submitted ingest adapter plugin using strict JSON schema output."""
+        system_prompt, user_prompt = build_plugin_review_prompt(
+            plugin_id=plugin_id,
+            failed_url=failed_url,
+            manifest_toml=manifest_toml,
+            files=files,
+        )
+        response_format = {
+            "type": "text",
+            "mime_type": "application/json",
+            "schema": plugin_security_review_json_schema(),
+        }
+        interaction = self._call(lambda: self.client.interactions.create(
+            model=self._api_model(),
+            input=user_prompt,
+            system_instruction=system_prompt,
+            response_format=response_format,
+            generation_config=self._task_generation_config({"temperature": 0.0}),
+            store=False,
+        ))
+        raw_text = _extract_output_text(interaction).strip()
+        if raw_text.startswith("```"):
+            raw_text = re.sub(r"^```(?:json)?", "", raw_text).strip().rstrip("`").strip()
+        return PluginSecurityReview.model_validate_json(raw_text)
 
 
 def _images_block(images: list[dict]) -> str:

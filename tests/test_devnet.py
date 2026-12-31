@@ -411,7 +411,7 @@ def actor_of(session: Session) -> str:
 
 
 def add_document(session: Session, title: str, entities: list[str], *, url: str | None = None) -> str:
-    """One document of the personal knowledge base with these entities, through the path of the agent client (stage, claim, submit): the test gives the extraction, as an agent does. With ``url`` the server fetches the page (a web document); else the document is a pasted text."""
+    """One document of the personal knowledge base with these entities, through the path of the agent plugin (stage, claim, submit): the test gives the extraction, as an agent does. With ``url`` the server fetches the page (a web document); else the document is a pasted text."""
     text = f"{title}. " + " ".join(f"{name} is a city of Korea." for name in entities)
     staged = session.ok("POST", "/api/v1/extraction/stage", {"url_or_text": url or text, "title": title})
     document = staged["document_id"]

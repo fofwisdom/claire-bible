@@ -1378,7 +1378,7 @@ async def _handle_authorize(request: Request) -> Response:
             account_id=authed_acc.id,
             scope_parser=_scope_parser(api),
         )
-        # The notice is the notice of an agent client with write access to the knowledge bases; an application of the Mastodon-compatible client API has no such access.
+        # The notice is the notice of an agent plugin with write access to the knowledge bases; an application of the Mastodon-compatible client API has no such access.
         if api == "mcp" and "write" in scope.split():
             await _maybe_notify_write_grant(request, conn, authed_acc.id, client_name)
     finally:

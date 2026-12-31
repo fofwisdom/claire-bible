@@ -1105,13 +1105,13 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     }
   });
 
-  test('T2-F5-02: submit rejects model=agent_client, model=claire_mcp_123, or extra unknown field with 422', async ({ request }) => {
+  test('T2-F5-02: submit rejects model=agent_plugin, model=claire_mcp_123, or extra unknown field with 422', async ({ request }) => {
     const token = srv.manifest.accounts.mod.oauth_write;
     const staged = await srv.stageClaimRead(request, token, { title: 'Model Rule Check', text: 'Checking strict model validation rules.' });
     expect(staged.stageStatus).toBe(200);
 
     for (const badPayload of [
-      { ...buildValidPayload('Model Rule Check', 'Checking strict model validation rules.'), model: 'agent_client' },
+      { ...buildValidPayload('Model Rule Check', 'Checking strict model validation rules.'), model: 'agent_plugin' },
       { ...buildValidPayload('Model Rule Check', 'Checking strict model validation rules.'), model: 'claire_mcp_123' },
       { ...buildValidPayload('Model Rule Check', 'Checking strict model validation rules.'), worldview: 'real' },
     ]) {
@@ -1151,13 +1151,13 @@ test.describe.serial('Phase 1: Worldview Isolation, Firewall, same_as vs based_o
     expect(report.verdict).toBe('held_fictional_web_grounding');
   });
 
-  test('T2-F5-04: OAuth 2.1 agent client POST /api/v1/kbs/personal/ingest with extraction_mode=provider returns 403 agent_client_provider_refused', async ({ request }) => {
+  test('T2-F5-04: OAuth 2.1 agent plugin POST /api/v1/kbs/personal/ingest with extraction_mode=provider returns 403 agent_plugin_provider_refused', async ({ request }) => {
     const res = await request.post(`${srv.origin}/api/v1/kbs/personal/ingest`, {
       headers: { Authorization: `Bearer ${srv.manifest.accounts.mod.oauth_write}`, 'Content-Type': 'application/json' },
       data: { payload: 'https://example.com/some-url', extraction_mode: 'provider', renditions: [] },
     });
     expect(res.status()).toBe(403);
-    expect((await res.json()).error.code).toBe('agent_client_provider_refused');
+    expect((await res.json()).error.code).toBe('agent_plugin_provider_refused');
   });
 
   test('T2-F5-05: unknown bundle token returns 404 and ambiguous v4 bundle import without target KB fails cleanly', async ({ request }) => {

@@ -16,6 +16,7 @@ from ..store.plugins import PluginRecords
 from . import (
     ORIGIN_PLUGIN_FOLDER,
     ORIGIN_PROJECT,
+    ORIGIN_SUBMITTED,
     PLUGIN_API_LEVELS,
     PLUGIN_TYPES,
     PROJECT_PUBLISHER,
@@ -29,6 +30,7 @@ from . import (
     STATE_OVERLAP,
     STATE_REMOVED,
     STATE_UNLOCKED,
+    SUBMITTED_PUBLISHER,
 )
 from .files import PluginFileError, folder_digest
 from .importcheck import check_folder
@@ -136,8 +138,8 @@ def _scan_root(root: Path, origin: str, out: Discovery, *, check_owner: bool) ->
                 item.problem = f"the type {m.type!r} is not the type folder {type_dir.name!r}"
 
 
-def discover(project_folder: Path, plugin_folder: Path) -> Discovery:
-    """Read both folders. No import."""
+def discover(project_folder: Path, plugin_folder: Path, submitted_folder: Path | None = None) -> Discovery:
+    """Read configured plugin folders. No import."""
     out = Discovery()
     try:
         lock = read_lock(project_folder)
@@ -146,8 +148,11 @@ def discover(project_folder: Path, plugin_folder: Path) -> Discovery:
         out.lock_problem = str(exc)
     _scan_root(project_folder, ORIGIN_PROJECT, out, check_owner=False)
     _scan_root(plugin_folder, ORIGIN_PLUGIN_FOLDER, out, check_owner=True)
+    if submitted_folder is not None:
+        _scan_root(submitted_folder, ORIGIN_SUBMITTED, out, check_owner=False)
 
     project_ids = {p.id for p in out.plugins if p.origin == ORIGIN_PROJECT}
+    plugin_folder_ids = {p.id for p in out.plugins if p.origin == ORIGIN_PLUGIN_FOLDER}
     for item in out.plugins:
         if item.problem or item.manifest is None:
             continue
@@ -161,15 +166,30 @@ def discover(project_folder: Path, plugin_folder: Path) -> Discovery:
                 item.problem = "the project plugin is not in project.lock"
             else:
                 item.lock_item = lock[item.manifest.id]
+        elif item.origin == ORIGIN_SUBMITTED:
+            if publisher != SUBMITTED_PUBLISHER:
+                item.problem = f"the submitted plugin folder holds only the publisher {SUBMITTED_PUBLISHER!r}"
+            elif item.manifest.id in project_ids:
+                item.problem = "a project plugin has the same id"
+            elif item.manifest.id in plugin_folder_ids:
+                item.problem = "an administrator plugin folder plugin has the same id"
         else:
             if publisher == PROJECT_PUBLISHER:
                 item.problem = f"the publisher {PROJECT_PUBLISHER!r} is reserved for project plugins"
+            elif publisher == SUBMITTED_PUBLISHER:
+                item.problem = f"the publisher {SUBMITTED_PUBLISHER!r} is reserved for submitted plugins"
             elif item.manifest.id in project_ids:
                 item.problem = "a project plugin has the same id"
         if item.problem is None:
             findings = check_folder(item.path, network_modules=item.manifest.permissions.network_modules, executables=item.manifest.permissions.executables)
             if findings:
                 item.problem = "import check: " + "; ".join(f.text() for f in findings[:5])
+        if item.problem is None and item.origin == ORIGIN_SUBMITTED:
+            from .submitted_guard import check_submitted_folder
+
+            guard_findings = check_submitted_folder(item.path, item.manifest)
+            if guard_findings:
+                item.problem = "submitted guard: " + "; ".join(guard_findings[:5])
     return out
 
 
@@ -284,7 +304,7 @@ def compute_states(discovery: Discovery, records: PluginRecords | None) -> list[
         if not record.enabled:
             status.state = STATE_DISABLED
             continue
-        if item.origin == ORIGIN_PLUGIN_FOLDER and record.approved_digest != item.digest:
+        if item.origin in (ORIGIN_PLUGIN_FOLDER, ORIGIN_SUBMITTED) and record.approved_digest != item.digest:
             status.state, status.reason = STATE_CHANGED, "the files changed after the approval; approve the new digest"
             continue
         status.state = STATE_ENABLED

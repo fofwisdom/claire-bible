@@ -2,7 +2,7 @@
 
 - **Status**: Implemented (units PL0 to PL4). Design principles only. Current behavior: [`INGESTION.md`](../implementation/INGESTION.md) §2.2 (registry, plugin host, manifest, states, overlap, records, project plugins, security controls), [`COMMANDS.md`](../implementation/COMMANDS.md) §3.19 (`claire plugin`), [`ACCOUNTS.md`](../implementation/ACCOUNTS.md) §5.9 and [`API_HTTP_CONTRACT.md`](../implementation/API_HTTP_CONTRACT.md) §2.2 (`/admin/plugins`, `/api/admin/plugins`), [`ENVIRONMENT_VARIABLES.md`](../implementation/ENVIRONMENT_VARIABLES.md) (`CLAIRE_PLUGINS_DIR`, `CB_PLUGINS_DIR`), [`GLOSSARY.md`](../implementation/GLOSSARY.md) §3 (terms), [`IMPLEMENTATION_STATUS.md`](../implementation/IMPLEMENTATION_STATUS.md) §4.1 item 2 (limits).
 - **Date**: 2026-11-18 · revisions 2 to 7 on 2026-11-19 · implemented and condensed 2026-11-19
-- **Related**: [`FETCHER_CONTRIBUTION_AND_ONPREMISE_NETWORK_DESIGN.md`](FETCHER_CONTRIBUTION_AND_ONPREMISE_NETWORK_DESIGN.md) (its decisions 1 to 7 stay in force), [`VIDEO_PRESENTATION_BUNDLE_INGESTION_DESIGN.md`](VIDEO_PRESENTATION_BUNDLE_INGESTION_DESIGN.md), [`I18N_DESIGN.md`](I18N_DESIGN.md)
+- **Related**: [`FETCHER_CONTRIBUTION_AND_ONPREMISE_NETWORK_DESIGN.md`](FETCHER_CONTRIBUTION_AND_ONPREMISE_NETWORK_DESIGN.md) (its decisions 1 to 7 stay in force), [`AGENT_SUBMITTED_INGEST_ADAPTER_DESIGN.md`](AGENT_SUBMITTED_INGEST_ADAPTER_DESIGN.md) (evolves PL-D9 and PL-D15 with `ORIGIN_SUBMITTED`), [`VIDEO_PRESENTATION_BUNDLE_INGESTION_DESIGN.md`](VIDEO_PRESENTATION_BUNDLE_INGESTION_DESIGN.md), [`I18N_DESIGN.md`](I18N_DESIGN.md)
 
 ## Source of each item
 
@@ -46,6 +46,8 @@ Site code and general code were in one package. A contributor who added one site
 | PL-D15 | **The plugin folder is outside the data folder (O8)** and is a read-only mount in the container; the image gives the process user only the data folder and the vault. | The data folder holds what the server writes; plugin code is a customization that the process must not change. |
 | PL-D16 | **One frozen source type of a plugin in the core:** `youtube` of stored documents. New media plugins use `video`; other plugin values are opaque to the core. | Stored rows keep their values; core branches stay on core types. |
 | PL-D17 | **A plugin failure stays local.** An import error, a registration mismatch, or an entry exception changes only the state or the count of that plugin; a process never stops for a plugin. | Operator rule: no manual action at start. |
+
+*Evolution of PL-D9 and PL-D15 (`ORIGIN_SUBMITTED`, 2027-01-01)*: [`AGENT_SUBMITTED_INGEST_ADAPTER_DESIGN.md`](AGENT_SUBMITTED_INGEST_ADAPTER_DESIGN.md) adds a third origin, `ORIGIN_SUBMITTED` (`"submitted"`), stored under `<data_dir>/submitted_plugins/ingest_adapter/<plugin_id>/` with the reserved publisher namespace `submitted.<slug>`. `ORIGIN_PROJECT` (`plugins/`) and `ORIGIN_PLUGIN_FOLDER` (`var/plugins`, mounted read-only outside `<data_dir>`) keep their boundaries unchanged, `auto_enable_new` stays limited to `ORIGIN_PLUGIN_FOLDER`, and no origin can shadow another.
 
 ## Rules for code contribution (O5)
 

@@ -11,7 +11,7 @@
     return true;
   })();
   var EXTRACTION_MODES = ["provider", "client"];
-  var EXTRACTION_LABELS = { provider: "Ingest now with the API", client: "Wait for the agent client" };
+  var EXTRACTION_LABELS = { provider: "Ingest now with the API", client: "Wait for the agent plugin" };
   var EFFORT_LABELS = { none: "None", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Very high", max: "Maximum" };
 
   function byId(id) { return document.getElementById(id); }
@@ -96,7 +96,7 @@
     }
   }
 
-  // The extraction modes of the account in the display order (``extraction_modes`` of GET stats, AED4-rev): the API first and checked when the account has one, then the queue of the agent client. Without an API the grid has only the queue and shows the hint.
+  // The extraction modes of the account in the display order (``extraction_modes`` of GET stats, AED4-rev): the API first and checked when the account has one, then the queue of the agent plugin. Without an API the grid has only the queue and shows the hint.
   function renderExtractionGrid(grid, modes, keepSelection) {
     if (!grid) return;
     var prefix = grid.getAttribute("data-extraction-prefix") || "ingextraction";
@@ -125,7 +125,7 @@
     syncApiOnly(grid);
   }
 
-  // The queue of the agent client makes the effort of the same form inactive: the server keeps the full source and calls no LLM.
+  // The queue of the agent plugin makes the effort of the same form inactive: the server keeps the full source and calls no LLM.
   function syncApiOnly(grid) {
     var form = grid && grid.closest ? grid.closest("form") : null;
     if (!form) return;

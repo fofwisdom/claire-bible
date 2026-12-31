@@ -614,7 +614,7 @@ class IngestService:
         return f"테마 #{self.kb_id}"
 
     def available_extraction_modes(self) -> list[str]:
-        """The extraction modes of the account of this service, in the display order: the API first when the account has one, then the agent client queue (``extraction_mode.py``)."""
+        """The extraction modes of the account of this service, in the display order: the API first when the account has one, then the agent plugin queue (``extraction_mode.py``)."""
         return available_extraction_modes(self.s, ctx=getattr(self, "provider_context", None), provider_error=getattr(self, "provider_error", None))
 
     def resolve_extraction_mode(self, extraction_mode: str | None) -> str:
@@ -642,7 +642,7 @@ class IngestService:
         extraction_mode: str | None = None,
         requested_renditions: list[str] | None = None,
     ) -> IngestReport:
-        """Ingest one item. ``extraction_mode="client"`` stages the raw content for an agent client with zero server LLM calls; ``None`` takes the default mode of the account."""
+        """Ingest one item. ``extraction_mode="client"`` stages the raw content for an agent plugin with zero server LLM calls; ``None`` takes the default mode of the account."""
         tlabel = self.get_theme_label()
         mode = self.resolve_extraction_mode(extraction_mode)
         client_staging = mode == "client"
@@ -699,7 +699,7 @@ class IngestService:
                 and not source.startswith(("expand:", "recover", "replay", "refresh")))
         fmt = format or "adoc"
         tid = self.kb_id
-        # The server reads a local file only for the inbound file that it kept itself (``file_ref``, inside ``data_dir/raw``); any other payload goes through the network-safe router. A ``file`` row without a kept file (a local file of the operator CLI, or an agent client upload) has no source that the server can read again.
+        # The server reads a local file only for the inbound file that it kept itself (``file_ref``, inside ``data_dir/raw``); any other payload goes through the network-safe router. A ``file`` row without a kept file (a local file of the operator CLI, or an agent plugin upload) has no source that the server can read again.
         kept_fetch = None
         if prefetched is None and file_ref and payload.strip() == str(file_ref).strip():
             kept_fetch = kept_file_fetcher(self.s.data_dir, file_ref)
@@ -1310,9 +1310,9 @@ class IngestService:
                 conn.commit()
                 raise LookupError(doc_id)
             if (row["extraction_status"] or "extracted") == "pending":
-                rj_store.mark_error(conn, job.id, "the document waits for an agent client")
+                rj_store.mark_error(conn, job.id, "the document waits for an agent plugin")
                 conn.commit()
-                raise ValueError("the document waits for an agent client")
+                raise ValueError("the document waits for an agent plugin")
             have = {r.template for r in renditions_store.list_renditions(conn, doc_id, self.kb_id)}
             if job.template in have:
                 rj_store.mark_done(conn, job.id)
@@ -1387,7 +1387,7 @@ class IngestService:
     ) -> list[dict[str, str]]:
         """Make the renditions of ``templates`` that the document does not have, with the server API, from its stored raw text (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.3 rules 1 to 3). Each template is ``concise`` or ``academic``; the 대표 정리본 comes from the ingest.
 
-        One item for each template, in the given order: ``{"template", "state", "error"}``; ``state`` is ``made``, ``existing`` (the document had it), or ``failed``. ``LookupError`` for an unknown document; ``ValueError`` for a template outside the set and for a document that waits for an agent client.
+        One item for each template, in the given order: ``{"template", "state", "error"}``; ``state`` is ``made``, ``existing`` (the document had it), or ``failed``. ``LookupError`` for an unknown document; ``ValueError`` for a template outside the set and for a document that waits for an agent plugin.
         """
         from ..extract.rendition_templates import ADDITIONAL_RENDITION_TEMPLATES
         from ..store import document_renditions as renditions_store
@@ -1405,7 +1405,7 @@ class IngestService:
             if row is None or doc is None:
                 raise LookupError(document_id)
             if (row["extraction_status"] or "extracted") == "pending":
-                raise ValueError("the document waits for an agent client")
+                raise ValueError("the document waits for an agent plugin")
             have = {r.template for r in renditions_store.list_renditions(conn, document_id, self.kb_id)}
             for template in templates:
                 if template in have:

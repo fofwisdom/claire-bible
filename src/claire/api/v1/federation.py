@@ -30,7 +30,7 @@ from ._context import (
     read_optional_v1_json_dict,
     read_v1_json,
     read_v1_json_dict,
-    refuse_server_api_for_agent_client,
+    refuse_server_api_for_agent_plugin,
     resolve_personal_kb_context,
 )
 from .errors import V1Error, not_found_error, v1_endpoint
@@ -546,7 +546,7 @@ def build_federation_handlers(ctx: V1Context) -> dict[str, Any]:
         except ValueError as exc:
             raise V1Error(400, "invalid_extraction_mode", "extraction_mode must be 'provider' or 'client'") from exc
         req = FeedItemIngestRequest.model_validate(raw_body)
-        await refuse_server_api_for_agent_client(ctx, request)
+        await refuse_server_api_for_agent_plugin(ctx, request)
         kb, _, kb_svc = resolve_personal_kb_context(ctx, request)
 
         def _load_item() -> Any:

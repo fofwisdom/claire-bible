@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import ORIGIN_PROJECT, STATE_ENABLED, STATE_FAILED, STATE_INVALID, STATE_NEW, TYPE_INGEST_ADAPTER
+from . import ORIGIN_PLUGIN_FOLDER, ORIGIN_PROJECT, ORIGIN_SUBMITTED, STATE_ENABLED, STATE_FAILED, STATE_INVALID, STATE_NEW, TYPE_INGEST_ADAPTER
 from .context import PluginCommand, PluginContext, RegisteredEntry
 from .discovery import PluginStatus, compute_states, discover
 from .manifest import python_name
@@ -44,6 +44,15 @@ def plugin_folder(settings: Any = None) -> Path:
 
         settings = get_settings()
     return Path(settings.plugins_dir)
+
+
+def submitted_plugin_folder(settings: Any = None) -> Path:
+    """``<data_dir>/submitted_plugins``."""
+    if settings is None:
+        from ..core.config import get_settings
+
+        settings = get_settings()
+    return Path(settings.data_dir) / "submitted_plugins"
 
 
 def server_db_file(settings: Any = None) -> Path:
@@ -73,6 +82,9 @@ class Snapshot:
     initialized: bool
     restart_needed: list[str] = field(default_factory=list)
     auto_enable_new: bool = False
+    agent_adapter_submission_policy: str = "members"
+    auto_review_submitted_adapters: bool = False
+    auto_activate_reviewed_adapters: bool = False
 
     def status(self, plugin_id: str) -> PluginStatus | None:
         for status in self.statuses:
@@ -87,6 +99,7 @@ def auto_enable_candidates(statuses: list[PluginStatus]) -> list[tuple[str, int,
         (s.id, s.manifest.revision, s.digest)
         for s in statuses
         if s.state == STATE_NEW
+        and s.origin in (ORIGIN_PROJECT, ORIGIN_PLUGIN_FOLDER)
         and s.plugin_type == TYPE_INGEST_ADAPTER
         and not s.overlap_group
         and s.manifest is not None
@@ -149,7 +162,11 @@ def import_plugin(status: PluginStatus, *, fresh: bool = False) -> tuple[str, An
     type_package = f"{PACKAGE_ROOT}.{manifest.type}"
     _ensure_namespace(PACKAGE_ROOT)
     _ensure_namespace(type_package)
-    package_name = f"{type_package}.{python_name(manifest.id)}"
+    py_name = python_name(manifest.id)
+    if status.origin == ORIGIN_SUBMITTED and status.digest:
+        short_hex = status.digest.removeprefix("sha256:")[:8]
+        py_name = f"{py_name}_{short_hex}"
+    package_name = f"{type_package}.{py_name}"
     init = status.path / "__init__.py"
     existing = sys.modules.get(package_name)
     if not fresh and existing is not None and getattr(existing, "__file__", None) == str(init):
@@ -165,7 +182,7 @@ def import_plugin(status: PluginStatus, *, fresh: bool = False) -> tuple[str, An
         raise ImportError(f"cannot make an import spec for {status.path}")
     package = importlib.util.module_from_spec(spec)
     sys.modules[package_name] = package
-    setattr(sys.modules[type_package], python_name(manifest.id), package)
+    setattr(sys.modules[type_package], py_name, package)
     spec.loader.exec_module(package)
     module = importlib.import_module(f"{package_name}.{manifest.entry_module}")
     function = getattr(module, manifest.entry_function, None)
@@ -198,7 +215,7 @@ class PluginRuntime:
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._snapshot: Snapshot | None = None
-        self._snapshot_key: tuple[str, str, str] | None = None
+        self._snapshot_key: tuple[str, str, str, str] | None = None
         self._taken_at = 0.0
         self._loaded: dict[str, LoadedPlugin] = {}
         self._failed: dict[str, tuple[str, str]] = {}  # id -> (digest, error text)
@@ -228,11 +245,12 @@ class PluginRuntime:
         with self._lock:
             project = project_plugin_folder()
             folder = plugin_folder(settings)
+            submitted = submitted_plugin_folder(settings)
             db_file = server_db_file(settings)
-            key = (str(project), str(folder), str(db_file))
+            key = (str(project), str(folder), str(submitted), str(db_file))
             if self._snapshot is not None and self._snapshot_key == key and time.monotonic() - self._taken_at < REFRESH_SECONDS:
                 return self._snapshot
-            snapshot = self._refresh(project, folder, db_file)
+            snapshot = self._refresh(project, folder, submitted, db_file)
             self._snapshot, self._snapshot_key, self._taken_at = snapshot, key, time.monotonic()
             return snapshot
 
@@ -267,8 +285,8 @@ class PluginRuntime:
             log.warning("plugin records cannot be read from %s: %s", db_file, exc)
             return None, False
 
-    def _refresh(self, project: Path, folder: Path, db_file: Path) -> Snapshot:
-        discovery = discover(project, folder)
+    def _refresh(self, project: Path, folder: Path, submitted: Path, db_file: Path) -> Snapshot:
+        discovery = discover(project, folder, submitted)
         records, initialized = self._read_records(db_file, discovery)
         statuses = compute_states(discovery, records)
         if initialized and records is not None and records.auto_enable_new:
@@ -310,7 +328,7 @@ class PluginRuntime:
                 status.state, status.reason = STATE_INVALID, invalid[1]
                 continue
             loaded = self._loaded.get(status.id)
-            if loaded is None:
+            if loaded is None or (status.origin == ORIGIN_SUBMITTED and loaded.digest != status.digest):
                 try:
                     module_name, ctx = register_plugin(status)
                 except PluginRegistrationMismatch as exc:
@@ -342,6 +360,9 @@ class PluginRuntime:
             initialized=initialized,
             restart_needed=restart_needed,
             auto_enable_new=bool(records.auto_enable_new) if records is not None else False,
+            agent_adapter_submission_policy=records.agent_adapter_submission_policy if records is not None else "members",
+            auto_review_submitted_adapters=bool(records.auto_review_submitted_adapters) if records is not None else False,
+            auto_activate_reviewed_adapters=bool(records.auto_activate_reviewed_adapters) if records is not None else False,
         )
         self._write_report(snapshot)
         return snapshot

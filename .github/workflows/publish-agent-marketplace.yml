@@ -5,7 +5,7 @@ on:
     branches:
       - main
     paths:
-      - "agent_clients/**"
+      - "agent_plugins/**"
       - "scripts/build_agent_marketplace.py"
       - ".github/workflows/publish-agent-marketplace.yml"
   workflow_dispatch:
@@ -49,7 +49,7 @@ jobs:
         run: |
           uv run --no-sync python -c '
           import os, pathlib, tomllib
-          data = tomllib.loads(pathlib.Path("agent_clients/marketplace.toml").read_text(encoding="utf-8"))
+          data = tomllib.loads(pathlib.Path("agent_plugins/marketplace.toml").read_text(encoding="utf-8"))
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
               fh.write("version=" + data["version"] + "\n")
               fh.write("repo=" + data["repo"] + "\n")

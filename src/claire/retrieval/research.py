@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from ..collaboration.worldview import Worldview, effective_unit_worldview, kb_knowledge_type
@@ -15,30 +16,296 @@ from ..expand.gate import QUALITY_MIN, RELEVANCE_MIN
 from ..store import db as dbm
 
 
-def build_context(conn: sqlite3.Connection, node_id: str | None = None,
-                  doc_id: str | None = None, kb_id: int | None = None) -> tuple[str, str]:
+def build_context(
+    conn: sqlite3.Connection,
+    node_id: str | None = None,
+    doc_id: str | None = None,
+    kb_id: int | None = None,
+    *,
+    include_hidden: bool = True,
+) -> tuple[str, str]:
     """사용자가 보고 있던 것(선택 노드 + 활성 문서)을 조사용 맥락 텍스트로.
 
     반환: (context, focus) — focus 는 맥락의 대표 이름(보고서 헤더·UI 표기용).
     """
+    from ..store.queries import _excluded_document_ids, synthesis_context
+
     parts: list[str] = []
     focus = ""
     if node_id:
-        from ..store.queries import synthesis_context
-
-        ctx, names = synthesis_context(conn, [node_id], kb_id=kb_id)
+        ctx, names = synthesis_context(conn, [node_id], kb_id=kb_id, include_hidden=include_hidden)
         if ctx:
             parts.append(ctx)
             focus = names[0]
     if doc_id:
-        row = dbm.get_document_row(conn, doc_id, kb_id=dbm.kb_or_any(kb_id))
-        if row:
-            summ = dbm.latest_extraction_summary(conn, doc_id, kb_id=dbm.kb_or_any(kb_id)) or ""
-            detail = dbm.get_document_detail(conn, doc_id, kb_id=kb_id) or ""
-            parts.append(f"읽고 있던 문서: {row['title'] or '(제목 없음)'}\n"
-                         f"초록: {summ}\n{detail[:2000]}")
-            focus = focus or (row["title"] or "")
+        excluded_doc_ids = _excluded_document_ids(conn, include_hidden=include_hidden, kb_id=kb_id)
+        if doc_id not in excluded_doc_ids:
+            row = dbm.get_document_row(conn, doc_id, kb_id=dbm.kb_or_any(kb_id))
+            if row:
+                summ = dbm.latest_extraction_summary(conn, doc_id, kb_id=dbm.kb_or_any(kb_id)) or ""
+                detail = dbm.get_document_detail(conn, doc_id, kb_id=kb_id) or ""
+                parts.append(
+                    f"읽고 있던 문서: {row['title'] or '(제목 없음)'}\n"
+                    f"초록: {summ}\n{detail[:2000]}"
+                )
+                focus = focus or (row["title"] or "")
     return "\n\n".join(parts), focus
+
+
+def _build_deterministic_case_report(
+    *,
+    query: str,
+    context_focus: str,
+    worldview: Worldview | None,
+    case_items_used: list[dict[str, Any]],
+    matched_entities: list[dict[str, Any]],
+    matched_documents: list[dict[str, Any]],
+) -> str:
+    lines: list[str] = [f"Contextual Research: {query}"]
+    if context_focus:
+        lines.append(f"Focus: {context_focus}")
+    if worldview:
+        lines.append(f"Worldview: {worldview}")
+
+    if case_items_used:
+        lines.append("")
+        lines.append("Linked Case Items:")
+        for item in case_items_used:
+            lines.append(f"- [{item['item_kind']}] {item['label']} ({item['item_id']})")
+
+    if matched_entities:
+        lines.append("")
+        lines.append("Matched KB Entities:")
+        for ent in matched_entities:
+            lines.append(f"- {ent['name']} ({ent['type']})")
+            for obs in ent["observations"]:
+                lines.append(f"  - Observation: {obs}")
+            for rel in ent["relations"]:
+                lines.append(f"  - Relation: {rel}")
+
+    if matched_documents:
+        lines.append("")
+        lines.append("Matched KB Documents:")
+        for doc in matched_documents:
+            title = doc["title"] or doc["id"]
+            summary = doc["summary"].strip()
+            lines.append(f"- {title}: {summary}" if summary else f"- {title}")
+
+    if not case_items_used and not matched_entities and not matched_documents:
+        lines.append("")
+        lines.append("No matching visible entities or documents were found in the shared knowledge base for this query.")
+
+    text = "\n".join(lines).strip()
+    if len(text) > 6000:
+        return text[:5997].rstrip() + "..."
+    return text
+
+
+def assemble_case_research_context(
+    conn: sqlite3.Connection,
+    *,
+    kb_id: int,
+    query: str,
+    case_items: Sequence[Mapping[str, Any]] = (),
+    node_id: str | None = None,
+    doc_id: str | None = None,
+    include_hidden: bool = False,
+    limit: int = 8,
+) -> dict[str, Any]:
+    """Deterministically assemble Shared KB Case research context, matches, report, and internal citations without any LLM or external search API."""
+    from ..ontology.base import normalize_name
+    from ..store import permalinks
+    from ..store.queries import _entity_is_excluded, _excluded_document_ids, active_relations, documents_list, synthesis_context
+
+    clean_query = (query or "").strip()
+    bounded_limit = max(1, min(int(limit), 20))
+    excluded_doc_ids = _excluded_document_ids(conn, include_hidden=include_hidden, kb_id=kb_id)
+
+    clean_node_id = str(node_id).strip() if node_id is not None and str(node_id).strip() else None
+    if clean_node_id is not None:
+        anchor_ent = dbm.get_entity(conn, clean_node_id, kb_id=kb_id)
+        if anchor_ent is None or (not include_hidden and _entity_is_excluded(anchor_ent, excluded_doc_ids)):
+            raise LookupError("entity_not_found")
+
+    clean_doc_id = str(doc_id).strip() if doc_id is not None and str(doc_id).strip() else None
+    if clean_doc_id is not None:
+        anchor_doc = dbm.get_document_row(conn, clean_doc_id, kb_id=kb_id)
+        if anchor_doc is None or (not include_hidden and clean_doc_id in excluded_doc_ids):
+            raise LookupError("document_not_found")
+
+    worldview = research_worldview(conn, kb_id, clean_node_id)
+    base_context, base_focus = build_context(conn, node_id=clean_node_id, doc_id=clean_doc_id, kb_id=kb_id, include_hidden=include_hidden)
+
+    context_parts: list[str] = [base_context] if base_context else []
+    context_focus = base_focus
+    case_items_used: list[dict[str, Any]] = []
+    seen_case_items: set[tuple[str, str]] = set()
+    doc_case_count = 0
+    ent_case_count = 0
+
+    for item in case_items:
+        kind = str(item.get("item_kind") or "").strip()
+        iid = str(item.get("item_id") or "").strip()
+        if not kind or not iid or (kind, iid) in seen_case_items:
+            continue
+        if kind == "document":
+            if doc_case_count >= 6 or (not include_hidden and iid in excluded_doc_ids):
+                continue
+            drow = dbm.get_document_row(conn, iid, kb_id=kb_id)
+            if drow is None:
+                continue
+            doc_status = str(drow["extraction_status"] or "extracted") if "extraction_status" in drow.keys() else "extracted"
+            if not include_hidden and (bool(drow["hidden"]) or doc_status == "pending"):
+                continue
+            seen_case_items.add((kind, iid))
+            doc_case_count += 1
+            label = str(drow["title"] or iid)
+            case_items_used.append({"item_kind": "document", "item_id": iid, "label": label})
+            if not context_focus:
+                context_focus = label
+            if iid != clean_doc_id:
+                summ = dbm.latest_extraction_summary(conn, iid, kb_id=kb_id) or ""
+                detail = dbm.get_document_detail(conn, iid, kb_id=kb_id) or ""
+                snippet = summ or detail[:400]
+                context_parts.append(f"Case linked document: {label}\nSummary: {snippet}" if snippet else f"Case linked document: {label}")
+        elif kind == "entity":
+            if ent_case_count >= 6:
+                continue
+            ent = dbm.get_entity(conn, iid, kb_id=kb_id)
+            if ent is None or (not include_hidden and _entity_is_excluded(ent, excluded_doc_ids)):
+                continue
+            seen_case_items.add((kind, iid))
+            ent_case_count += 1
+            case_items_used.append({"item_kind": "entity", "item_id": iid, "label": ent.name})
+            if not context_focus:
+                context_focus = ent.name
+            if iid != clean_node_id:
+                ent_ctx, _ = synthesis_context(conn, [iid], compact=True, include_hidden=include_hidden, kb_id=kb_id)
+                if ent_ctx:
+                    context_parts.append(ent_ctx)
+
+    matched_ent_objs: list[Any] = []
+    seen_ent_ids: set[str] = set()
+    if clean_query:
+        norm_q = normalize_name(clean_query)
+        if norm_q:
+            for ent in dbm.find_entities_by_name_or_alias(conn, norm_q, kb_id=kb_id):
+                if ent.id in seen_ent_ids:
+                    continue
+                if not include_hidden and _entity_is_excluded(ent, excluded_doc_ids):
+                    continue
+                seen_ent_ids.add(ent.id)
+                matched_ent_objs.append(ent)
+                if len(matched_ent_objs) >= bounded_limit:
+                    break
+        if len(matched_ent_objs) < bounded_limit:
+            fts_limit = max(20, bounded_limit * 3)
+            for eid in dbm.fts_search(conn, clean_query, limit=fts_limit, kb_id=kb_id):
+                if eid in seen_ent_ids:
+                    continue
+                ent = dbm.get_entity(conn, eid, kb_id=kb_id)
+                if ent is None or (not include_hidden and _entity_is_excluded(ent, excluded_doc_ids)):
+                    continue
+                seen_ent_ids.add(ent.id)
+                matched_ent_objs.append(ent)
+                if len(matched_ent_objs) >= bounded_limit:
+                    break
+
+    matched_entities: list[dict[str, Any]] = []
+    kb_sources: list[dict[str, Any]] = []
+    ent_cache: dict[str, Any] = {e.id: e for e in matched_ent_objs}
+
+    for ent in matched_ent_objs:
+        rel_lines: list[str] = []
+        for r in active_relations(conn, kb_id=kb_id, entity_id=ent.id, include_hidden=include_hidden, hidden_doc_ids=excluded_doc_ids):
+            out = r["source_id"] == ent.id
+            other_id = r["target_id"] if out else r["source_id"]
+            if other_id not in ent_cache:
+                ent_cache[other_id] = dbm.get_entity(conn, other_id, kb_id=kb_id)
+            other = ent_cache[other_id]
+            if other is None or (not include_hidden and _entity_is_excluded(other, excluded_doc_ids)):
+                continue
+            arrow = "->" if out else "<-"
+            rel_lines.append(f"{r['type']} {arrow} {other.name}")
+            if len(rel_lines) >= 5:
+                break
+        obs = list((ent.observations or [])[:3])
+        matched_entities.append(
+            {
+                "id": ent.id,
+                "name": ent.name,
+                "type": ent.type,
+                "observations": obs,
+                "relations": rel_lines,
+            }
+        )
+        tok = permalinks.token_of(conn, "entity", ent.id)
+        kb_sources.append(
+            {
+                "kind": "entity",
+                "id": ent.id,
+                "title": f"{ent.name} ({ent.type})",
+                "url": None,
+                "permalink": permalinks.entity_path(tok) if tok else None,
+                "snippet": str(obs[0])[:500] if obs else "",
+            }
+        )
+
+    matched_documents: list[dict[str, Any]] = []
+    seen_doc_ids: set[str] = set()
+    if clean_query:
+        raw_docs = documents_list(conn, kb_id=kb_id, query=clean_query, include_hidden=include_hidden, limit=bounded_limit)
+        if len(raw_docs) < bounded_limit:
+            raw_docs = [*raw_docs, *documents_list(conn, kb_id=kb_id, text=clean_query, include_hidden=include_hidden, limit=bounded_limit)]
+        for doc in raw_docs:
+            did = str(doc["id"])
+            if did in seen_doc_ids or (not include_hidden and did in excluded_doc_ids):
+                continue
+            seen_doc_ids.add(did)
+            title = str(doc.get("title") or "")
+            url = doc.get("url")
+            summary = str(doc.get("summary") or "")
+            matched_documents.append(
+                {
+                    "id": did,
+                    "title": title,
+                    "url": url,
+                    "summary": summary,
+                }
+            )
+            tok = permalinks.token_of(conn, "document", did)
+            kb_sources.append(
+                {
+                    "kind": "document",
+                    "id": did,
+                    "title": title or did,
+                    "url": url,
+                    "permalink": permalinks.permalink_path(tok) if tok else None,
+                    "snippet": summary[:500],
+                }
+            )
+            if len(matched_documents) >= bounded_limit:
+                break
+
+    synthesized_report = _build_deterministic_case_report(
+        query=clean_query,
+        context_focus=context_focus,
+        worldview=worldview,
+        case_items_used=case_items_used,
+        matched_entities=matched_entities,
+        matched_documents=matched_documents,
+    )
+
+    return {
+        "worldview": worldview,
+        "context_focus": context_focus,
+        "context_text": "\n\n".join(context_parts),
+        "matched_entities": matched_entities,
+        "matched_documents": matched_documents,
+        "case_items_used": case_items_used,
+        "synthesized_report": synthesized_report,
+        "kb_sources": kb_sources,
+    }
 
 
 def research_worldview(conn: sqlite3.Connection, kb_id: int, node_id: str | None) -> Worldview | None:

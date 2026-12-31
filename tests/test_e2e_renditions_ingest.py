@@ -62,9 +62,9 @@ def test_e2e_an_ingest_makes_the_selected_renditions_and_the_route_adds_one_late
 def test_e2e_an_agent_client_ingest_queues_the_renditions_in_the_staged_task(app_env) -> None:
     client, settings = app_env
     owner = bearer_headers(settings, scope="owner")
-    resp = client.post("/ingest", json={"payload": "Queued\nA text for the agent client queue. " * 4, "extraction_mode": "client", "renditions": ["academic"]}, headers=owner)
+    resp = client.post("/ingest", json={"payload": "Queued\nA text for the agent plugin queue. " * 4, "extraction_mode": "client", "renditions": ["academic"]}, headers=owner)
     assert resp.status_code == 200, resp.text
     assert resp.json()["renditions"] == [{"template": "academic", "state": "queued", "error": ""}]
     doc_id = resp.json()["document_id"]
-    # The document waits for the agent client: 정리본 추가 with the server API waits for the extraction.
+    # The document waits for the agent plugin: 정리본 추가 with the server API waits for the extraction.
     assert client.post(f"/api/v1/kbs/personal/documents/{doc_id}/renditions", json={"template": "concise"}, headers=owner).status_code == 409

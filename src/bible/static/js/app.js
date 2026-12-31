@@ -2748,7 +2748,7 @@ let latestIngestEffortSpec = null;
 
 function applyEffortSpecFromStats(stats){
   if(!stats) return;
-  // The extraction modes of the ingest dialog (AED4-rev): the API first and checked when the account has one, then the agent client queue.
+  // The extraction modes of the ingest dialog (AED4-rev): the API first and checked when the account has one, then the agent plugin queue.
   if(Array.isArray(stats.extraction_modes) && window.ClaireIngestDialogs && typeof window.ClaireIngestDialogs.setExtractionModes === 'function'){
     window.ClaireIngestDialogs.setExtractionModes(stats.extraction_modes);
   }
@@ -2809,7 +2809,7 @@ async function runIngest(){
   if(window.ClaireIngestDialogs) window.ClaireIngestDialogs.closeDialog('modal-ingest');
   const toClient=extractionMode==='client';
   const effortChoice=document.querySelector('input[name="ingest-effort"]:checked');
-  // The queue of the agent client keeps the full source and calls no LLM: effort does not apply.
+  // The queue of the agent plugin keeps the full source and calls no LLM: effort does not apply.
   const effort=(!toClient && effortChoice) ? effortChoice.value : '';
   let labelText = tr("ws.common.starting");
   const optionLabels=[];
@@ -2978,7 +2978,7 @@ function formatRenditionStatusText(r){
 function renderIngestResult(d){
   if(d.error){ panel.innerHTML='<h2><span data-icon="plus"></span> ' + tr("ws.ingest.title_short") + '</h2><p class=hint>' + tr("ws.common.error_prefix") + ' '+esc(d.error)+'</p>'+
     '<p class=al>' + tr("ws.ingest.kept_for_recover") + '</p>'; return; }
-  // The source waits in the queue of the agent client (AED4-rev): the document shows after the agent client extracts it.
+  // The source waits in the queue of the agent plugin (AED4-rev): the document shows after the agent plugin extracts it.
   if(d.staged){ panel.innerHTML='<h2 id="ingest-staged"><span data-icon="clock"></span> ' + tr("ws.ingest.staged") + '</h2>'+
     '<p class=al><b>'+esc(d.title||d.document_id||tr("home.recent.untitled"))+'</b></p><p class=al>' + tr("ws.ingest.staged_note") + '</p>';
     if(window.ClaireAppBar && typeof window.ClaireAppBar.refreshJobQueue === 'function') window.ClaireAppBar.refreshJobQueue();
@@ -5872,8 +5872,8 @@ function renderDocSourceTab(dc, ns){
   h += '<section aria-labelledby="ctx-model-heading"><div id="ctx-model-heading" class="ctx-sec-head"><span>' + esc(tr('context.doc.model_outputs')) + '</span></div>';
   h += '<dl class="ctx-kv">';
   const exModel = String(dc.extraction_model || '').trim(), exProvider = String(dc.extraction_provider || '').trim();
-  const exClient = exProvider === 'agent_client' ? String(dc.extraction_client || '').trim() : '';
-  const exParts = exProvider === 'agent_client' ? (exModel ? [exModel] : []) : [exProvider, exModel].filter(Boolean);
+  const exClient = exProvider === 'agent_plugin' ? String(dc.extraction_client || '').trim() : '';
+  const exParts = exProvider === 'agent_plugin' ? (exModel ? [exModel] : []) : [exProvider, exModel].filter(Boolean);
   if(exParts.length) h += '<dt>' + esc(tr('context.doc.field_model')) + '</dt><dd id="ctx-src-model">' + esc(exParts.join(' · ')) + '</dd>';
   if(exClient) h += '<dt>' + esc(tr('context.doc.field_client')) + '</dt><dd id="ctx-src-client">' + esc(exClient) + '</dd>';
   h += '<dt>' + esc(tr('context.doc.summary_status')) + '</dt><dd>' + esc(Boolean(dc.summary) ? tr('context.doc.present') : tr('context.doc.absent')) + '</dd>';

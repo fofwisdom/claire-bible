@@ -205,13 +205,13 @@ def test_build_mcp_app_metadata_and_kb_isolation(tmp_path: Path) -> None:
     conn1.close()
 
     meta = get_mcp_tools_metadata()
-    assert len(meta) == 31
+    assert len(meta) == 36
     assert all(isinstance(item["parameters"], list) and item["description"] and item["title"] for item in meta)
 
     app = build_mcp_app(s, theme_mgr=tm)
     with TestClient(app, base_url="http://localhost:8765") as client:
         listed = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).json()["result"]["tools"]
-        assert len(listed) == 31
+        assert len(listed) == 36
         by_name = {t["name"]: t for t in listed}
         assert by_name["kb_overview"]["annotations"]["readOnlyHint"] is True
         assert by_name["extract_release"]["annotations"]["readOnlyHint"] is False

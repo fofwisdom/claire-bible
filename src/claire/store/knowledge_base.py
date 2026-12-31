@@ -1736,6 +1736,7 @@ class KnowledgeBaseManager:
         try:
             # Fedify 사이드카 설계 §9.4: 테마 삭제는 발행된 객체마다 tombstone과 Delete 작업을 만든다. 테마 행 삭제와 같은 트랜잭션이다(행 삭제가 federation_objects를 연쇄 삭제하기 전).
             from . import federation as federation_store
+            from . import kb_cases as _kb_cases
             from . import layer_bridges as _layer_bridges
 
             def _cleanup_layer_bridge_rows() -> None:
@@ -1755,6 +1756,7 @@ class KnowledgeBaseManager:
             if purge:
                 dbm.reset_graph(conn, kb_id=tid)
                 _cleanup_layer_bridge_rows()
+                _kb_cases.delete_kb_collab_rows(conn, tid)
                 federation_store.retract_objects(conn, kb_id=tid, now=time.time())
                 for tbl in (
                     "documents",
@@ -1786,6 +1788,7 @@ class KnowledgeBaseManager:
                 # The PRAGMA has no effect in a transaction, so it comes before the first write.
                 conn.execute("PRAGMA foreign_keys = OFF;")
                 _cleanup_layer_bridge_rows()
+                _kb_cases.delete_kb_collab_rows(conn, tid)
                 federation_store.retract_objects(conn, kb_id=tid, now=time.time())
                 conn.execute("DELETE FROM knowledge_bases WHERE id = ?", (tid,))
                 conn.commit()

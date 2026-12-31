@@ -161,7 +161,7 @@ def test_ingest_routes_take_the_extraction_mode_of_the_request(tmp_path: Path, m
 
 
 def test_agent_client_requests_never_run_the_server_api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """AED4-rev: an OAuth 2.1 agent client token gets 403 on server HTTP ingest routes regardless of extraction_mode, as well as /reingest and /regenerate; a non-agent caller can still stage in queue mode."""
+    """AED4-rev: an OAuth 2.1 agent plugin token gets 403 on server HTTP ingest routes regardless of extraction_mode, as well as /reingest and /regenerate; a non-agent caller can still stage in queue mode."""
     env = _setup_network_env(tmp_path)
     monkeypatch.setattr("claire.ingest.pipeline.default_fetch", lambda payload, full_content=False: Document(url=payload, canonical_url=payload, title="Agent Note", raw_text=f"text for {payload}", source_type="web", content_hash=hashlib.sha256(payload.encode()).hexdigest()))
     now = time.time()
@@ -189,8 +189,8 @@ def test_agent_client_requests_never_run_the_server_api(tmp_path: Path, monkeypa
             ("/regenerate", {"target": "https://example.com/agent-api", "component": "summary"}),
         ):
             refused = client.post(path, json=body, headers=agent)
-            assert (refused.status_code, refused.json()) == (403, {"error": "agent_client_provider_refused"}), path
-        # A manual API token of the same account is not an agent client: queue mode and API mode both run (the API mode fails here only because Alice has no API).
+            assert (refused.status_code, refused.json()) == (403, {"error": "agent_plugin_provider_refused"}), path
+        # A manual API token of the same account is not an agent plugin: queue mode and API mode both run (the API mode fails here only because Alice has no API).
         queued = client.post("/ingest", json={"payload": "https://example.com/manual-queue", "extraction_mode": "client", "renditions": []}, headers=env.alice_headers)
         assert queued.status_code == 200
         assert queued.json()["staged"] is True
@@ -457,10 +457,10 @@ async def test_cli_and_telegram_interfaces_for_the_extraction_mode(tmp_path: Pat
 
     # Telegram flag parsing and _settle_status staged handling (no public share link created).
     assert parse_extraction_mode_flag("https://example.com/a --force-provider") == ("https://example.com/a", "provider")
-    assert parse_extraction_mode_flag("https://example.com/a --agent-client") == ("https://example.com/a", "client")
+    assert parse_extraction_mode_flag("https://example.com/a --agent-plugin") == ("https://example.com/a", "client")
     assert parse_extraction_mode_flag("https://example.com/a") == ("https://example.com/a", None)
     with pytest.raises(ValueError, match="extraction_flags_conflict"):
-        parse_extraction_mode_flag("https://example.com/a --agent-client --force-provider")
+        parse_extraction_mode_flag("https://example.com/a --agent-plugin --force-provider")
 
     status_msg = AsyncMock()
     orig_msg = AsyncMock()
@@ -505,13 +505,13 @@ async def test_cli_and_telegram_interfaces_for_the_extraction_mode(tmp_path: Pat
     upd.effective_chat = SimpleNamespace(id=200)
     upd.message = msg
     upd.update_id = 999
-    for flags in (["--force-provider"], ["--agent-client"], []):
+    for flags in (["--force-provider"], ["--agent-plugin"], []):
         ctx = MagicMock()
         ctx.args = ["https://example.com/tg-item", "#1", *flags]
         await on_ingest(upd, ctx)
     assert seen_modes == ["provider", "client", None]
     ctx = MagicMock()
-    ctx.args = ["https://example.com/tg-item", "#1", "--force-provider", "--agent-client"]
+    ctx.args = ["https://example.com/tg-item", "#1", "--force-provider", "--agent-plugin"]
     await on_ingest(upd, ctx)
     assert seen_modes == ["provider", "client", None]
 

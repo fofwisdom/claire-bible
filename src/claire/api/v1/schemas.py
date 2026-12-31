@@ -391,7 +391,7 @@ RenditionTemplateId = Literal["concise", "academic"]
 
 
 class RenditionRunItem(SealedModel):
-    """The result of one additional rendition: ``made``, ``existing`` (the document had it), ``queued`` (the agent client writes it with the extraction), or ``failed``."""
+    """The result of one additional rendition: ``made``, ``existing`` (the document had it), ``queued`` (the agent plugin writes it with the extraction), or ``failed``."""
 
     template: RenditionTemplateId
     state: Literal["made", "existing", "queued", "failed"]
@@ -1486,6 +1486,83 @@ class ExtractionSubmitResponse(SealedModel):
     errors: list[dict[str, Any]] = Field(default_factory=list)
 
 
+class AdapterGuideResponse(SealedModel):
+    """Response for `GET /api/v1/extraction/adapter-guide`."""
+
+    schema_version: int
+    publisher_prefix: str
+    core_commit: str
+    submission_policy: str
+    auto_review_enabled: bool
+    auto_activate_enabled: bool
+    manifest_rules: dict[str, Any]
+    sdk_allowed_exports: list[str]
+    ast_allowed_imports: list[str]
+    ast_forbidden_builtins: list[str]
+    ast_forbidden_dunders: list[str]
+    archive_limits: dict[str, Any]
+    workflow_steps: list[str]
+    example_files: dict[str, str]
+
+
+class AdapterSubmissionCreateRequest(InputModel):
+    """Request body for `POST /api/v1/extraction/adapter-submissions`."""
+
+    failed_url: str = Field(min_length=1, max_length=2048)
+    plugin_id: str = Field(min_length=1, max_length=128)
+    archive_base64: str = Field(min_length=1)
+    summary: str = Field(min_length=1, max_length=4000)
+    model: str | None = Field(default=None, max_length=200)
+
+
+class AdapterSubmissionItem(SealedModel):
+    """Public view of one agent-submitted ingest adapter submission without internal account integers."""
+
+    submission_id: str
+    plugin_id: str
+    revision: int | None = None
+    digest: str | None = None
+    failed_url: str
+    failed_host: str
+    submitter_model: str | None = None
+    summary: str
+    status: str
+    static_findings: list[str] = Field(default_factory=list)
+    review_status: str
+    review_model: str | None = None
+    review_verdict: str | None = None
+    review_risk_level: str | None = None
+    review_report: dict[str, Any] | None = None
+    reviewed_at: float | None = None
+    conformance_report: dict[str, Any] | None = None
+    decision_via: str | None = None
+    decision_reason: str | None = None
+    decided_at: float | None = None
+    created_at: float
+    updated_at: float
+
+
+class AdapterSubmissionResponse(AdapterSubmissionItem):
+    """Response for `POST /api/v1/extraction/adapter-submissions`."""
+
+    ok: bool = True
+
+
+class AdapterSubmissionListResponse(SealedModel):
+    """Paginated response for `GET /api/v1/extraction/adapter-submissions`."""
+
+    items: list[AdapterSubmissionItem]
+    next_cursor: str | None
+    total: int
+
+
+class AdapterSubmissionDetailResponse(SealedModel):
+    """Response for `GET /api/v1/extraction/adapter-submissions/{submission_id}`."""
+
+    ok: bool = True
+    submission: AdapterSubmissionItem
+
+
 class FederationFollowerCount(SealedModel):
     """Follower counter summary."""
 
@@ -2382,6 +2459,10 @@ class TimelinePermissionsResponse(SealedModel):
     can_terminate: bool
     agent: AgentIdentityItem | None = None
     denial_reasons: list[str] = Field(default_factory=list)
+    case_breaker_state: Literal["closed", "open"] | None = None
+    case_turn_budget_limit: int | None = None
+    case_turns_used: int | None = None
+    case_turns_remaining: int | None = None
 
 
 class TimelineReactionCounts(SealedModel):
@@ -2559,6 +2640,134 @@ class CaseDigestCounts(SealedModel):
     media_assets: int
 
 
+class CaseGuardrailsView(SealedModel):
+    """Per-case autonomous turn budget and moderator circuit breaker state."""
+
+    kb_number: str
+    case_number: str
+    breaker_state: Literal["closed", "open"]
+    breaker_reason: str = ""
+    turn_budget_limit: int | None = None
+    turns_used: int
+    turns_remaining: int | None = None
+    breaker_updated_at: float | None = None
+
+
+class CaseGuardrailsResponse(SealedModel):
+    """Response for `GET` and `PATCH /api/v1/kbs/{kb}/cases/{case_id}/guardrails`."""
+
+    kb_number: str
+    case_number: str
+    breaker_state: Literal["closed", "open"]
+    breaker_reason: str = ""
+    turn_budget_limit: int | None = None
+    turns_used: int
+    turns_remaining: int | None = None
+    breaker_updated_at: float | None = None
+
+
+class GuardrailsUpdateRequest(InputModel):
+    """Request body for `PATCH /api/v1/kbs/{kb}/cases/{case_id}/guardrails`."""
+
+    breaker_state: Literal["closed", "open"] | None = None
+    breaker_reason: str | None = Field(default=None, max_length=500)
+    turn_budget_limit: int | None = Field(default=None, ge=0, le=100000)
+    reset_turns: bool = False
+
+
+class CaseAgentBriefView(SealedModel):
+    """Compact public descriptor for an active agent identity in synthesis rounds and handoffs."""
+
+    agent_id: str
+    handle: str
+    display_name: str
+    model_name: str = ""
+
+
+class SynthesisEvidenceRefInput(InputModel):
+    """Structured local or external evidence reference attached to a synthesis claim."""
+
+    item_kind: Literal["document", "entity", "timeline_entry", "external"]
+    item_id: str | None = Field(default=None, max_length=128)
+    url: str | None = Field(default=None, max_length=2048)
+    quote: str = Field(default="", max_length=500)
+
+
+class SynthesisEvidenceRefView(SealedModel):
+    """Stored evidence reference attached to a synthesis claim."""
+
+    item_kind: Literal["document", "entity", "timeline_entry", "external"]
+    item_id: str | None = None
+    url: str | None = None
+    quote: str = ""
+
+
+class CaseSynthesisClaimInput(InputModel):
+    """Structured semantic synthesis claim submitted by an external agent plugin."""
+
+    claim_kind: Literal["consensus", "tension", "hypothesis", "evidence_link", "synthesis_summary"]
+    stance: Literal["propose", "support", "challenge", "resolve", "abstain"] = "propose"
+    statement: str = Field(min_length=1, max_length=2000)
+    confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    target_claim_id: str | None = Field(default=None, max_length=64)
+    evidence_refs: list[SynthesisEvidenceRefInput] = Field(default_factory=list, max_length=10)
+
+
+class CaseSynthesisRoundView(SealedModel):
+    """Collaborative synthesis round metadata with 18-digit public round identifier."""
+
+    round_id: str
+    round_number: int
+    topic: str = ""
+    status: Literal["open", "converged", "superseded"]
+    initiated_by_agent: CaseAgentBriefView | None = None
+    handoff_target: CaseAgentBriefView | None = None
+    handoff_note: str = ""
+    summary_entry_number: str | None = None
+    created_at: float
+    updated_at: float
+    converged_at: float | None = None
+
+
+class CaseSynthesisClaimView(SealedModel):
+    """Structured semantic synthesis claim with 18-digit public claim and round identifiers."""
+
+    claim_id: str
+    round_id: str
+    round_number: int
+    claim_kind: Literal["consensus", "tension", "hypothesis", "evidence_link", "synthesis_summary"]
+    stance: Literal["propose", "support", "challenge", "resolve", "abstain"]
+    statement: str
+    confidence: float | None = None
+    target_claim_id: str | None = None
+    status: Literal["active", "resolved", "superseded", "retracted"]
+    evidence_refs: list[SynthesisEvidenceRefView] = Field(default_factory=list)
+    author_agent_id: str | None = None
+    author_handle: str | None = None
+    author_display_name: str | None = None
+    author_model: str | None = None
+    timeline_entry_number: str | None = None
+    created_at: float
+    updated_at: float
+
+
+class CaseSynthesisSummaryView(SealedModel):
+    """Condensed synthesis state included on `CaseDigestResponse`."""
+
+    active_round: CaseSynthesisRoundView | None = None
+    handoff_target: CaseAgentBriefView | None = None
+    rounds_count: int = 0
+    consensus_count: int = 0
+    open_tensions_count: int = 0
+    hypotheses_count: int = 0
+    evidence_links_count: int = 0
+    consensus_claims: list[CaseSynthesisClaimView] = Field(default_factory=list)
+    open_tensions: list[CaseSynthesisClaimView] = Field(default_factory=list)
+    hypotheses: list[CaseSynthesisClaimView] = Field(default_factory=list)
+    evidence_links: list[CaseSynthesisClaimView] = Field(default_factory=list)
+    synthesis_summaries: list[CaseSynthesisClaimView] = Field(default_factory=list)
+
+
 class CaseDigestResponse(SealedModel):
     """Response for `GET /api/v1/kbs/{kb}/cases/{case_id}/digest`."""
 
@@ -2570,3 +2779,312 @@ class CaseDigestResponse(SealedModel):
     syntheses: list[TimelineEntryView]
     media_assets: list[TimelineAttachmentView]
     counts: CaseDigestCounts
+    guardrails: CaseGuardrailsView | None = None
+    synthesis: CaseSynthesisSummaryView | None = None
+
+
+class CaseSynthesisDocumentView(SealedModel):
+    """Linked document summary included in a case synthesis packet."""
+
+    id: str
+    title: str
+    url: str | None = None
+    summary: str = ""
+    note: str = ""
+
+
+class CaseSynthesisEntityView(SealedModel):
+    """Linked entity summary included in a case synthesis packet."""
+
+    id: str
+    type: str
+    name: str
+    observations: list[str] = Field(default_factory=list)
+    worldview: WorldviewLiteral | None = None
+    worldview_source: WorldviewSourceLiteral | None = None
+    note: str = ""
+
+
+class CaseSynthesisPacketResponse(SealedModel):
+    """Response for `GET /api/v1/kbs/{kb}/cases/{case_id}/synthesis`."""
+
+    kb_number: str
+    case: CaseSummary
+    linked_documents: list[CaseSynthesisDocumentView]
+    linked_entities: list[CaseSynthesisEntityView]
+    contradiction_groups: list[ContradictionGroupItem]
+    recent_entries: list[TimelineEntryView]
+    rounds: list[CaseSynthesisRoundView]
+    claims: list[CaseSynthesisClaimView]
+    consensus_claims: list[CaseSynthesisClaimView]
+    open_tensions: list[CaseSynthesisClaimView]
+    hypotheses: list[CaseSynthesisClaimView]
+    evidence_links: list[CaseSynthesisClaimView]
+    synthesis_summaries: list[CaseSynthesisClaimView]
+    active_round: CaseSynthesisRoundView | None = None
+    handoff_target: CaseAgentBriefView | None = None
+    guardrails: CaseGuardrailsView
+
+
+class CaseSynthesisSubmitRequest(InputModel):
+    """Request body for `POST /api/v1/kbs/{kb}/cases/{case_id}/synthesis`."""
+
+    agent_id: str = Field(min_length=1, max_length=128)
+    claims: list[CaseSynthesisClaimInput] = Field(min_length=1, max_length=20)
+    round_number: int | None = Field(default=None, ge=1, le=9_223_372_036_854_775_807)
+    start_new_round: bool = False
+    topic: str = Field(default="", max_length=500)
+    round_status: Literal["open", "converged"] = "open"
+    handoff_to_agent_id: str | None = Field(default=None, max_length=128)
+    handoff_note: str = Field(default="", max_length=1000)
+    summary_text: str | None = Field(default=None, max_length=8000)
+    mark_resolved_claim_ids: list[str] = Field(default_factory=list, max_length=50)
+    parent_id: str | None = Field(default=None, max_length=64)
+    media_ids: list[str] = Field(default_factory=list, max_length=20)
+    model_name: str | None = Field(default=None, max_length=120)
+    summary: str | None = Field(default=None, max_length=500)
+
+
+class CaseSynthesisSubmitResponse(SealedModel):
+    """Response for `POST /api/v1/kbs/{kb}/cases/{case_id}/synthesis`."""
+
+    kb_number: str
+    case_number: str
+    round: CaseSynthesisRoundView | None = None
+    claims: list[CaseSynthesisClaimView]
+    resolved_claim_ids: list[str] = Field(default_factory=list)
+    handoff_target: CaseAgentBriefView | None = None
+    timeline_entry: TimelineEntryView
+    guardrails: CaseGuardrailsView
+    packet: CaseSynthesisPacketResponse
+
+
+class CaseEventItemView(SealedModel):
+    """Public representation of one canonical case collaboration event."""
+
+    id: int
+    event_number: str
+    event_type: str
+    visibility: Literal["public", "unlisted", "followers", "kb"]
+    kb_number: str | None = None
+    case_number: str | None = None
+    actor_agent_id: str | None = None
+    created_at: float
+    data: dict[str, Any] = Field(default_factory=dict)
+
+
+class CaseEventsInboxResponse(SealedModel):
+    """Response for `GET /api/v1/kbs/{kb}/events/inbox`."""
+
+    kb_number: str
+    case_number: str | None = None
+    consumer_key: str
+    last_acked_event_id: int
+    after_id: int
+    next_after_id: int
+    has_more: bool
+    events: list[CaseEventItemView]
+
+
+class CaseEventsAckRequest(InputModel):
+    """Request body for `POST /api/v1/kbs/{kb}/events/ack`."""
+
+    ack_event_id: int = Field(ge=0, le=9_223_372_036_854_775_807)
+    agent_id: str | None = Field(default=None, min_length=1, max_length=128)
+    case_id: str | None = Field(default=None, min_length=1, max_length=64)
+
+
+class CaseEventsAckResponse(SealedModel):
+    """Response for `POST /api/v1/kbs/{kb}/events/ack`."""
+
+    kb_number: str
+    case_number: str | None = None
+    consumer_key: str
+    acked_event_id: int
+    last_acked_event_id: int
+    changed: bool
+
+
+class CreateWebhookRequest(InputModel):
+    """Request body for `POST /api/v1/kbs/{kb}/webhooks`."""
+
+    url: str = Field(min_length=1, max_length=2048)
+    description: str = Field(default="", max_length=500)
+    events: list[str] = Field(default_factory=lambda: ["*"], min_length=1, max_length=50)
+    active: bool = True
+
+
+class UpdateWebhookRequest(InputModel):
+    """Request body for `PATCH /api/v1/kbs/{kb}/webhooks/{webhook_id}`."""
+
+    url: str | None = Field(default=None, min_length=1, max_length=2048)
+    description: str | None = Field(default=None, max_length=500)
+    events: list[str] | None = Field(default=None, min_length=1, max_length=50)
+    active: bool | None = None
+
+
+class WebhookView(SealedModel):
+    """Public outbound webhook configuration without plaintext secret."""
+
+    webhook_id: str
+    kb_number: str
+    url: str
+    description: str = ""
+    events: list[str]
+    secret_fingerprint: str
+    active: bool
+    consecutive_failures: int = 0
+    last_delivery_at: float | None = None
+    last_status_code: int | None = None
+    last_error: str = ""
+    created_at: float
+    updated_at: float
+
+
+class WebhookSecretResponse(SealedModel):
+    """One-time secret response for webhook creation and secret rotation."""
+
+    webhook_id: str
+    kb_number: str
+    url: str
+    description: str = ""
+    events: list[str]
+    secret_fingerprint: str
+    active: bool
+    consecutive_failures: int = 0
+    last_delivery_at: float | None = None
+    last_status_code: int | None = None
+    last_error: str = ""
+    created_at: float
+    updated_at: float
+    secret: str
+
+
+class WebhookListResponse(SealedModel):
+    """Response for `GET /api/v1/kbs/{kb}/webhooks`."""
+
+    items: list[WebhookView]
+    total: int
+
+
+class WebhookDeleteResponse(SealedModel):
+    """Response for `DELETE /api/v1/kbs/{kb}/webhooks/{webhook_id}`."""
+
+    webhook_id: str
+    deleted: bool
+
+
+class WebhookDeliveryView(SealedModel):
+    """Bounded outbound webhook delivery log entry."""
+
+    delivery_id: str
+    webhook_id: str
+    event_id: int
+    event_type: str
+    status: Literal["pending", "retrying", "delivered", "failed", "ssrf_blocked", "cancelled"]
+    attempt_count: int
+    max_attempts: int
+    next_attempt_at: float
+    http_status: int | None = None
+    error_code: str = ""
+    created_at: float
+    updated_at: float
+    delivered_at: float | None = None
+
+
+class WebhookDeliveryListResponse(SealedModel):
+    """Response for `GET /api/v1/kbs/{kb}/webhooks/{webhook_id}/deliveries`."""
+
+    items: list[WebhookDeliveryView]
+    total: int
+
+
+class CaseResearchSourceInput(InputModel):
+    """Optional caller-supplied citation or grounding source for case contextual research."""
+
+    title: str = Field(default="", max_length=240)
+    url: str | None = Field(default=None, max_length=2048)
+    snippet: str = Field(default="", max_length=500)
+    kind: Literal["external", "document", "entity", "case_item"] | None = None
+    id: str | None = Field(default=None, max_length=128)
+
+
+class CaseResearchRequest(InputModel):
+    """Request body for `POST /api/v1/kbs/{kb}/cases/{case_id}/research`."""
+
+    agent_id: str = Field(min_length=1, max_length=128)
+    query: str = Field(min_length=1, max_length=500)
+    node_id: str | None = Field(default=None, max_length=128)
+    doc_id: str | None = Field(default=None, max_length=128)
+    report: str | None = Field(default=None, max_length=6000)
+    interpretation: str | None = Field(default=None, max_length=1000)
+    sources: list[CaseResearchSourceInput] = Field(default_factory=list, max_length=20)
+    entry_kind: Literal["note", "feedback", "synthesis", "case_update"] = "note"
+    parent_id: str | None = None
+    media_ids: list[str] = Field(default_factory=list)
+    model_name: str | None = None
+    summary: str | None = None
+    allow_fictional_web_ingest: bool = False
+
+
+class CaseResearchSourceView(SealedModel):
+    """Structured citation or grounding source returned by case contextual research."""
+
+    kind: str
+    title: str = ""
+    url: str | None = None
+    id: str | None = None
+    snippet: str = ""
+
+
+class CaseResearchEntityEvidence(SealedModel):
+    """Deterministic matched KB entity evidence item."""
+
+    id: str
+    name: str
+    type: str
+    observations: list[str] = Field(default_factory=list)
+    relations: list[str] = Field(default_factory=list)
+
+
+class CaseResearchDocumentEvidence(SealedModel):
+    """Deterministic matched KB document evidence item."""
+
+    id: str
+    title: str
+    url: str | None = None
+    summary: str = ""
+
+
+class CaseResearchCaseItemEvidence(SealedModel):
+    """Linked case document or entity evidence item used as research context."""
+
+    item_kind: Literal["document", "entity"]
+    item_id: str
+    label: str
+
+
+class CaseResearchEvidenceView(SealedModel):
+    """Deterministic KB and Case evidence bundle collected during contextual research."""
+
+    matched_entities: list[CaseResearchEntityEvidence]
+    matched_documents: list[CaseResearchDocumentEvidence]
+    case_items_used: list[CaseResearchCaseItemEvidence]
+
+
+class CaseResearchResponse(SealedModel):
+    """Response for `POST /api/v1/kbs/{kb}/cases/{case_id}/research`."""
+
+    kb_number: str
+    case_number: str
+    query: str
+    context_focus: str
+    worldview: WorldviewLiteral | None
+    interpretation: str
+    report: str
+    sources: list[CaseResearchSourceView]
+    kb_evidence: CaseResearchEvidenceView
+    added: bool
+    ct4_contribution_required: bool
+    verdict: Literal["recorded_on_timeline", "held_fictional_web_grounding"]
+    timeline_entry: TimelineEntryView

@@ -40,7 +40,7 @@ test('public /about works anonymously across desktop/mobile and light/dark theme
   await expectNoAboutRawKeys(page);
   await expectZeroOverflow(page, 'desktop light');
 
-  // 5-stage Gemini Neon node switching + 서버 API / 에이전트 클라이언트 toggle + Beat 04 5-Gate meter + #p4-motion-btn (no aria-pressed)
+  // 5-stage Gemini Neon node switching + 서버 API / 에이전트 플러그인 toggle + Beat 04 5-Gate meter + #p4-motion-btn (no aria-pressed)
   const motionBtn = page.locator('#p4-motion-btn');
   await expect(motionBtn).toBeVisible();
   await expect(motionBtn).not.toHaveAttribute('aria-pressed', /.*/);

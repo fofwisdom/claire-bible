@@ -1,6 +1,6 @@
 """The extraction mode of one ingest (AGENT_DRIVEN_EXTRACTION_AND_EMBEDDING_DESIGN.md decision AED4-rev).
 
-``provider``: the server API extracts the source at once. ``client``: the server keeps the full source in the queue (``documents.extraction_status='pending'``) until an agent client claims, extracts, and submits it. Each ingest request selects one mode; the account has no stored mode.
+``provider``: the server API extracts the source at once. ``client``: the server keeps the full source in the queue (``documents.extraction_status='pending'``) until an agent plugin claims, extracts, and submits it. Each ingest request selects one mode; the account has no stored mode.
 """
 
 from __future__ import annotations

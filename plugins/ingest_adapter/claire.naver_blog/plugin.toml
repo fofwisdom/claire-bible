@@ -1,0 +1,37 @@
+# Manifest of a plugin: docs/implementation/INGESTION.md section 2.2
+manifest = 1
+id = "claire.naver_blog"
+type = "ingest_adapter"
+revision = 1
+core_commit = "9d9fe049793f1fa04eaf1386b8e34af896b70ae6"
+api = 1
+entry = "adapter:register"
+license = "MIT"
+maturity = "stable"
+maintainers = []
+
+[text.en]
+name = "Naver Blog"
+description = "Gets Naver Blog posts from the mobile page (m.blog.naver.com) to avoid the PC frameset and layout table. It extracts the post body from SmartEditor ONE, 3.0, or 2.0 containers, promotes full-resolution image URLs over w80_blur placeholders, keeps image captions, content tables, and link cards, and strips zero-width spaces."
+
+[text.ko]
+name = "네이버 블로그"
+description = "PC 프레임셋과 레이아웃 테이블을 피하기 위해 모바일 페이지(m.blog.naver.com)에서 네이버 블로그 글을 가져온다. SmartEditor ONE·3.0·2.0 본문 컨테이너를 읽고, w80_blur 자리표시자 대신 고해상도 이미지 URL을 사용하며, 사진 설명·본문 표·링크 카드를 보존하고 폭 없는 공백을 제거한다."
+
+[[provides]]
+kind = "web_adapter"
+name = "naver_blog"
+priority = 35
+hosts = ["blog.naver.com", "m.blog.naver.com"]
+source_types = ["web"]
+
+[permissions]
+network = ["blog.naver.com", "m.blog.naver.com"]
+private_network = false
+network_modules = []
+executables = []
+providers = []
+
+[requires]
+distributions = []
+executables = []

@@ -338,7 +338,7 @@ def test_support_bundle_of_a_document_link_has_the_extraction_trail(env):
 
     conn = dbm.connect_existing(env.settings.db_file)
     try:
-        dbm.log_extraction(conn, document_id="alpha-d1", provider="agent_client", model="", prompt_version="v1", raw_response=json.dumps({"extraction_origin": "agent_client", "client_id": "oauth:claire_mcp_x", "oauth_client_id": "claire_mcp_x", "model": None}), kb_id=env.theme_a)
+        dbm.log_extraction(conn, document_id="alpha-d1", provider="agent_plugin", model="", prompt_version="v1", raw_response=json.dumps({"extraction_origin": "agent_plugin", "client_id": "oauth:claire_mcp_x", "oauth_client_id": "claire_mcp_x", "model": None}), kb_id=env.theme_a)
         token = permalinks.ensure_document(conn, "alpha-d1", env.theme_a)
         conn.execute("INSERT INTO federation_objects (public_id, account_id, kb_id, document_id, published_by_account_id, published_at, updated_at) VALUES (316412345678901234, ?, ?, 'alpha-d1', ?, ?, ?)", (env.a, env.theme_a, env.a, time.time(), time.time()))
         conn.commit()
@@ -360,7 +360,7 @@ def test_support_bundle_of_a_document_link_has_the_extraction_trail(env):
     assert r.json()["bundle"]["target_link"] == link
     files = _bundle_files(env.client, r.json()["bundle"]["link"])
     trail = json.loads(next(v for k, v in files.items() if k.endswith("tracked_document/extraction_trail.json")))
-    assert trail["extractions"][0]["provider"] == "agent_client" and trail["extractions"][0]["model_recorded"] is False
+    assert trail["extractions"][0]["provider"] == "agent_plugin" and trail["extractions"][0]["model_recorded"] is False
     assert trail["item_view"]["model_badge"] is None
     assert [c["detail"]["dry_run"] for c in trail["mcp_calls"]] == [True, False]
     assert {f["code"] for f in trail["findings"]} >= {"EXTRACTION_MODEL_MISSING", "SUBMIT_WITHOUT_MODEL", "MODEL_WARNING_NOT_ADDRESSED"}

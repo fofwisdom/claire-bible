@@ -2548,7 +2548,7 @@ def cmd_expand_loop(args) -> int:
 
 
 def _cli_extraction_mode(args, s) -> str:
-    """The extraction mode of a CLI ingest (AED4-rev): ``--extraction-mode``, or the default mode of the account when the option is not given (the server API when the account has one, else the queue of the agent client)."""
+    """The extraction mode of a CLI ingest (AED4-rev): ``--extraction-mode``, or the default mode of the account when the option is not given (the server API when the account has one, else the queue of the agent plugin)."""
     from .accounts.provider_policy import context_of
     from .ingest.extraction_mode import available_extraction_modes
 
@@ -2630,7 +2630,7 @@ def _cli_ingest_renditions(conn, provider, s, report, *, templates: list[str], k
         try:
             ce.request_client_renditions(conn, kb_id=kb_id, document_id=report.document_id, templates=templates)
             conn.commit()
-            print(f"RENDITIONS: queued for the agent client: {', '.join(templates)}")
+            print(f"RENDITIONS: queued for the agent plugin: {', '.join(templates)}")
         except ce.ClientExtractionError as exc:
             print(f"RENDITIONS: not queued ({exc.code}): {exc.message}")
         return
@@ -5555,9 +5555,9 @@ def cmd_idp_migrate_issuer(args: Any) -> int:
                     hint = cli_surface_command(
                         "idp-migrate-issuer",
                         "--from-issuer",
-                        orphans[0]["issuer"],
+                        str(orphans[0]["issuer"]),
                         "--to-entry",
-                        configured[0]["id"],
+                        str(configured[0]["id"]),
                     )
                     print(f"Preview a migration with: {hint}")
             return 0
@@ -6982,7 +6982,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="do not use link expansion for this document")
     pi.add_argument("--format", choices=["adoc"], default=None,
                     help="detail render format (adoc only, RD23)")
-    pi.add_argument("--extraction-mode", choices=["provider", "client"], default=None, help="provider: the server API extracts at once; client: the source waits in the queue for an agent client (default: provider when the account has an API, else client)")
+    pi.add_argument("--extraction-mode", choices=["provider", "client"], default=None, help="provider: the server API extracts at once; client: the source waits in the queue for an agent plugin (default: provider when the account has an API, else client)")
     pi.add_argument("--rendition", action="append", choices=["concise", "academic"], default=[], dest="renditions",
                     help="also make this rendition besides the standard rendition (repeat the option for more; each costs one model call)")
     pi.add_argument("-t", "--theme", default=None, help="target theme ID, sequence number, or label (default: default knowledge base)")
@@ -7009,7 +7009,7 @@ def build_parser() -> argparse.ArgumentParser:
     pri.add_argument("--no-expand", action="store_true", help="do not use link expansion for this document")
     pri.add_argument("--untombstone", action="store_true",
                      help="lift and delete tombstone registry if target was previously purged, unblocking re-ingestion")
-    pri.add_argument("--extraction-mode", choices=["provider", "client"], default=None, help="provider: the server API extracts again; client: the source waits in the queue for an agent client (default: provider when the account has an API, else client)")
+    pri.add_argument("--extraction-mode", choices=["provider", "client"], default=None, help="provider: the server API extracts again; client: the source waits in the queue for an agent plugin (default: provider when the account has an API, else client)")
     pri.add_argument("--apply", action="store_true", help="execute actual re-ingest operation (default: dry-run inspection)")
     pri.add_argument("--dry-run", action="store_true", help="simulate re-ingest inspection without modifying database (default)")
     pri.add_argument("--yes", "-y", action="store_true", help="confirm re-ingest operation without interactive prompt")

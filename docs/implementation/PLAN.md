@@ -79,7 +79,7 @@ Fetcher는 URL, canonical URL, 제목, 작성자, 시각, 원문, 소스 종류�
 ## 4. 인증과 외부 접속
 
 - API는 기본적으로 `127.0.0.1`에만 공개한다.
-- 쓰기·모델 비용 발생 경로는 작업 범위에 따라 `owner` 세션·토큰 또는 OAuth 2.1 `write` 범위 토큰을 요구한다(`src/claire/api/security.py::ROUTE_POLICY`, `src/claire/api/oauth.py`). `write` 범위 OAuth 2.1 토큰은 `/mcp`의 `extract_submit`·`contrib_submit`과 `/api/v1/*`의 `write` 경로(개인 KB 적재·세계관 판정·기여·에이전트 추출 커밋 등)를 호출할 수 있으며(에이전트 클라이언트 토큰의 서버 측 LLM 추출 경로 호출은 `403 agent_client_provider_refused`로 차단), 계정 관리·관리자·큐레이션·파괴적 수명주기 경로는 `owner` 범위를 요구한다.
+- 쓰기·모델 비용 발생 경로는 작업 범위에 따라 `owner` 세션·토큰 또는 OAuth 2.1 `write` 범위 토큰을 요구한다(`src/claire/api/security.py::ROUTE_POLICY`, `src/claire/api/oauth.py`). `write` 범위 OAuth 2.1 토큰은 `/mcp`의 `extract_submit`·`contrib_submit`과 `/api/v1/*`의 `write` 경로(개인 KB 적재·세계관 판정·기여·에이전트 추출 커밋 등)를 호출할 수 있으며(에이전트 플러그인 토큰의 서버 측 LLM 추출 경로 호출은 `403 agent_plugin_provider_refused`로 차단), 계정 관리·관리자·큐레이션·파괴적 수명주기 경로는 `owner` 범위를 요구한다.
 - `readonly` 토큰과 읽기 전용 세션은 쓰기 경로를 통과할 수 없다.
 - 익명 읽기 허용 여부는 전역 환경변수(`CLAIRE_ANONYMOUS_READONLY`는 스키마 v48에서 퇴역)가 아니라 지식베이스별 `knowledge_bases.is_public`과 계정 `profile_public`(네트워크 모드)으로 제어한다. 비공개 지식베이스와 숨김 문서(`hidden=1`)는 익명 읽기 계층에서 제외되며 미인증·권한 부족 요청은 존재 은닉을 위해 `404`를 반환한다.
 - 익명 읽기는 owner 쓰기를 비활성화하지 않는다.

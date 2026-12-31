@@ -2441,8 +2441,8 @@ test.describe('document context panel (HW-3)', () => {
     // Unknown stage 'semantic_high' must render as plain text without .prov class
     await expect(tabPanel.locator('dt span:not(.prov)', { hasText: 'semantic_high' })).toBeVisible();
 
-    // Agent-client extraction without a recorded model must never fall back to displaying raw 'agent_client'
-    doc2Provider = 'agent_client';
+    // Agent-plugin extraction without a recorded model must never fall back to displaying raw 'agent_plugin'
+    doc2Provider = 'agent_plugin';
     doc2Model = null;
     await page.locator('#doclist .docitem').filter({ hasText: '테스트 문서 1' }).click();
     await page.locator('#doclist .docitem').filter({ hasText: '테스트 문서 2' }).click();
@@ -2450,7 +2450,7 @@ test.describe('document context panel (HW-3)', () => {
     await expect(page.locator('#ctx-src-model')).toHaveCount(0);
     await expect(page.locator('#ctx-src-client')).toHaveCount(0);
 
-    // An agent client that sent no model name: the badge and the Source tab show the name of the client
+    // An agent plugin that sent no model name: the badge and the Source tab show the name of the client
     doc2Client = 'Codex';
     await page.locator('#doclist .docitem').filter({ hasText: '테스트 문서 1' }).click();
     await page.locator('#doclist .docitem').filter({ hasText: '테스트 문서 2' }).click();
@@ -2460,8 +2460,8 @@ test.describe('document context panel (HW-3)', () => {
     await expect(page.locator('#ctx-src-model')).toHaveCount(0);
     await expect(page.locator('#ctx-src-client')).toHaveText('Codex');
 
-    // Agent-client extraction with a recorded model renders the model name without 'agent_client'; the Source tab keeps the name of the client
-    doc2Provider = 'agent_client';
+    // Agent-plugin extraction with a recorded model renders the model name without 'agent_plugin'; the Source tab keeps the name of the client
+    doc2Provider = 'agent_plugin';
     doc2Model = 'gemini-3.8-flash';
     await page.locator('#doclist .docitem').filter({ hasText: '테스트 문서 1' }).click();
     await page.locator('#doclist .docitem').filter({ hasText: '테스트 문서 2' }).click();

@@ -303,8 +303,8 @@ URL, 일반 텍스트, 또는 로컬 파일로부터 문서를 수집하고 지�
   * `--effort <level>`, `-e <level>`: LLM 추론 노력 수준 지정 (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`; 활성 프로바이더 지원 범위 검증).
   * `--expand` / `--no-expand`: 본문에서 추출된 외부 링크 URL들을 링크 확장 큐(`expand_queue`)에 등록하거나 제외.
   * `--format adoc`: 상세 detail 렌더링 포맷 지정 (`adoc`만 지원, RD23).
-  * `--extraction-mode {provider,client}`: 이 적재의 추출 모드(AED4-rev). `provider`는 서버 프로바이더로 즉시 추출하고, `client`는 원문을 에이전트 클라이언트 대기열에 넣는다(`(mode=client-staging)` 출력). 미지정 시 API(서버 프로바이더)가 있으면 `provider`, 없으면 `client`.
-  * `--rendition {concise,academic}`: 대표 정리본(기본) 외에 이 정리본도 만든다. 여러 개는 옵션을 되풀이한다. 정리본마다 모델 호출이 한 번 는다. `provider`는 바로 만들고(`RENDITION concise: made`), `client`는 에이전트 클라이언트 작업에 넣는다(`RENDITIONS: queued for the agent client`).
+  * `--extraction-mode {provider,client}`: 이 적재의 추출 모드(AED4-rev). `provider`는 서버 프로바이더로 즉시 추출하고, `client`는 원문을 에이전트 플러그인 대기열에 넣는다(`(mode=client-staging)` 출력). 미지정 시 API(서버 프로바이더)가 있으면 `provider`, 없으면 `client`.
+  * `--rendition {concise,academic}`: 대표 정리본(기본) 외에 이 정리본도 만든다. 여러 개는 옵션을 되풀이한다. 정리본마다 모델 호출이 한 번 는다. `provider`는 바로 만들고(`RENDITION concise: made`), `client`는 에이전트 플러그인 작업에 넣는다(`RENDITIONS: queued for the agent plugin`).
 
 #### `reingest <target>`
 기존 문서 또는 URL을 다시 수집하여 엔티티, 관계, 임베딩, 요약, 상세(detail)를 완전히 재적재한다.
@@ -314,7 +314,7 @@ URL, 일반 텍스트, 또는 로컬 파일로부터 문서를 수집하고 지�
   * `-t <theme>`, `--theme <theme>`: 대상 테마 지정 (ID, 시퀀스, 또는 레이블).
   * `--full`, `--full-content`: 원문 길이 제한 없이 전체 무절단 수집.
   * `--effort <level>`: LLM 사고/추론 레벨 지정 (`none`, `minimal`, `low`, `medium`, `high`, `max`).
-  * `--extraction-mode {provider,client}`: `provider`는 서버 프로바이더로 다시 추출하고, `client`는 원문을 다시 수집해 에이전트 클라이언트 대기열에 넣는다(URL 없는 기존 문서는 `provider`로만 다시 추출). 미지정 시 `ingest`와 같은 기본값.
+  * `--extraction-mode {provider,client}`: `provider`는 서버 프로바이더로 다시 추출하고, `client`는 원문을 다시 수집해 에이전트 플러그인 대기열에 넣는다(URL 없는 기존 문서는 `provider`로만 다시 추출). 미지정 시 `ingest`와 같은 기본값.
   * `--untombstone`: 대상 문서가 이전에 소각(Purge)되어 툼스톤이 등록된 경우, 툼스톤을 원자적으로 해제하고 재적재 허용.
   * `--apply`: 실제 재적재 실행 (기본값: Dry-Run 진단 리포트 출력).
   * `--dry-run`: 변경 없이 시뮬레이션 진단만 출력 (기본값).

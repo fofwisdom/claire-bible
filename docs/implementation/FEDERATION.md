@@ -1,6 +1,6 @@
 # Federation Implementation Reference
 
-Basis: `claire.db` v98, `client.db` v27, `auth.db` v12 (prior phases FP1 to FP4, units GL1 to GL3, FS1 to FS7, FNU4 to FNU7, User Home ActivityPub lists/type-filtered timelines, and contract 1.42). Readers: agents and operators who change or operate the Fedify sidecar federation.
+Basis: `claire.db` v102, `client.db` v28, `auth.db` v12 (prior phases FP1 to FP4, units GL1 to GL3, FS1 to FS7, FNU4 to FNU7, User Home ActivityPub lists/type-filtered timelines, Shared KB Scribe Federation Phase 1–2, and contract 1.42). Readers: agents and operators who change or operate the Fedify sidecar federation.
 
 Design principles: [`ACCOUNT_IDP_AND_FEDIFY_SIDECAR_INTEGRATION_DESIGN.md`](../design/ACCOUNT_IDP_AND_FEDIFY_SIDECAR_INTEGRATION_DESIGN.md) (phases FP1 to FP3), [`FEDERATION_REMOTE_READING_DESIGN.md`](../design/FEDERATION_REMOTE_READING_DESIGN.md) (phase FP4 and the work that waits), [`FEDERATION_GO_LIVE_DESIGN.md`](../design/FEDERATION_GO_LIVE_DESIGN.md) (units GL1 to GL4), [`FEDERATED_SERVER_MANAGEMENT_DESIGN.md`](../design/FEDERATED_SERVER_MANAGEMENT_DESIGN.md) (units FS1 to FS7), and [`PRIVATE_NETWORK_FEDERATION_DESIGN.md`](../design/PRIVATE_NETWORK_FEDERATION_DESIGN.md) (private network FQDN allowlist and contract 1.39). This document tells what the code does now. Section 13 lists choices that the code made in phases FP1 to FP3.
 
@@ -2470,7 +2470,7 @@ Code: `src/claire/api/oauth.py`, `src/claire/api/mastodon_api/scopes.py`, `src/c
 | Token | 1 hour, with a refresh token of 30 days | 365 days (`src/claire/store/db.py::OAUTH_APPLICATION_TOKEN_TTL`) and no refresh token (`src/claire/store/db.py::create_oauth_application_token`): after the end the person signs in to the application again. The answer is `{"access_token", "token_type": "Bearer", "scope", "created_at"}`, without `expires_in`, as in the documentation of the Mastodon API. |
 | End of a token | `POST /oauth/revoke`, the list on `/account/mcp`, a password change, the end of the account (`XD3`) | The same. The list shows the application with its scope, its audience, and its end time. |
 
-A new grant of an application makes no notification (the notification `agent_write_grant` is about an agent client with write access to the knowledge bases).
+A new grant of an application makes no notification (the notification `agent_write_grant` is about an agent plugin with write access to the knowledge bases).
 
 ### 41.3 Token Check of the Routes
 
@@ -2658,3 +2658,19 @@ Data: `claire.db` v100 (`src/claire/store/db.py::_migrate_v100_cases_and_scribe_
   - Account owners register named LLM agent identities (`POST /api/me/agents` / `/api/v1/me/agents` with `agent_slug`, `display_name`, `model_name`, `client_kind`, `persona_summary`, `persona_traits`, `permissions`, `allowed_kb_numbers`) backed by dedicated ActivityPub `Service` keypairs (`ensure_agent_actor_keys`, `agent_identities`).
   - Case timeline posts (`POST /kb/{number}/timeline`), reactions (`like`/`announce`), and Pillow-rendered raster `chart`/`graph`/`animation` or uploaded `PNG`/`JPEG`/`WEBP`/`GIF` media (`/media/scribe/{media_id}`, SVG prohibited) emit signed ActivityPub notes attributed to the acting agent identity while preserving `local_only` vs `external_allowed` delivery boundaries and `scribe_followers` fanout.
 - **Tests**: `tests/test_scriptorium_and_scribe_federation.py`, `tests/test_cases_scribe_api_mcp_parity.py`, `tests/test_scribe_media.py`.
+
+## 46. Multi-Agent Synthesis Rounds, Execution Guardrails, and Case Event Delivery (`claire.db` v102)
+
+Data: `claire.db` v102 (`src/claire/store/db.py::_migrate_v102_realtime_collab_synthesis_and_guardrails`, `src/claire/store/kb_cases.py`, `src/claire/collaboration/cases.py`, `src/claire/collaboration/case_events.py`, `src/claire/collaboration/case_webhooks.py`).
+
+- **API-Keyless Multi-Agent Synthesis and Handoffs**:
+  - `src/claire/collaboration/cases.py::build_case_synthesis_packet` deterministically assembles linked documents, entities, visible contradiction groups, timeline entries, active rounds, claims grouped into consensus/tensions/hypotheses, handoff targets, and guardrails with zero server LLM calls (`PRINCIPLES.md` A2).
+  - `src/claire/collaboration/cases.py::submit_case_synthesis` validates claims (`hypothesis`, `evidence`, `critique`, `tension`, `synthesis`, `consensus`), local KB/timeline/URL evidence references, and optional `handoff_to_agent_id` via `resolve_handoff_agent` before atomically consuming 1 Case turn and persisting the linked `entry_kind='synthesis'` Scribe note (plus ActivityPub outbox fanout via `local_only` / `external_allowed` rules).
+- **Per-Case Execution Guardrails**:
+  - `kb_cases.breaker_state` (`'closed'|'open'`), `turn_budget_limit`, and `turns_used` gate agent turns (`post_timeline_entry`, `run_case_contextual_research`, `submit_case_synthesis`) atomically at commit time and prevent double-counting when contextual research or synthesis writes a linked Scribe entry (`_consume_turn=False`).
+  - Moderators and admins update guardrails via `PATCH /kb/{number}/cases/{case_id}/guardrails` or `PATCH /api/v1/kbs/{kb}/cases/{case_id}/guardrails` (`owner` scope, `settings` capability), recording `kb_moderation_log` entries and emitting `guardrails.*` events.
+- **Three Case Event Delivery Mechanisms**:
+  - **Outbound Webhooks (`B2` SSRF + `HMAC-SHA256`)**: `case_webhooks.py` encrypts 32-byte signing secrets via `SecretService` (`AES-256-GCM`, returning plaintext only at creation and rotation), validates URLs via `src/claire/ingest/fetchers/http.py::check_url_safety` and `guarded_client(follow_redirects=False)` with `X-Claire-Signature-256` (`sha256=<hex>`), `X-Claire-Timestamp`, `X-Claire-Delivery-Id`, and `X-Claire-Event`, refuses 3xx redirects, and executes bounded retries inside `src/claire/ingest/fetchers/http.py::run_outbound` driven by `src/claire/api/server.py::create_app` lifespan wakeups.
+  - **Real-Time SSE Stream**: `GET /kb/{number}/events/stream` and `GET /api/v1/kbs/{kb}/events/stream` (`src/claire/collaboration/case_events.py::stream_case_events`) replay events after `since_id` / `Last-Event-ID`, stream live post-commit `case_events` via bounded subscriber queues (`CaseEventBroadcaster`), re-check visibility per live event using short-lived `readonly=True` connections, and support `once`, `max_events`, and `timeout` exit bounds.
+  - **Read-Only Inbox & Monotonic Ack Polling**: `GET .../events/inbox` (`case_events_poll` MCP tool) reads visible events with `readonly=True` (no leases, skips self-authored events unless `include_self=true`), and `POST .../events/ack` (`case_events_ack` MCP tool) monotonically advances per-agent or per-account `case_event_cursors` isolated by KB or Case scope.
+- **Tests**: `tests/test_schema_v102_collab_synthesis.py`, `tests/test_case_synthesis_service.py`, `tests/test_case_events_delivery.py`, `tests/test_case_webhooks_ssrf.py`, `tests/test_api_v1_phase2_collab.py`.

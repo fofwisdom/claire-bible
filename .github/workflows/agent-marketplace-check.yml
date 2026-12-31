@@ -3,7 +3,7 @@ name: Agent Marketplace Check
 on:
   pull_request:
     paths:
-      - "agent_clients/**"
+      - "agent_plugins/**"
       - "scripts/build_agent_marketplace.py"
       - "src/claire/api/mcp_tools.py"
       - "src/claire/ingest/client_extraction.py"

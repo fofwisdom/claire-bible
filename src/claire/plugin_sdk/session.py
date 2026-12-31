@@ -17,7 +17,7 @@ class IngestSession:
         self._vstore = vstore
 
     def ingest(self, url: str, *, source: str, full_content: bool = True) -> Any:
-        """Ingest ``url`` with the default extraction mode of the account (the server API when the account has one, else the queue of the agent client). The result has ``error`` (``None`` on success) and ``telegram_summary()``."""
+        """Ingest ``url`` with the default extraction mode of the account (the server API when the account has one, else the queue of the agent plugin). The result has ``error`` (``None`` on success) and ``telegram_summary()``."""
         from ..accounts.provider_policy import context_of
         from ..ingest.extraction_mode import available_extraction_modes
         from ..ingest.pipeline import ingest

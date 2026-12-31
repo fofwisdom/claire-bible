@@ -1,6 +1,6 @@
 # 구현 상태: 알려진 제약 · 보류 결정 · 테스트 기준선
 
-기준일: 2026-12-19 (커밋 `e4aa3d10` 기준; `claire.db` v95, `client.db` v26, `auth.db` v12) · 대상 독자: 기능을 바꾸는 에이전트 · 근거 태그: [`PROVIDERS.md`](PROVIDERS.md)와 같다(`[코드]`, `[실측]`, `[결정]`, `[미검증]`)
+기준일: 2026-12-31 (`claire.db` v102, `client.db` v28, `auth.db` v12) · 대상 독자: 기능을 바꾸는 에이전트 · 근거 태그: [`PROVIDERS.md`](PROVIDERS.md)와 같다(`[코드]`, `[실측]`, `[결정]`, `[미검증]`)
 
 이 문서는 **치명적이지 않은** 구현 상태만 적는다. 버그는 아니지만 알고 시작해야 하는 제약, 소유자가 보류한 결정, 이미 실패하는 테스트가 대상이다. 작업 전에 해당 절만 읽으면 따로 분석하지 않고 착수할 수 있게 쓴다.
 
@@ -60,7 +60,7 @@
 4. 엔티티 마크의 클릭·호버 판정은 캐럿 위치와 범위 사각형을 함께 본다. 줄 끝 여백이나 문단 옆 여백은 마크로 판정하지 않는다. 마크 후보는 엔티티 이름과 별칭뿐이고 식별자는 후보가 아니다.
 5. 상단 바의 `/syndication` 링크(`#syndlink`)와 홈의 단계 띠(`#home-flow`)는 owner에게만 보인다. 띠의 세 링크는 `/syndication?stage=collect|ingest|publish`로 간다. 타임라인·안 읽음·멘션·게시 문서 수는 `/syndication` 단계 막대와 같은 값이다(FP4-5, `FEDERATION.md` 19절).
 6. 좁은 화면(≤720px)에서 뷰 전환은 하단 바(`#botnav`)에 있고, 명령 팔레트 단추는 상단 바의 둘째 줄에 남는다. 목록 필터(`#q`)는 목록 서랍 안에 있다. 하단 바에는 프레젠테이션 단추가 없다.
-7. 본문 상단의 태그는 모두 `.prov.det` 모양이다. 원문이 잘린 문서는 원문 배지 하나만 보이고(글자 수 포함), 잘린 이유는 배지의 툴팁과 `data-trunc`에 있다. 적재 모델 배지(`.model-badge`)는 원문 배지 오른쪽에 있고 값은 `GET /document`의 `extraction_model`이다. 모델이 없으면 에이전트 클라이언트 추출은 `extraction_client`(에이전트 클라이언트 이름)를, 서버 프로바이더 추출은 `extraction_provider`를 표시한다. 공유 페이지는 원문 배지가 없어 기존 절단 태그를 유지한다.
+7. 본문 상단의 태그는 모두 `.prov.det` 모양이다. 원문이 잘린 문서는 원문 배지 하나만 보이고(글자 수 포함), 잘린 이유는 배지의 툴팁과 `data-trunc`에 있다. 적재 모델 배지(`.model-badge`)는 원문 배지 오른쪽에 있고 값은 `GET /document`의 `extraction_model`이다. 모델이 없으면 에이전트 플러그인 추출은 `extraction_client`(에이전트 플러그인 이름)를, 서버 프로바이더 추출은 `extraction_provider`를 표시한다. 공유 페이지는 원문 배지가 없어 기존 절단 태그를 유지한다.
 
 ### 1.5 Application bar of all pages [code]
 
@@ -133,7 +133,7 @@ Limits:
 3. 복합 적재의 PDF 첨부는 `required=False`라서 `data/raw/attachments/`에 저장되지 않는다. `save_inbound_file`의 수신 사본만 남는다.
 4. 옛 `Docling` 기본 라벨이 남아 있다: `composite.py`(`parser_requested`/`parser_used` 기본값), `src/claire/telegram/bot.py`의 PDF 대체 안내문, `reader.js`와 `reader.tag.docling_fallback` 카탈로그 키.
 5. YouTube `raw_text`는 `video_max_extract_chars`가 아니라 `raw_char_budget`(20,000자)을 쓴다. 의도인지 [미검증].
-6. 추출 모드(AED4-rev): 재적재·재생성 창에는 추출 모드 선택이 없고 API로만 다시 추출한다(에이전트 클라이언트로 다시 추출하려면 에이전트가 `extract_stage(document_id=…, force=True)`를 쓴다). 문서 복사(`/api/syndication/dispatch`)는 창이 없어 계정의 기본 모드를 쓴다. v45 이전의 `raw_inbox` 행은 모드가 없어 재시도 때 계정의 기본 모드를 쓴다. 대기열로 적재한 피드·타임라인 항목은 추출 전에도 `linked`를 받지만 문서는 추출 뒤에 보인다.
+6. 추출 모드(AED4-rev): 재적재·재생성 창에는 추출 모드 선택이 없고 API로만 다시 추출한다(에이전트 플러그인으로 다시 추출하려면 에이전트가 `extract_stage(document_id=…, force=True)`를 쓴다). 문서 복사(`/api/syndication/dispatch`)는 창이 없어 계정의 기본 모드를 쓴다. v45 이전의 `raw_inbox` 행은 모드가 없어 재시도 때 계정의 기본 모드를 쓴다. 대기열로 적재한 피드·타임라인 항목은 추출 전에도 `linked`를 받지만 문서는 추출 뒤에 보인다.
 
 7. AI 프로바이더 화면(PROVIDER_SETTINGS_SIMPLIFICATION_DESIGN.md): `PATCH /providers`에는 단계 인증과 관리자 감사 기록이 없다(서버 등급은 단계 인증·감사가 있는 `/admin/server`로 옮겼다). 이미지 해석(VLM)은 서버 환경 변수 `CLAIRE_ENABLE_VLM_TRANSCRIPTION`·`CLAIRE_VLM_*`로만 켜고 끄며 화면은 상태만 보인다. `POST /providers/check`(옛 화면의 실시간 잠금 검사)는 남아 있지만 화면이 부르지 않는다. 저장 뒤 설정 캐시는 웹 프로세스에서만 비우므로 다른 프로세스(봇, 작업 루프)는 다시 시작할 때까지 옛 값을 쓸 수 있다 [미검증].
 
@@ -194,7 +194,7 @@ Limits:
 3. robots `Disallow` 목록에 `/admin`, `/settings`, `/api`, `/@{username}/` 경로가 없다.
 4. sitemap 캐시는 문서를 숨겨도 지워지지 않고 TTL(기본 900초)을 기다린다. 한 테마의 오류와 공유 토큰 생성 중 `sqlite3.OperationalError`는 무시되어 일부만 담긴 sitemap이 정상처럼 보인다(C2).
 5. `KnowledgeBaseManager.get_kb(None)`은 관리자 기본 테마가 없으면 `is_personal` 테마나 테마 0으로 대체한다.
-6. MCP: `mcp_telemetry` records `client_id` attribution (`oauth:<id>` / `api:<id>` / `env:*`), and general MCP read/write tools do not enforce per-credential call rate limits, whereas agent extraction calls share per-grant sliding-hour limits across MCP, API v1, and the web API (`src/claire/api/extraction_rate_limit.py`: `120` stage, `1,200` read, `600` submit per grant; `240`/`2,400`/`1,200` per account; [EXTRACTION.md](EXTRACTION.md) §9, [TELEMETRY.md](TELEMETRY.md)). Built-in OAuth 2.1 Authorization Server routes (`/oauth/*`, `/.well-known/oauth-authorization-server`, `/device`, `/api/me/oauth/grants`, `/api/v1/me/oauth/grants`) are active under `BO1`–`BO9`; legacy Rauthy Resource Server routes and `/api/me/mcp/clients` are retired. Out of all 19 MCP tools (including `layer_list`, `bridge_list`, and `include_bridges` on `entity_get`/`graph_context`), 18 tools operate strictly on SQLite without calling any LLM or provider, while `extract_submit` calls the configured embedding provider (`embed_many`) as the sole precomputed-embedding provider exception (`AED7`, [API_AND_MCP_GUIDE.md](API_AND_MCP_GUIDE.md) §3.2).
+6. MCP: `mcp_telemetry` records `client_id` attribution (`oauth:<id>` / `api:<id>` / `env:*`), and general MCP read/write tools do not enforce per-credential call rate limits, whereas agent extraction calls share per-grant sliding-hour limits across MCP, API v1, and the web API (`src/claire/api/extraction_rate_limit.py`: `120` stage, `1,200` read, `600` submit per grant; `240`/`2,400`/`1,200` per account; [EXTRACTION.md](EXTRACTION.md) §9, [TELEMETRY.md](TELEMETRY.md)). Built-in OAuth 2.1 Authorization Server routes (`/oauth/*`, `/.well-known/oauth-authorization-server`, `/device`, `/api/me/oauth/grants`, `/api/v1/me/oauth/grants`) are active under `BO1`–`BO9`; legacy Rauthy Resource Server routes and `/api/me/mcp/clients` are retired. Out of all 36 MCP tools (including Shared KB case/scribe/synthesis/event tools and `layer_list`, `bridge_list`, and `include_bridges` on `entity_get`/`graph_context`), 35 tools operate strictly on SQLite without calling any LLM or provider, while `extract_submit` calls the configured embedding provider (`embed_many`) as the sole precomputed-embedding provider exception (`AED7`, [API_AND_MCP_GUIDE.md](API_AND_MCP_GUIDE.md) §3.2).
 
 ### 4.7 운영, 텔레메트리, 데이터 ([`TELEMETRY.md`](TELEMETRY.md), [`OPERATIONS.md`](OPERATIONS.md), [`FEDERATION.md`](FEDERATION.md))
 

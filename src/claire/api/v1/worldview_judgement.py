@@ -1,6 +1,6 @@
 """`/api/v1/kbs/personal/.../worldview-judgement`: the worldview judgement of documents of the caller's personal knowledge base that are not judged (KNOWLEDGE_UNIT_WORLDVIEW_DESIGN.md Section 14).
 
-The judgement asks the server provider of the account (the API path), thus an agent client gets 403 ``agent_client_provider_refused``: an agent client judges a document by a regeneration. The server never starts a judgement by itself; these routes are the action of the owner.
+The judgement asks the server provider of the account (the API path), thus an agent plugin gets 403 ``agent_plugin_provider_refused``: an agent plugin judges a document by a regeneration. The server never starts a judgement by itself; these routes are the action of the owner.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from ...ingest import worldview_judgement as wj
-from ._context import V1Context, kb_number_str, refuse_server_api_for_agent_client, resolve_personal_kb_context
+from ._context import V1Context, kb_number_str, refuse_server_api_for_agent_plugin, resolve_personal_kb_context
 from .errors import V1Error, not_found_error, v1_endpoint
 
 JudgementStatus = Literal["judged", "partly_judged", "already_judged", "graph_updated", "not_extracted", "extraction_unreadable", "changed", "failed"]
@@ -67,7 +67,7 @@ def build_worldview_judgement_handlers(ctx: V1Context) -> dict[str, Any]:
 
     async def _run(request: Request, **kwargs: Any) -> JSONResponse:
         kb, _, kb_svc = resolve_personal_kb_context(ctx, request)
-        await refuse_server_api_for_agent_client(ctx, request)
+        await refuse_server_api_for_agent_plugin(ctx, request)
         try:
             run = await ctx.run_expensive(kb_svc.judge_worldviews, **kwargs)
         except LookupError:

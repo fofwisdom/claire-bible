@@ -116,11 +116,25 @@ KB_ROUTES = [
     ("POST", "/cases/{case_id}/items", "write", "case_participate"),
     ("DELETE", "/cases/{case_id}/items/{item_kind}/{item_id}", "owner", "curate"),
     ("GET|HEAD", "/cases/{case_id}/digest", "readonly", "read"),
+    ("POST", "/cases/{case_id}/research", "write", "scribe_post"),
+    ("GET|HEAD", "/cases/{case_id}/synthesis", "readonly", "read"),
+    ("POST", "/cases/{case_id}/synthesis", "write", "scribe_post"),
+    ("GET|HEAD", "/cases/{case_id}/guardrails", "readonly", "read"),
+    ("PATCH", "/cases/{case_id}/guardrails", "owner", "settings"),
     ("GET|HEAD", "/timeline/permissions", "readonly", "read"),
     ("POST", "/timeline/media", "write", "scribe_post"),
     ("GET|HEAD", "/timeline", "readonly", "read"),
     ("POST", "/timeline", "write", "scribe_post"),
     ("POST", "/timeline/{post_id}/react", "write", "scribe_post"),
+    ("GET|HEAD", "/events/stream", "readonly", "read"),
+    ("GET|HEAD", "/events/inbox", "readonly", "read"),
+    ("POST", "/events/ack", "write", "case_participate"),
+    ("GET|HEAD", "/webhooks", "owner", "settings"),
+    ("POST", "/webhooks", "owner", "settings"),
+    ("PATCH", "/webhooks/{webhook_id}", "owner", "settings"),
+    ("DELETE", "/webhooks/{webhook_id}", "owner", "settings"),
+    ("POST", "/webhooks/{webhook_id}/rotate-secret", "owner", "settings"),
+    ("GET|HEAD", "/webhooks/{webhook_id}/deliveries", "owner", "settings"),
     ("GET|HEAD", "/moderation-log", "owner", "people"),
     ("GET|HEAD", "/auto-denials", "owner", "people"),
     ("DELETE|PUT", "/auto-denials/{account}", "owner", "people"),
@@ -193,11 +207,25 @@ KB_ROUTES = [
     ("POST", "/api/v1/kbs/{kb}/cases/{case_id}/items", "write", "case_participate"),
     ("DELETE", "/api/v1/kbs/{kb}/cases/{case_id}/items/{item_kind}/{item_id}", "owner", "curate"),
     ("GET|HEAD", "/api/v1/kbs/{kb}/cases/{case_id}/digest", "readonly", "read"),
+    ("POST", "/api/v1/kbs/{kb}/cases/{case_id}/research", "write", "scribe_post"),
     ("GET|HEAD", "/api/v1/kbs/{kb}/timeline/permissions", "readonly", "read"),
     ("POST", "/api/v1/kbs/{kb}/timeline/media", "write", "scribe_post"),
     ("GET|HEAD", "/api/v1/kbs/{kb}/timeline", "readonly", "read"),
     ("POST", "/api/v1/kbs/{kb}/timeline", "write", "scribe_post"),
     ("POST", "/api/v1/kbs/{kb}/timeline/{post_id}/react", "write", "scribe_post"),
+    ("GET|HEAD", "/api/v1/kbs/{kb}/cases/{case_id}/synthesis", "readonly", "read"),
+    ("POST", "/api/v1/kbs/{kb}/cases/{case_id}/synthesis", "write", "scribe_post"),
+    ("GET|HEAD", "/api/v1/kbs/{kb}/cases/{case_id}/guardrails", "readonly", "read"),
+    ("PATCH", "/api/v1/kbs/{kb}/cases/{case_id}/guardrails", "owner", "settings"),
+    ("GET|HEAD", "/api/v1/kbs/{kb}/events/stream", "readonly", "read"),
+    ("GET|HEAD", "/api/v1/kbs/{kb}/events/inbox", "readonly", "read"),
+    ("POST", "/api/v1/kbs/{kb}/events/ack", "write", "case_participate"),
+    ("GET|HEAD", "/api/v1/kbs/{kb}/webhooks", "owner", "settings"),
+    ("POST", "/api/v1/kbs/{kb}/webhooks", "owner", "settings"),
+    ("PATCH", "/api/v1/kbs/{kb}/webhooks/{webhook_id}", "owner", "settings"),
+    ("DELETE", "/api/v1/kbs/{kb}/webhooks/{webhook_id}", "owner", "settings"),
+    ("POST", "/api/v1/kbs/{kb}/webhooks/{webhook_id}/rotate-secret", "owner", "settings"),
+    ("GET|HEAD", "/api/v1/kbs/{kb}/webhooks/{webhook_id}/deliveries", "owner", "settings"),
     # ALIAS_CORRECTION_DESIGN.md Section 12.2: the cases of the alias correction for the editors of the knowledge base.
     ("GET|HEAD", "/api/v1/kbs/{kb}/alias-correction/cases", "owner", "maintain"),
     ("POST", "/api/v1/kbs/{kb}/alias-correction/cases/{case_id}/verdict", "owner", "maintain"),
@@ -419,7 +447,13 @@ async def test_idp_group_claim_changes_no_right() -> None:
     assert profile == {"iss": "https://idp.example.com", "sub": "user-1", "email": "user@example.com", "email_verified": True, "display_name": "User One", "sid": None, "auth_time": None}
     # `claims` holds the verified ID token claims for one reader only: the claim filter of the trusted signup (external IdP completion design XA4) decides if a person can make a member account at the first sign-in. It gives no role, scope, or right to an active account, and no other code reads `claims`.
     source_root = Path(__file__).resolve().parents[1] / "src" / "claire"
-    readers = [f"{path.relative_to(source_root)}: {line.strip()}" for path in sorted(source_root.rglob("*.py")) if path.name != "oidc.py" for line in path.read_text(encoding="utf-8").splitlines() if re.search(r"\.claims\b", line)]
+    readers = [
+        f"{path.relative_to(source_root)}: {line.strip()}"
+        for path in sorted(source_root.rglob("*.py"))
+        if path.name != "oidc.py"
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if re.search(r"\.claims\b", line) and not re.search(r"\b(?:body|req)\.claims\b", line)
+    ]
     assert len(readers) == 1 and readers[0].startswith("api/accounts_routes/idp.py:"), readers
     assert "signup_claim_matches(provider, identity.claims)" in readers[0], readers
 

@@ -7,8 +7,10 @@
 
 from __future__ import annotations
 
+import html as html_mod
 import re
 import shutil
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
@@ -46,8 +48,196 @@ _IMG_NOISE_RE = re.compile(
     r"share|social|ads?|advert|banner|tracking|beacon|analytics)(?:[/_\-.]|$)",
     re.IGNORECASE,
 )
+_IMG_PLACEHOLDER_RE = re.compile(
+    r"w80_blur|(?:^|[/_\-.?=&])(?:placeholder|loading|blank|spacer|1x1)(?:[/_\-.?=&]|$)",
+    re.IGNORECASE,
+)
+_PRIMARY_IFRAME_NAMES = frozenset({"mainframe", "contentframe", "main"})
+_TWO_LEVEL_SUFFIXES = frozenset({
+    "co.kr", "or.kr", "go.kr", "ac.kr", "ne.kr", "re.kr", "pe.kr",
+    "co.jp", "or.jp", "go.jp", "ac.jp", "ne.jp",
+    "co.uk", "org.uk", "gov.uk", "ac.uk",
+    "com.au", "org.au", "gov.au", "edu.au",
+    "com.br", "com.cn", "org.cn", "gov.cn", "com.tw",
+})
+_AD_TRACKING_FRAME_HOST_RE = re.compile(
+    r"(?:^|\.)(?:doubleclick\.net|googlesyndication\.com|googleadservices\.com|"
+    r"googletagmanager\.com|google-analytics\.com|adservice\.google\.[a-z.]+|"
+    r"adnxs\.com|criteo\.(?:com|net)|taboola\.com|outbrain\.com|"
+    r"amazon-adsystem\.com|scorecardresearch\.com|quantserve\.com|"
+    r"rubiconproject\.com|pubmatic\.com|openx\.net|casalemedia\.com)$",
+    re.IGNORECASE,
+)
+_AD_TRACKING_FRAME_PATH_RE = re.compile(
+    r"(?:^|/)(?:tr|pixel|beacon|adframe|ad_frame|ads?\.html?|analytics)(?:/|$|\?)",
+    re.IGNORECASE,
+)
+_HEAD_OPEN_RE = re.compile(r"(<head\b[^>]*>)", re.IGNORECASE)
+_HTML_OPEN_RE = re.compile(r"(<html\b[^>]*>)", re.IGNORECASE)
 _MAX_IMAGES = 12        # 문서당 후보 이미지 상한(LLM 큐레이션 입력 폭 통제)
 _IMG_MIN_DIM = 150      # width/height 속성이 명시돼 있고 이보다 작으면 장식/아이콘으로 보고 제외
+
+
+def _is_placeholder_img_src(val: str) -> bool:
+    """Return True when an image src value is empty, a data URI, or a placeholder URL."""
+    s = (val or "").strip()
+    if not s or s.lower().startswith("data:"):
+        return True
+    return bool(_IMG_PLACEHOLDER_RE.search(s))
+
+
+def _origin_key(url: str) -> tuple[str, str, int] | None:
+    """Return the normalized (scheme, hostname, port) origin tuple for an http(s) URL."""
+    parts = urllib.parse.urlsplit(url)
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower()
+    if scheme not in ("http", "https") or not host:
+        return None
+    try:
+        port = parts.port
+    except ValueError:
+        return None
+    if port is None:
+        port = 443 if scheme == "https" else 80
+    return (scheme, host, port)
+
+
+def _registrable_domain(host: str) -> str:
+    """Return an approximate registrable domain suffix for frame preference checks."""
+    labels = [part for part in host.lower().strip(".").split(".") if part]
+    if len(labels) <= 2:
+        return ".".join(labels)
+    if ".".join(labels[-2:]) in _TWO_LEVEL_SUFFIXES:
+        return ".".join(labels[-3:])
+    return ".".join(labels[-2:])
+
+
+def _is_ad_tracking_frame(url: str) -> bool:
+    """Return True when a frame URL points to a known ad or tracking endpoint."""
+    parts = urllib.parse.urlsplit(url)
+    host = (parts.hostname or "").lower()
+    if host and _AD_TRACKING_FRAME_HOST_RE.search(host):
+        return True
+    if parts.path and _AD_TRACKING_FRAME_PATH_RE.search(parts.path):
+        return True
+    return False
+
+
+def _find_primary_iframe_url(html: str, page_url: str) -> str | None:
+    """Return the resolved same-origin URL of the primary iframe candidate, or None."""
+    from lxml import html as lh
+
+    page_origin = _origin_key(page_url)
+    if page_origin is None:
+        return None
+    try:
+        tree = lh.fromstring(html)
+    except Exception:  # noqa: BLE001
+        return None
+
+    body_iframes = tree.xpath("//body//iframe")
+    candidate = None
+    for iframe in body_iframes or tree.xpath("//iframe"):
+        raw_src = (iframe.get("src") or "").strip()
+        if not raw_src:
+            continue
+        ident = (iframe.get("id") or "").strip().lower()
+        name = (iframe.get("name") or "").strip().lower()
+        if ident in _PRIMARY_IFRAME_NAMES or name in _PRIMARY_IFRAME_NAMES:
+            candidate = iframe
+            break
+
+    if candidate is None and len(body_iframes) == 1:
+        raw_src = (body_iframes[0].get("src") or "").strip()
+        if raw_src:
+            candidate = body_iframes[0]
+
+    if candidate is None:
+        return None
+    resolved = urllib.parse.urljoin(page_url, (candidate.get("src") or "").strip())
+    if resolved == page_url:
+        return None
+    if _origin_key(resolved) != page_origin:
+        return None
+    return resolved
+
+
+def _has_html_title_metadata(raw_html: str) -> bool:
+    """Return True when HTML contains a non-empty og:title or <title> element."""
+    from lxml import html as lh
+
+    try:
+        tree = lh.fromstring(raw_html)
+    except Exception:  # noqa: BLE001
+        return False
+    if any((v or "").strip() for v in tree.xpath("//meta[@property='og:title']/@content")):
+        return True
+    return any((v or "").strip() for v in tree.xpath("//title/text()"))
+
+
+def _with_fallback_title(raw_html: str, fallback_title: str) -> str:
+    """Insert an escaped <title> tag into HTML that lacks title metadata."""
+    tag = f"<title>{html_mod.escape(fallback_title)}</title>"
+    if _HEAD_OPEN_RE.search(raw_html):
+        return _HEAD_OPEN_RE.sub(lambda m: m.group(1) + tag, raw_html, count=1)
+    if _HTML_OPEN_RE.search(raw_html):
+        return _HTML_OPEN_RE.sub(lambda m: m.group(1) + f"<head>{tag}</head>", raw_html, count=1)
+    return f"<head>{tag}</head>{raw_html}"
+
+
+def _select_cdp_frame_html(page: Any, rendered_html: str, url: str) -> str:
+    """Pick a richer child frame HTML when the rendered main document is shorter than MIN_CONTENT."""
+    main_title, main_text = _extract_html(rendered_html, base_url=url)[:2]
+    if len(main_text) >= MIN_CONTENT:
+        return rendered_html
+
+    frames = getattr(page, "frames", ()) or ()
+    main_frame = getattr(page, "main_frame", None)
+    page_origin = _origin_key(url)
+    page_domain = _registrable_domain(page_origin[1]) if page_origin else ""
+
+    best_key: tuple[int, int, int] | None = None
+    best_html: str | None = None
+    for frame in frames:
+        if main_frame is not None and frame is main_frame:
+            continue
+        f_url = str(getattr(frame, "url", "") or "").strip()
+        if not f_url.lower().startswith(("http://", "https://")):
+            continue
+        if _is_ad_tracking_frame(f_url):
+            continue
+        f_origin = _origin_key(f_url)
+        if f_origin is None:
+            continue
+        if page_origin is not None and f_origin == page_origin:
+            affinity = 2
+        elif page_domain and _registrable_domain(f_origin[1]) == page_domain:
+            affinity = 1
+        else:
+            affinity = 0
+        try:
+            f_html = frame.content()
+        except Exception:  # noqa: BLE001
+            continue
+        if not isinstance(f_html, str) or not f_html:
+            continue
+        if len(f_html.encode("utf-8")) > BROWSER_MAX_TOTAL_BYTES:
+            continue
+        f_text = _extract_html(f_html, base_url=f_url)[1]
+        if len(f_text) <= len(main_text):
+            continue
+        key = (1 if affinity > 0 else 0, len(f_text), affinity)
+        if best_key is None or key > best_key:
+            best_key = key
+            best_html = f_html
+
+    if best_html is None:
+        return rendered_html
+    if main_title and not _has_html_title_metadata(best_html):
+        candidate = _with_fallback_title(best_html, main_title)
+        if len(candidate.encode("utf-8")) <= BROWSER_MAX_TOTAL_BYTES:
+            return candidate
+    return best_html
 
 
 class FetchStaticResult(tuple):
@@ -407,6 +597,27 @@ def _fetch_static(
 
         title, text, links, anchors, perr, images = _extract_html(
             resp.text, base_url=str(resp.url))
+        if len(text) < MIN_CONTENT:
+            iframe_url = _find_primary_iframe_url(resp.text, str(resp.url))
+            if iframe_url:
+                try:
+                    iframe_resp = client.get(iframe_url)
+                    if iframe_resp.status_code < 400:
+                        iframe_ctype = iframe_resp.headers.get("content-type", "").lower()
+                        if not is_media_content_type(iframe_ctype) and (
+                            not iframe_ctype or "html" in iframe_ctype or "xhtml" in iframe_ctype or "xml" in iframe_ctype
+                        ):
+                            i_title, i_text, i_links, i_anchors, i_perr, i_images = _extract_html(
+                                iframe_resp.text, base_url=str(iframe_resp.url or iframe_url)
+                            )
+                            if len(i_text) > len(text):
+                                if i_title and (not title or len(i_title) >= len(title)):
+                                    title = i_title
+                                text, links, anchors, perr, images = i_text, i_links, i_anchors, i_perr, i_images
+                except BlockedAddressError:
+                    raise
+                except Exception:  # noqa: BLE001 - ignore follow-up iframe fetch errors and keep the outer shell result
+                    pass
         return FetchStaticResult(title, text, links, anchors, perr, str(resp.url), images, False, {}, doc_type="web")
     except BlockedAddressError:
         raise
@@ -586,9 +797,18 @@ def _collect_images(tree, og_image: str | None) -> list[dict]:
     for img in tree.xpath("//img[not(ancestor::table)]"):
         if len(out) >= _MAX_IMAGES:
             break
-        # lazy-load 패턴(data-src 등)도 본다 — 많은 사이트가 src 에 placeholder 를 둔다.
-        src = (img.get("src") or img.get("data-src") or img.get("data-original")
-               or img.get("data-lazy-src") or "")
+        # Prefer a real lazy-load URL when src is empty or a placeholder.
+        raw_src = (img.get("src") or "").strip()
+        src = ""
+        if _is_placeholder_img_src(raw_src):
+            for attr in ("data-lazy-src", "data-src", "data-original"):
+                cand = (img.get(attr) or "").strip()
+                if cand.lower().startswith(("http://", "https://")) and not _is_placeholder_img_src(cand):
+                    src = cand
+                    break
+        if not src:
+            src = (img.get("src") or img.get("data-src") or img.get("data-original")
+                   or img.get("data-lazy-src") or "")
         # <figure><figcaption> 캡션 — 콘텐츠 이미지의 강한 신호이자 LLM 배치 단서.
         caption = ""
         fig = img.xpath("ancestor::figure[1]")
@@ -901,6 +1121,8 @@ def render_html_cdp(
                         if post_click_wait_seconds > 0:
                             page.wait_for_timeout(int(post_click_wait_seconds * 1000))
                 rendered_html = page.content()
+                if rendered_html is not None:
+                    rendered_html = _select_cdp_frame_html(page, rendered_html, url)
             finally:
                 if context is not None:
                     try:

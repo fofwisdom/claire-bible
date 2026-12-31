@@ -1,4 +1,4 @@
-"""Sealed preparation scaffold for Agent Client and MCP items CL9, CL10, MP1 remainder, and MP3 (Item 2).
+"""Sealed preparation scaffold for Agent Plugin and MCP items CL9, CL10, MP1 remainder, and MP3 (Item 2).
 
 This module is a sealed preparatory scaffold only. It is not an active implementation, registers no MCP tool or HTTP route, writes no database row, and issues no upload link. A full redesign against HEAD ``e4aa3d10`` (``claire.db`` v96, ``auth.db`` v12) is required before any symbol in this module can be unsealed.
 """
@@ -23,7 +23,7 @@ DEFAULT_MAX_UPLOAD_BYTES: Final[int] = 20 * 1024 * 1024
 SEALED_SPEC: Final[SealedFeatureSpec] = SealedFeatureSpec(
     feature_id="PREP-2-AGENT-MCP-CL9-CL10-MP1-MP3",
     item_number=2,
-    title="Agent Client CL9 upload links, CL10 Cowork/claude.ai adapter, MP1 OAuth last_used_at, and MP3 rate limits",
+    title="Agent Plugin CL9 upload links, CL10 Cowork/claude.ai adapter, MP1 OAuth last_used_at, and MP3 rate limits",
     baseline_commit=BASELINE_COMMIT,
     design_docs=(
         "docs/design/CLAUDE_AGENT_CLIENT_DESIGN.md",
@@ -44,7 +44,7 @@ SEALED_SPEC: Final[SealedFeatureSpec] = SealedFeatureSpec(
         "src/claire/store/telemetry.py",
     ),
     redesign_required_reasons=(
-        "CL9 one-time upload URLs (10-min TTL, 20 MiB MAX_STAGE_FILE_BYTES limit, personal KB bound, URL-hash-only logging) must be reconciled with commit 43dee408, which blocks OAuth 2.1 agent client tokens with 403 agent_client_provider_refused on server HTTP ingest routes via server.py::_refuse_server_api_for_agent_client and v1/_context.py::refuse_server_api_for_agent_client, and with the 19-tool single-source staging contract from commit bc0b7376.",
+        "CL9 one-time upload URLs (10-min TTL, 20 MiB MAX_STAGE_FILE_BYTES limit, personal KB bound, URL-hash-only logging) must be reconciled with commit 43dee408, which blocks OAuth 2.1 agent plugin tokens with 403 agent_plugin_provider_refused on server HTTP ingest routes via server.py::_refuse_server_api_for_agent_plugin and v1/_context.py::refuse_server_api_for_agent_plugin, and with the 19-tool single-source staging contract from commit bc0b7376.",
         "MP1 OAuth last_used_at handling must be reconciled against HEAD e4aa3d10 (built-in OAuth 2.1 BO1-BO9, claire.db v96, auth.db v12, oauth_tokens with sha256: opaque tokens): MCP_SUPPORT.md still lists last_used_at as open, whereas src/claire/store/db.py::read_oauth_access_token and _update_oauth_last_used already perform synchronous SQLite writes throttled to 1.0 s, creating write amplification under concurrent MCP traffic. Redesign should align any telemetry buffering with the volatile ingest cockpit telemetry added in e4aa3d10.",
         "MP3 per-credential rate limits (429 with Retry-After) must be designed for multi-worker processes without SQLite lock contention and must reconcile with existing extraction-only limits in src/claire/api/extraction_rate_limit.py::check_extraction_rate and mcp_tools.py::mcp_extraction_rate_error.",
         "CL10 (Cowork and claude.ai plugin support) has no design yet and must be designed from scratch against AGENT_CLIENT_COMMON_SPEC.md v0.0.26 (evolved from v0.4.0) after verifying the open desktop and connector observations in CLAUDE_AGENT_CLIENT_DESIGN.md Section 10.1 (T17, T20-T26).",

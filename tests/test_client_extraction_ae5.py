@@ -111,7 +111,7 @@ def test_pending_isolation_in_server_usercontent_and_federation_actors(tmp_path:
 
         extracted_doc = Document(id="extracted-alice-doc", url="https://example.org/e1", raw_text="Ready document body", source_type="web", content_hash="h_e1", title="Ready Doc", detail="= Ready\n\n== Body\n\nReady text", detail_format="adoc", detail_html="<h1>Ready</h1>")
         dbm.insert_document(conn, extracted_doc, kb_id=world.alice_kb.id, extraction_status="extracted", raw_chars=19)
-        dbm.log_extraction(conn, document_id=extracted_doc.id, provider="agent_client", model="antigravity", prompt_version="agent-extract-v1", raw_response=json.dumps({"summary": "Ready summary"}), kb_id=world.alice_kb.id)
+        dbm.log_extraction(conn, document_id=extracted_doc.id, provider="agent_plugin", model="antigravity", prompt_version="agent-extract-v1", raw_response=json.dumps({"summary": "Ready summary"}), kb_id=world.alice_kb.id)
 
         pres_dir = world.settings.data_dir / "presentations"
         pres_dir.mkdir(parents=True, exist_ok=True)
@@ -173,7 +173,7 @@ def test_get_extraction_spec_and_ontology_export_contract() -> None:
     spec = ce.get_extraction_spec()
     assert spec["schema_version"] == ce.CLIENT_EXTRACTION_SCHEMA_VERSION
     assert spec["prompt_version"] == PROMPT_VERSION
-    # The body prompt of the agent client is the prompt of the 대표 정리본: the rendition template standard (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.2 rule 6).
+    # The body prompt of the agent plugin is the prompt of the 대표 정리본: the rendition template standard (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.2 rule 6).
     assert (spec["prompt_template"], spec["template_version"]) == ("standard", rendition_template("standard").version)
     assert "detail_rules" not in spec
     assert (spec["prompts"]["template"], spec["prompts"]["template_version"]) == ("standard", rendition_template("standard").version)
@@ -181,9 +181,9 @@ def test_get_extraction_spec_and_ontology_export_contract() -> None:
     assert spec["prompts"]["extract_system_prompt"] == extract_system_prompt(ontology_prompt_block())
     assert spec["prompts"]["render_detail_prompt"] == rendition_template("standard").build_instructions(images=None, merged=False, scale=1)
     assert spec["json_schema"]["additionalProperties"] is False
-    assert "agent_client" in spec["json_schema"]["properties"]["model"]["description"]
+    assert "agent_plugin" in spec["json_schema"]["properties"]["model"]["description"]
     assert spec["model_rules"]["set_active_model_when_known"] is True
-    assert "agent_client" in spec["model_rules"]["forbid_values"]
+    assert "agent_plugin" in spec["model_rules"]["forbid_values"]
     assert spec["summary_rules"]["max_chars"] == 500
     assert "[latexmath]" in spec["asciidoc_rules"]["allow_math_passthrough"]
     entity_names = {item["name"] for item in spec["ontology"]["entity_types"]}
@@ -482,10 +482,10 @@ def test_option_b_embedding_failure_rolls_back_atomically_and_dual_embeds_aed7(t
         assert doc_row["claim_token"] is None and doc_row["lease_expires_at"] is None
         assert "<h1>추론 모델 분석</h1>" in str(doc_row["detail_html"])
         meta = json.loads(doc_row["meta"])
-        assert meta["extraction_origin"] == "agent_client"
+        assert meta["extraction_origin"] == "agent_plugin"
         # The body is the 대표 정리본 of the template standard; the model is the model of the payload (claire.db version 50).
         primary = renditions_store.get_rendition(post_conn, doc_id, world.alice_kb.id, "standard")
-        assert (need(primary).template_version, need(primary).model_lineage["provider"], need(primary).detail) == (rendition_template("standard").version, "agent_client", None)
+        assert (need(primary).template_version, need(primary).model_lineage["provider"], need(primary).detail) == (rendition_template("standard").version, "agent_plugin", None)
         assert meta["client_extraction"]["oauth_client_id"] == "oauth-cid-1"
         assert meta["client_extraction"]["expected_content_hash"] == chash
 
@@ -709,18 +709,18 @@ def test_client_extraction_model_recording_validation_and_legacy_oauth_client_id
 
         staged_c = ce.stage_source(conn, kb_id=world.alice_kb.id, account_id=world.alice.id, url_or_text="Legacy doc text.", title="Legacy OAuth Model Doc", settings=world.settings)
         doc_c = staged_c["document_id"]
-        dbm.log_extraction(conn, document_id=doc_c, provider="agent_client", model="claire_mcp_legacy123", prompt_version="agent-extract-v1", raw_response=json.dumps({"summary": "Legacy summary"}), kb_id=world.alice_kb.id)
-        assert dbm.latest_extraction_model(conn, doc_c, kb_id=world.alice_kb.id) == ("agent_client", None)
+        dbm.log_extraction(conn, document_id=doc_c, provider="agent_plugin", model="claire_mcp_legacy123", prompt_version="agent-extract-v1", raw_response=json.dumps({"summary": "Legacy summary"}), kb_id=world.alice_kb.id)
+        assert dbm.latest_extraction_model(conn, doc_c, kb_id=world.alice_kb.id) == ("agent_plugin", None)
 
         staged_d = ce.stage_source(conn, kb_id=world.alice_kb.id, account_id=world.alice.id, url_or_text=("OpenAI builds ReasoningEngine. " * 200).strip(), title="Long Source Doc", settings=world.settings)
         doc_d = staged_d["document_id"]
         claim_d = ce.claim_staged_source(conn, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=doc_d, client_id="claire_mcp_xHAtun76dzIxa-ZI")
-        dbm.log_extraction(conn, document_id=doc_d, provider="agent_client", model="agent_client", prompt_version="agent-extract-v1", raw_response=json.dumps({"summary": "Legacy agent_client summary"}), kb_id=world.alice_kb.id)
-        assert dbm.latest_extraction_model(conn, doc_d, kb_id=world.alice_kb.id) == ("agent_client", None)
+        dbm.log_extraction(conn, document_id=doc_d, provider="agent_plugin", model="agent_plugin", prompt_version="agent-extract-v1", raw_response=json.dumps({"summary": "Legacy agent_client summary"}), kb_id=world.alice_kb.id)
+        assert dbm.latest_extraction_model(conn, doc_d, kb_id=world.alice_kb.id) == ("agent_plugin", None)
     finally:
         conn.close()
 
-    for bad_model in ("claire_mcp_bad", "agent_client", "AGENT_CLIENT", "line1\nline2", "x" * 129):
+    for bad_model in ("claire_mcp_bad", "agent_plugin", "AGENT_CLIENT", "line1\nline2", "x" * 129):
         dry_bad = ce.submit_client_extraction(
             world.settings.db_file,
             kb_id=world.alice_kb.id,
@@ -781,17 +781,17 @@ def test_client_extraction_model_recording_validation_and_legacy_oauth_client_id
     check_conn = dbm.connect_existing(world.settings.db_file, readonly=True)
     try:
         row_a = check_conn.execute("SELECT provider, model, prompt_version FROM extractions WHERE document_id=? AND kb_id=? ORDER BY id DESC LIMIT 1", (doc_a, world.alice_kb.id)).fetchone()
-        assert (row_a["provider"], row_a["model"], row_a["prompt_version"]) == ("agent_client", "gemini-3.8-flash", PROMPT_VERSION)
-        assert dbm.latest_extraction_model(check_conn, doc_a, kb_id=world.alice_kb.id) == ("agent_client", "gemini-3.8-flash")
+        assert (row_a["provider"], row_a["model"], row_a["prompt_version"]) == ("agent_plugin", "gemini-3.8-flash", PROMPT_VERSION)
+        assert dbm.latest_extraction_model(check_conn, doc_a, kb_id=world.alice_kb.id) == ("agent_plugin", "gemini-3.8-flash")
 
         row_b = check_conn.execute("SELECT provider, model, prompt_version FROM extractions WHERE document_id=? AND kb_id=? ORDER BY id DESC LIMIT 1", (doc_b, world.alice_kb.id)).fetchone()
-        assert (row_b["provider"], row_b["model"], row_b["prompt_version"]) == ("agent_client", "", PROMPT_VERSION)
-        assert dbm.latest_extraction_model(check_conn, doc_b, kb_id=world.alice_kb.id) == ("agent_client", None)
+        assert (row_b["provider"], row_b["model"], row_b["prompt_version"]) == ("agent_plugin", "", PROMPT_VERSION)
+        assert dbm.latest_extraction_model(check_conn, doc_b, kb_id=world.alice_kb.id) == ("agent_plugin", None)
     finally:
         check_conn.close()
 
 
-def test_an_extraction_without_a_model_keeps_the_name_of_the_agent_client(tmp_path: Path) -> None:
+def test_an_extraction_without_a_model_keeps_the_name_of_the_agent_plugin(tmp_path: Path) -> None:
     from claire.store import queries
 
     world = _setup_world(tmp_path)
@@ -807,7 +807,7 @@ def test_an_extraction_without_a_model_keeps_the_name_of_the_agent_client(tmp_pa
             staged = ce.stage_source(conn, kb_id=world.alice_kb.id, account_id=world.alice.id, url_or_text=text, title=f"Client {key}", settings=world.settings)
             claims[key] = (staged["document_id"], ce.claim_staged_source(conn, kb_id=world.alice_kb.id, account_id=world.alice.id, document_id=staged["document_id"], client_id="claire_mcp_xHAtun76dzIxa-ZI"))
         legacy = ce.stage_source(conn, kb_id=world.alice_kb.id, account_id=world.alice.id, url_or_text="Legacy client text.", title="Client legacy", settings=world.settings)["document_id"]
-        dbm.log_extraction(conn, document_id=legacy, provider="agent_client", model="", prompt_version="agent-extract-v1", raw_response=json.dumps({"summary": "Legacy", "oauth_client_id": cimd_client}), kb_id=world.alice_kb.id)
+        dbm.log_extraction(conn, document_id=legacy, provider="agent_plugin", model="", prompt_version="agent-extract-v1", raw_response=json.dumps({"summary": "Legacy", "oauth_client_id": cimd_client}), kb_id=world.alice_kb.id)
         server_made = ce.stage_source(conn, kb_id=world.alice_kb.id, account_id=world.alice.id, url_or_text="Server provider text.", title="Server made", settings=world.settings)["document_id"]
         dbm.log_extraction(conn, document_id=server_made, provider="gemini", model="gemini-test-1", prompt_version="v1", raw_response=json.dumps({"summary": "Server", "client_name": "Not a client"}), kb_id=world.alice_kb.id)
     finally:
@@ -827,12 +827,12 @@ def test_an_extraction_without_a_model_keeps_the_name_of_the_agent_client(tmp_pa
             detail = need(queries.document_detail(check_conn, doc_id, kb_id=world.alice_kb.id))
             return detail["extraction_provider"], detail["extraction_model"], detail["extraction_client"]
 
-        assert view(claims["registered"][0]) == ("agent_client", None, "Codex")
-        assert view(claims["document"][0]) == ("agent_client", None, "Claude Code")
-        assert view(claims["unnamed"][0]) == ("agent_client", None, None)
-        assert view(claims["named_model"][0]) == ("agent_client", "gpt-test-1", "Codex")
-        # An extraction from before the record of the name gets the name from its OAuth client. A server provider has no agent client.
-        assert view(legacy) == ("agent_client", None, "Claude Code")
+        assert view(claims["registered"][0]) == ("agent_plugin", None, "Codex")
+        assert view(claims["document"][0]) == ("agent_plugin", None, "Claude Code")
+        assert view(claims["unnamed"][0]) == ("agent_plugin", None, None)
+        assert view(claims["named_model"][0]) == ("agent_plugin", "gpt-test-1", "Codex")
+        # An extraction from before the record of the name gets the name from its OAuth client. A server provider has no agent plugin.
+        assert view(legacy) == ("agent_plugin", None, "Claude Code")
         assert view(server_made) == ("gemini", "gemini-test-1", None)
         stored = json.loads(check_conn.execute("SELECT raw_response FROM extractions WHERE document_id=? ORDER BY id DESC LIMIT 1", (claims["registered"][0],)).fetchone()[0])
         assert stored["client_name"] == "Codex"
@@ -1017,7 +1017,7 @@ def test_force_reingest_restage_and_force_claim_reextraction(tmp_path: Path) -> 
     try:
         names = {r[0] for r in conn3.execute("SELECT name FROM entities WHERE kb_id=?", (world.alice_kb.id,)).fetchall()}
         assert names == {"GraphRAG", "VectorSearch"}
-        assert dbm.latest_extraction_model(conn3, doc_id, kb_id=world.alice_kb.id) == ("agent_client", "claude-sonnet-4-6")
+        assert dbm.latest_extraction_model(conn3, doc_id, kb_id=world.alice_kb.id) == ("agent_plugin", "claude-sonnet-4-6")
 
         # Simulate legacy row missing content_hash/raw_chars before restage_existing_source(refetch=False).
         conn3.execute("UPDATE documents SET content_hash='', raw_chars=NULL WHERE id=? AND kb_id=?", (doc_id, world.alice_kb.id))
@@ -1167,7 +1167,7 @@ def test_force_reingest_lifts_tombstones_refetches_in_place_and_purges_old_extra
 
 
 def test_additional_renditions_go_with_the_staged_task_and_its_submit(tmp_path: Path) -> None:
-    """Additional renditions of an agent client (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.3 rule 1): the request goes into the staged task, ``extract_read`` gives one prompt for each, and the submit must have exactly these bodies."""
+    """Additional renditions of an agent plugin (DOCUMENT_RENDITIONS_AND_PUBLICATION_DESIGN.md Section 5.3 rule 1): the request goes into the staged task, ``extract_read`` gives one prompt for each, and the submit must have exactly these bodies."""
     world = _setup_world(tmp_path)
     conn = dbm.connect_existing(world.settings.db_file)
     try:
@@ -1198,7 +1198,7 @@ def test_additional_renditions_go_with_the_staged_task_and_its_submit(tmp_path: 
     post_conn = dbm.connect_existing(world.settings.db_file, readonly=True)
     try:
         listed = renditions_store.list_renditions(post_conn, doc_id, world.alice_kb.id)
-        assert [(r.template, r.model_lineage["provider"]) for r in listed] == [("standard", "agent_client"), ("concise", "agent_client"), ("academic", "agent_client")]
+        assert [(r.template, r.model_lineage["provider"]) for r in listed] == [("standard", "agent_plugin"), ("concise", "agent_plugin"), ("academic", "agent_plugin")]
         assert "핵심" in need(listed[1].detail)
         # The requests are done: a later re-extraction asks for no rendition.
         assert ce.requested_client_renditions(json.loads(need(dbm.get_document_row(post_conn, doc_id, kb_id=world.alice_kb.id))["meta"])) == []

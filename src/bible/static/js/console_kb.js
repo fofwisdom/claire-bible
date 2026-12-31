@@ -8,6 +8,32 @@
   function esc(v) { return ui().esc(v); }
   function fail(res) { ui().toast(ui().errorText(res), "danger"); }
   function kbUrl(number, route) { return "/kb/" + encodeURIComponent(number) + "/" + (route || ""); }
+  function kbApiUrl(number, key, params, query) {
+    var base = "/kb/" + encodeURIComponent(number);
+    if (root.ClaireApi && typeof root.ClaireApi.url === "function") {
+      return root.ClaireApi.url(key, params, query, { kbBase: base });
+    }
+    var fallbacks = {
+      "kb.webhooks": "/webhooks",
+      "kb.webhook": "/webhooks/{webhook_id}",
+      "kb.webhookRotateSecret": "/webhooks/{webhook_id}/rotate-secret",
+      "kb.webhookDeliveries": "/webhooks/{webhook_id}/deliveries"
+    };
+    var tpl = fallbacks[key] || "";
+    var p = params || {};
+    var out = base + tpl.replace(/\{([a-zA-Z0-9_]+)\}/g, function (_, name) {
+      return encodeURIComponent(String(p[name] != null ? p[name] : ""));
+    });
+    if (query) {
+      var sp = new URLSearchParams();
+      Object.keys(query).forEach(function (qKey) {
+        if (query[qKey] != null) sp.append(qKey, String(query[qKey]));
+      });
+      var qs = sp.toString();
+      if (qs) out += "?" + qs;
+    }
+    return out;
+  }
   function docReadHref(baseHref, docId) {
     var base = String(baseHref || "/");
     if (base.charAt(base.length - 1) !== "/") base += "/";
@@ -950,11 +976,12 @@
             themes: ((sub[3].ok && sub[3].data && sub[3].data.themes) || []).filter(function (th) { return th.state === "active"; }),
             sources: null,
             log: null,
-            autoDenials: null
+            autoDenials: null,
+            webhooks: null
           };
           draw();
           loadSources();
-          if (isAdmin || kb.role === "moderator") { loadLog(); loadRemoteGrants(); loadAutoDenials(); }
+          if (isAdmin || kb.role === "moderator") { loadLog(); loadRemoteGrants(); loadAutoDenials(); loadWebhooks(); }
         });
       });
     }
@@ -1277,6 +1304,27 @@
               "</div>"
             : (scribeState === "terminated" ? '<div class="claire-note danger"><span>' + esc(t("scribe.terminated_banner")) + "</span></div>" : "")) +
           "</section>";
+        var cui = root.ClaireConsoleUI;
+        var webhookAddBtn = cui && typeof cui.btn === "function"
+          ? cui.btn(t("console.js.kb.webhooks_add_btn"), { id: "kb-webhook-add-btn", variant: "accent", sm: true, icon: "plus", disabled: archived })
+          : '<button type="button" class="pref-btn pref-btn-accent pref-btn-sm claire-btn pri claire-btn-sm" id="kb-webhook-add-btn"' + (archived ? " disabled" : "") + ">" + ui().icon("plus") + " " + esc(t("console.js.kb.webhooks_add_btn")) + "</button>";
+        if (cui && typeof cui.card === "function") {
+          settings += cui.card({
+            id: "kb-scribe-webhooks-card",
+            split: false,
+            extraClass: "claire-card",
+            icon: "broadcast",
+            title: t("console.js.kb.webhooks_card"),
+            actionsHtml: webhookAddBtn,
+            hint: t("console.js.kb.webhooks_hint"),
+            bodyHtml: '<div id="kb-scribe-webhooks-list"><p class="hint claire-hint">' + esc(t("kb.ui.loading")) + "</p></div>"
+          });
+        } else {
+          settings += '<section class="console-subcard claire-card no-split" id="kb-scribe-webhooks-card">' +
+            '<div class="console-card-head claire-card-head"><h2>' + ui().icon("broadcast") + " " + esc(t("console.js.kb.webhooks_card")) + "</h2>" + webhookAddBtn + "</div>" +
+            '<p class="hint claire-hint">' + esc(t("console.js.kb.webhooks_hint")) + "</p>" +
+            '<div id="kb-scribe-webhooks-list"><p class="hint claire-hint">' + esc(t("kb.ui.loading")) + "</p></div></section>";
+        }
         settings += '<section class="console-subcard claire-card no-split" id="kb-auto-denials-card"><div class="console-card-head claire-card-head"><h2>' + ui().icon("users") + " " + esc(t("console.js.kb.auto_denials_card")) + "</h2></div>" +
           '<p class="hint claire-hint">' + esc(t("console.js.kb.auto_denials_hint")) + "</p>" +
           '<div id="kb-auto-denials-list"><p class="hint claire-hint">' + esc(t("kb.ui.loading")) + "</p></div></section>";
@@ -1331,7 +1379,347 @@
       drawLog();
       drawRemoteGrants();
       drawAutoDenials();
+      drawWebhooks();
       bind();
+    }
+
+    var WEBHOOK_EVENT_TYPES = [
+      "case.created",
+      "case.updated",
+      "case.item_added",
+      "timeline.posted",
+      "timeline.reacted",
+      "research.recorded",
+      "synthesis.submitted",
+      "synthesis.handoff",
+      "synthesis.converged",
+      "guardrails.updated",
+      "guardrails.paused",
+      "guardrails.resumed",
+      "guardrails.budget_exhausted"
+    ];
+
+    function loadWebhooks() {
+      var current = view;
+      ui().request(kbApiUrl(currentNum, "kb.webhooks")).then(function (res) {
+        if (view !== current) return;
+        view.webhooks = res.ok ? ((res.data && res.data.items) || []) : res;
+        drawWebhooks();
+      });
+    }
+
+    function openWebhookSecretDialog(secret, webhook) {
+      var box = document.createElement("div");
+      box.className = "claire-panel-inner";
+      var fp = (webhook && webhook.secret_fingerprint) || "";
+      box.innerHTML =
+        '<div class="claire-note warn"><span>' + esc(t("console.js.kb.webhooks_secret_once")) + "</span></div>" +
+        (fp ? '<p class="hint claire-hint">' + esc(t("console.js.kb.webhooks_fingerprint", { fp: fp })) + "</p>" : "") +
+        '<div class="console-form-row">' +
+        '  <input id="kb-webhook-secret-val" type="text" class="pref-input claire-input pref-mono" readonly style="flex:1"/>' +
+        '  <button type="button" class="pref-btn pref-btn-accent claire-btn pri" id="kb-webhook-secret-copy">' + ui().icon("copy") + " " + esc(t("console.js.kb.webhooks_copy_secret")) + "</button>" +
+        "</div>";
+      var inp = box.querySelector("#kb-webhook-secret-val");
+      if (inp) inp.value = String(secret || "");
+      var copyBtn = box.querySelector("#kb-webhook-secret-copy");
+      if (copyBtn) {
+        copyBtn.addEventListener("click", function () {
+          if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+            navigator.clipboard.writeText(String(secret || "")).then(function () {
+              ui().toast(t("console.js.kb.webhooks_secret_copied"), "ok");
+            }).catch(function () {
+              if (inp) { inp.select(); }
+            });
+          } else if (inp) {
+            inp.select();
+          }
+        });
+      }
+      return ui().openDialog({
+        title: t("console.js.kb.webhooks_secret_title"),
+        icon: "key",
+        bodyEl: box,
+        submitLabel: null,
+        cancelLabel: t("common.action.close")
+      });
+    }
+
+    function openWebhookFormDialog(existing) {
+      var isEdit = Boolean(existing);
+      var cui = root.ClaireConsoleUI;
+      var curEvents = (existing && Array.isArray(existing.events) && existing.events.length) ? existing.events : ["*"];
+      var isAll = curEvents.indexOf("*") !== -1;
+      var isActive = existing ? Boolean(existing.active) : true;
+
+      var allToggleHtml = cui && typeof cui.toggleRow === "function"
+        ? cui.toggleRow({
+            id: "kb-wh-all-events",
+            label: t("console.js.kb.webhooks_events_all"),
+            desc: t("console.js.kb.webhooks_events_all_desc"),
+            checked: isAll
+          })
+        : '<div class="pref-row"><div class="pref-row-label"><label for="kb-wh-all-events"><strong>' + esc(t("console.js.kb.webhooks_events_all")) + "</strong></label><span>" + esc(t("console.js.kb.webhooks_events_all_desc")) + '</span></div><input id="kb-wh-all-events" type="checkbox" switch' + (isAll ? " checked" : "") + "/></div>";
+
+      var activeToggleHtml = cui && typeof cui.toggleRow === "function"
+        ? cui.toggleRow({
+            id: "kb-wh-active",
+            label: t("console.js.kb.webhooks_active_label"),
+            desc: t("console.js.kb.webhooks_active_desc"),
+            checked: isActive
+          })
+        : '<div class="pref-row"><div class="pref-row-label"><label for="kb-wh-active"><strong>' + esc(t("console.js.kb.webhooks_active_label")) + "</strong></label><span>" + esc(t("console.js.kb.webhooks_active_desc")) + '</span></div><input id="kb-wh-active" type="checkbox" switch' + (isActive ? " checked" : "") + "/></div>";
+
+      var eventChecksHtml = WEBHOOK_EVENT_TYPES.map(function (evName) {
+        var checked = !isAll && curEvents.indexOf(evName) !== -1;
+        return '<label class="console-actions" style="font-size:0.8125rem"><input type="checkbox" data-wh-event="' + esc(evName) + '"' + (checked ? " checked" : "") + "/> <code>" + esc(evName) + "</code></label>";
+      }).join("");
+
+      var box = document.createElement("form");
+      box.className = "claire-panel-inner";
+      box.innerHTML =
+        '<div class="claire-field">' +
+        '  <label class="claire-field-label" for="kb-wh-url">' + esc(t("console.js.kb.webhooks_url_label")) + "</label>" +
+        '  <input id="kb-wh-url" type="url" class="pref-input claire-input" required maxlength="2048" value="' + esc((existing && existing.url) || "") + '" placeholder="https://example.org/hooks/claire"/>' +
+        "</div>" +
+        '<div class="claire-field">' +
+        '  <label class="claire-field-label" for="kb-wh-desc">' + esc(t("console.js.kb.webhooks_desc_label")) + "</label>" +
+        '  <input id="kb-wh-desc" type="text" class="pref-input claire-input" maxlength="500" value="' + esc((existing && existing.description) || "") + '"/>' +
+        "</div>" +
+        allToggleHtml +
+        '<div id="kb-wh-specific-events" class="claire-field"' + (isAll ? " hidden" : "") + ">" +
+        '  <span class="claire-field-label">' + esc(t("console.js.kb.webhooks_events_select")) + "</span>" +
+        '  <div class="console-form-grid">' + eventChecksHtml + "</div>" +
+        "</div>" +
+        activeToggleHtml +
+        '<div id="kb-wh-form-err" class="claire-note warn" hidden></div>';
+
+      var allSwitch = box.querySelector("#kb-wh-all-events");
+      var specificWrap = box.querySelector("#kb-wh-specific-events");
+      var errEl = box.querySelector("#kb-wh-form-err");
+
+      return ui().openDialog({
+        title: t(isEdit ? "console.js.kb.webhooks_edit_title" : "console.js.kb.webhooks_add_title"),
+        icon: "broadcast",
+        bodyEl: box,
+        submitLabel: t(isEdit ? "common.action.save" : "console.js.kb.webhooks_add_btn"),
+        onOpen: function (_d, _b, submitBtn) {
+          if (allSwitch && specificWrap) {
+            allSwitch.addEventListener("change", function () {
+              specificWrap.hidden = Boolean(allSwitch.checked);
+            });
+          }
+          box.addEventListener("submit", function (ev) {
+            ev.preventDefault();
+            if (submitBtn && !submitBtn.disabled) submitBtn.click();
+          });
+          var urlInp = box.querySelector("#kb-wh-url");
+          if (urlInp) urlInp.focus();
+        },
+        onSubmit: function (_d, _b, submitBtn) {
+          errEl.hidden = true;
+          if (!box.reportValidity()) return false;
+          var eventsList = ["*"];
+          if (!allSwitch || !allSwitch.checked) {
+            eventsList = Array.prototype.slice.call(box.querySelectorAll("[data-wh-event]:checked")).map(function (cb) {
+              return cb.getAttribute("data-wh-event");
+            }).filter(Boolean);
+            if (!eventsList.length) {
+              errEl.textContent = t("console.js.kb.webhooks_events_required");
+              errEl.hidden = false;
+              return false;
+            }
+          }
+          if (submitBtn) submitBtn.disabled = true;
+          var payload = {
+            url: box.querySelector("#kb-wh-url").value.trim(),
+            description: box.querySelector("#kb-wh-desc").value.trim(),
+            events: eventsList,
+            active: Boolean(box.querySelector("#kb-wh-active").checked)
+          };
+          var endpoint = isEdit
+            ? kbApiUrl(currentNum, "kb.webhook", { webhook_id: existing.webhook_id })
+            : kbApiUrl(currentNum, "kb.webhooks");
+          return ui().request(endpoint, { method: isEdit ? "PATCH" : "POST", body: payload }).then(function (res) {
+            if (!res.ok || !res.data) {
+              if (submitBtn) submitBtn.disabled = false;
+              errEl.textContent = ui().errorText(res);
+              errEl.hidden = false;
+              return false;
+            }
+            ui().toast(t(isEdit ? "console.js.kb.webhooks_updated" : "console.js.kb.webhooks_created"), "ok");
+            loadWebhooks();
+            if (!isEdit && res.data.secret) {
+              setTimeout(function () {
+                openWebhookSecretDialog(res.data.secret, res.data.webhook);
+              }, 0);
+            }
+            return true;
+          });
+        }
+      });
+    }
+
+    function openWebhookDeliveriesDialog(webhookId) {
+      var box = document.createElement("div");
+      box.className = "claire-panel-inner";
+      box.innerHTML = '<p class="hint claire-hint">' + esc(t("kb.ui.loading")) + "</p>";
+      ui().request(kbApiUrl(currentNum, "kb.webhookDeliveries", { webhook_id: webhookId }, { limit: 50 })).then(function (res) {
+        if (!box.isConnected) return;
+        if (!res.ok) {
+          box.innerHTML = '<div class="claire-note warn"><span>' + esc(ui().errorText(res)) + "</span></div>";
+          return;
+        }
+        var items = (res.data && res.data.items) || [];
+        if (!items.length) {
+          box.innerHTML = '<p class="hint claire-hint">' + esc(t("console.js.kb.webhooks_deliveries_empty")) + "</p>";
+          return;
+        }
+        box.innerHTML = ui().renderTable({
+          caption: t("console.js.kb.webhooks_deliveries_title"),
+          columns: [
+            { label: t("console.js.kb.webhooks_col_event"), render: function (d) { return '<code class="pref-mono">' + esc(d.event_type) + "</code>"; } },
+            { label: t("kb.dlg.col_state"), render: function (d) {
+              var tone = d.status === "delivered" ? "ok" : (d.status === "failed" || d.status === "ssrf_blocked" ? "danger" : "warn");
+              return '<span class="claire-tag ' + tone + '">' + esc(d.status) + "</span>";
+            } },
+            { label: t("console.js.kb.webhooks_col_attempts"), render: function (d) { return esc(String(d.attempt_count || 0) + " / " + String(d.max_attempts || 5)); } },
+            { label: t("console.js.kb.webhooks_col_http"), render: function (d) { return esc(d.http_status != null ? String(d.http_status) : (d.error_code || "—")); } },
+            { label: t("console.js.kb.log_col_time"), render: function (d) { return esc(dateText(d.delivered_at || d.created_at)); } }
+          ],
+          rows: items
+        });
+        ui().enhance(box);
+      });
+      return ui().openDialog({
+        title: t("console.js.kb.webhooks_deliveries_title"),
+        icon: "list",
+        width: "720px",
+        bodyEl: box,
+        submitLabel: null,
+        cancelLabel: t("common.action.close")
+      });
+    }
+
+    function drawWebhooks() {
+      var box = host.querySelector("#kb-scribe-webhooks-list");
+      if (!box || view.webhooks == null) return;
+      if (!Array.isArray(view.webhooks)) {
+        box.innerHTML = '<div class="claire-note warn"><span>' + esc(ui().errorText(view.webhooks)) + "</span></div>";
+        return;
+      }
+      var archived = view.kb && view.kb.state === "archived";
+      if (!view.webhooks.length) {
+        box.innerHTML = '<p class="hint claire-hint">' + esc(t("console.js.kb.webhooks_empty")) + "</p>";
+        return;
+      }
+      box.innerHTML = ui().renderTable({
+        caption: t("console.js.kb.webhooks_card"),
+        columns: [
+          { label: t("console.js.kb.webhooks_col_endpoint"), render: function (w) {
+            return '<code class="pref-mono">' + esc(w.url) + "</code>" +
+              (w.description ? '<br/><span class="claire-hint">' + esc(w.description) + "</span>" : "") +
+              (w.secret_fingerprint ? '<br/><span class="claire-tag">' + esc(t("console.js.kb.webhooks_fp_short", { fp: w.secret_fingerprint })) + "</span>" : "");
+          } },
+          { label: t("console.js.kb.webhooks_col_events"), render: function (w) {
+            return (w.events || []).map(function (ev) { return '<span class="claire-tag">' + esc(ev) + "</span>"; }).join(" ");
+          } },
+          { label: t("console.js.kb.webhooks_col_active"), render: function (w) {
+            return '<input type="checkbox" switch data-webhook-toggle="' + esc(w.webhook_id) + '" aria-label="' + esc(w.url) + '"' + (w.active ? " checked" : "") + (archived ? " disabled" : "") + "/>";
+          } },
+          { label: t("console.js.kb.webhooks_col_health"), render: function (w) {
+            var fails = Number(w.consecutive_failures) || 0;
+            var tone = fails > 0 ? "warn" : "ok";
+            var statusTxt = w.last_status_code != null ? ("HTTP " + w.last_status_code) : (w.last_error || "—");
+            return '<span class="pref-pill" data-tone="' + tone + '">' + esc(t("console.js.kb.webhooks_failures", { count: fails })) + "</span>" +
+              '<br/><span class="claire-hint">' + esc(statusTxt) + "</span>";
+          } },
+          { label: t("kb.pub.col_actions"), actions: true, render: function (w) {
+            var btns = '<button type="button" class="pref-btn pref-btn-sm" data-webhook-deliveries="' + esc(w.webhook_id) + '">' + esc(t("console.js.kb.webhooks_deliveries_btn")) + "</button> ";
+            if (!archived) {
+              btns += '<button type="button" class="pref-btn pref-btn-sm" data-webhook-rotate="' + esc(w.webhook_id) + '">' + esc(t("console.js.kb.webhooks_rotate_btn")) + "</button> ";
+              btns += '<button type="button" class="pref-btn pref-btn-sm" data-webhook-edit="' + esc(w.webhook_id) + '">' + esc(t("console.js.kb.webhooks_edit_btn")) + "</button> ";
+              btns += '<button type="button" class="pref-btn pref-btn-danger pref-btn-sm" data-webhook-delete="' + esc(w.webhook_id) + '">' + esc(t("common.action.delete")) + "</button>";
+            }
+            return btns;
+          } }
+        ],
+        rows: view.webhooks
+      });
+      ui().enhance(box);
+
+      box.querySelectorAll("[data-webhook-toggle]").forEach(function (toggle) {
+        toggle.addEventListener("change", function () {
+          var whId = toggle.getAttribute("data-webhook-toggle");
+          var next = Boolean(toggle.checked);
+          ui().request(kbApiUrl(currentNum, "kb.webhook", { webhook_id: whId }), {
+            method: "PATCH",
+            body: { active: next }
+          }).then(function (res) {
+            if (!res.ok) { toggle.checked = !next; fail(res); return; }
+            ui().toast(t("console.js.kb.webhooks_updated"), "ok");
+            loadWebhooks();
+          });
+        });
+      });
+
+      box.querySelectorAll("[data-webhook-deliveries]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          openWebhookDeliveriesDialog(btn.getAttribute("data-webhook-deliveries"));
+        });
+      });
+
+      box.querySelectorAll("[data-webhook-rotate]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var whId = btn.getAttribute("data-webhook-rotate");
+          btn.disabled = true;
+          ui().request(kbApiUrl(currentNum, "kb.webhookRotateSecret", { webhook_id: whId }), {
+            method: "POST",
+            body: {}
+          }).then(function (res) {
+            btn.disabled = false;
+            if (!res.ok || !res.data) { fail(res); return; }
+            ui().toast(t("console.js.kb.webhooks_rotated"), "ok");
+            loadWebhooks();
+            if (res.data.secret) openWebhookSecretDialog(res.data.secret, res.data.webhook);
+          });
+        });
+      });
+
+      box.querySelectorAll("[data-webhook-edit]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var whId = btn.getAttribute("data-webhook-edit");
+          var found = (view.webhooks || []).find(function (x) { return String(x.webhook_id) === String(whId); });
+          if (found) openWebhookFormDialog(found);
+        });
+      });
+
+      box.querySelectorAll("[data-webhook-delete]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var whId = btn.getAttribute("data-webhook-delete");
+          var confirmBox = document.createElement("div");
+          confirmBox.innerHTML = '<p class="claire-hint">' + esc(t("console.js.kb.webhooks_delete_confirm")) + "</p>";
+          ui().openDialog({
+            title: t("console.js.kb.webhooks_delete_title"),
+            icon: "trash",
+            danger: true,
+            bodyEl: confirmBox,
+            submitLabel: t("common.action.delete"),
+            onSubmit: function (_d, _b, submitBtn) {
+              if (submitBtn) submitBtn.disabled = true;
+              return ui().request(kbApiUrl(currentNum, "kb.webhook", { webhook_id: whId }), { method: "DELETE" }).then(function (res) {
+                if (!res.ok) {
+                  if (submitBtn) submitBtn.disabled = false;
+                  fail(res);
+                  return false;
+                }
+                ui().toast(t("console.js.kb.webhooks_deleted"), "ok");
+                loadWebhooks();
+                return true;
+              });
+            }
+          });
+        });
+      });
     }
 
     function loadAutoDenials() {
@@ -1670,6 +2058,12 @@
           });
         });
       }
+      var webhookAddBtn = host.querySelector("#kb-webhook-add-btn");
+      if (webhookAddBtn) {
+        webhookAddBtn.addEventListener("click", function () {
+          openWebhookFormDialog(null);
+        });
+      }
       var bulkHost = host.querySelector("#kb-bulk-contrib-picker");
       var bulkCtrl = null;
       if (bulkHost && dlgs() && typeof dlgs().mountContributorPicker === "function") {
@@ -1704,6 +2098,7 @@
           kbNumber: currentNum,
           kb: view.kb,
           wrapCard: true,
+          isModerator: Boolean(isAdmin || (view && view.kb && view.kb.role === "moderator")),
           onStateChanged: function () { load(); }
         });
       }

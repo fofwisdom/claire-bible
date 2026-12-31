@@ -270,7 +270,7 @@ async def _run_with_ticker(status, label: str, work, interval: float = 5.0):
 
 
 async def _reply_extraction_flags_conflict(msg) -> None:
-    """The message has --force-provider and --agent-client: Claire does not ingest it."""
+    """The message has --force-provider and --agent-plugin: Claire does not ingest it."""
     try:
         await msg.reply_text(_t("bot.ingest.extraction_flags_conflict"))
     except Exception:  # noqa: BLE001
@@ -664,10 +664,10 @@ _REFETCH_FULL_FLAG_RE = re.compile(
 _REFETCH_FLAG_RE = re.compile(
     r"(?:\s+|^)(?:[-–—―]{1,2}(?i:refetch)|-r)(?:\s+|$)",
 )
-# The extraction mode flags of an ingest message (AED4-rev): --force-provider selects the server API, --agent-client selects the queue of the agent client.
+# The extraction mode flags of an ingest message (AED4-rev): --force-provider selects the server API, --agent-plugin selects the queue of the agent plugin.
 _EXTRACTION_MODE_FLAGS_RE: dict[str, re.Pattern[str]] = {
     "provider": re.compile(r"(?:\s+|^)[-–—―]{1,2}(?i:force[-_]provider)(?:\s+|$)"),
-    "client": re.compile(r"(?:\s+|^)[-–—―]{1,2}(?i:agent[-_]client)(?:\s+|$)"),
+    "client": re.compile(r"(?:\s+|^)[-–—―]{1,2}(?i:agent[-_]plugin)(?:\s+|$)"),
 }
 
 

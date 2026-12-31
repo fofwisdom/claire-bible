@@ -25,7 +25,7 @@ When you read, use each folder for its purpose. When you write, keep each folder
 
 ## Extraction paths
 
-- A change to the extraction schema or the extraction store changes the reference for both the API path and the agent client path, and must keep `tests/test_extraction_path_parity.py` passing.
+- A change to the extraction schema or the extraction store changes the reference for both the API path and the agent plugin path, and must keep `tests/test_extraction_path_parity.py` passing.
 
 ## API and MCP parity
 

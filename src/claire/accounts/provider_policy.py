@@ -40,8 +40,8 @@ MEMBER_KEY_PROVIDERS: Final[tuple[str, ...]] = ("gemini",)
 # 서버 등급 프로바이더로 고를 수 있는 값. "none"은 LLM 단계 실패(D6).
 TIER_PROVIDERS: Final[tuple[str, ...]] = ("none", "gemini")
 TIER_FEATURES: Final[tuple[Feature, ...]] = ("expand", "stt", "vlm", "presentation", "synthesize")
-# research(allow_tools=True), Jev 평가, 텔레그램 봇은 관리자 전용이다(§10.1).
-ADMIN_ONLY_FEATURES: Final[tuple[str, ...]] = ("research", "jev", "telegram")
+# research(allow_tools=True), Jev evaluation, Telegram bot, and plugin security review are admin-only features (§10.1).
+ADMIN_ONLY_FEATURES: Final[tuple[str, ...]] = ("research", "jev", "telegram", "plugin_review")
 EFFORT_ORDER: Final[tuple[str, ...]] = ("none", "minimal", "low", "medium", "high")
 ALL_EFFORT_LEVELS: Final[tuple[str, ...]] = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 EFFORT_RANKS: Final[dict[str, int]] = {"none": 0, "minimal": 1, "low": 2, "medium": 3, "high": 4, "xhigh": 5, "max": 6}
@@ -61,7 +61,7 @@ _GEMINI_MODEL_EFFORTS: Final[dict[str, tuple[str, ...]]] = {
     "gemini-2.5-pro": ("low", "medium", "high"),
 }
 # The slots of the feature routing that a call really reads (``extract.provider._resolve_slot_spec``). STT and VLM are not slots: the transcript and vision factories select their providers (Gemini only), thus a routing row for them had no effect and is gone.
-FEATURE_SLOTS: Final[tuple[str, ...]] = ("extract_graph", "summarize", "render_detail", "entity_judge", "relation_judge", "classify", "research", "embed")
+FEATURE_SLOTS: Final[tuple[str, ...]] = ("extract_graph", "summarize", "render_detail", "entity_judge", "relation_judge", "classify", "research", "plugin_review", "embed")
 
 SERVER_TIER_SETTING_KEY: Final = "server_tier"  # claire.db server_settings 키, 값은 ServerTier.to_dict() JSON
 
