@@ -48,7 +48,7 @@ from ..store.secrets import get_secret_service
 from . import oauth_cimd, security
 from .mastodon_api import redirects as app_redirects
 from .mastodon_api import scopes as mastodon_scopes
-from .accounts_routes.common import same_origin
+from .accounts_routes.common import oauth_approval_needs_step_up, same_origin
 from .oauth_cimd import CimdError, _is_safe_redirect_uri, _redirect_uri_matches, _sanitize_client_name, is_cimd_client_id
 from .principal import Principal, has_recent_auth, request_principal
 from .security import DEFAULT_SITE_NAME, WebRuntimeConfig, client_ip, mcp_display_name, read_session_cookie
@@ -364,7 +364,9 @@ _STEP_UP_LOGIN_NOTICE = "reauth_required"
 
 def _approval_needs_step_up(api: str, scope: str) -> bool:
     """A grant with write access and each grant of the Mastodon-compatible client API need a recent sign-in (security review AUTH-2): a session that a thief took cannot give a client such access without the password or the IdP."""
-    return api == "mastodon" or "write" in scope.split()
+    sentinel_origin = "https://oauth.invalid"
+    resource = mastodon_scopes.api_resource(sentinel_origin) if api == "mastodon" else ""
+    return oauth_approval_needs_step_up(resource, scope, origin=sentinel_origin)
 
 
 def _session_recently_authenticated(binding: accounts_store.CredentialBinding) -> bool:
@@ -1334,7 +1336,7 @@ async def _handle_authorize(request: Request) -> Response:
 
         if action == "deny":
             if tx_id:
-                consumed = dbm.consume_oauth_pending_request(conn, tx_id)
+                consumed = dbm.consume_oauth_pending_request(conn, tx_id, account_id=authed_acc.id)
                 if consumed is None:
                     return JSONResponse({"error": "invalid_request", "error_description": "Transaction already consumed or expired"}, status_code=400, headers=no_store_headers)
             if redirect_uri == app_redirects.OOB_REDIRECT_URI:
@@ -1367,7 +1369,7 @@ async def _handle_authorize(request: Request) -> Response:
             return _authorize_step_up_response(conn, config, tx_id=tx_id, client_id=client_id, redirect_uri=redirect_uri, code_challenge=code_challenge, scope=requested_scope, state=state, client_name=client_name, resource=resource, api=api)
 
         if tx_id:
-            consumed = dbm.consume_oauth_pending_request(conn, tx_id)
+            consumed = dbm.consume_oauth_pending_request(conn, tx_id, account_id=authed_acc.id)
             if consumed is None:
                 return JSONResponse({"error": "invalid_request", "error_description": "Transaction already consumed or expired"}, status_code=400, headers=no_store_headers)
 

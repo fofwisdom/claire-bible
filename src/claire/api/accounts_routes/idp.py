@@ -44,7 +44,6 @@ from ...accounts.invites import (
 )
 from ...accounts.username_policy import UsernameRejected, validate_username
 from ...api.principal import Principal, has_recent_auth, request_principal
-from ..mastodon_api import scopes as mastodon_scopes
 from ...api.security import DEFAULT_SITE_NAME, read_json_body, read_oauth_tx_cookie
 from ...store import accounts as accounts_store
 from ...store import auth_db
@@ -74,6 +73,7 @@ from .common import (
     forbidden,
     json_error,
     not_found,
+    oauth_approval_needs_step_up,
     open_auth_db,
     open_db,
     render_template,
@@ -925,9 +925,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 origin = ctx.config.public_origin.rstrip("/") if ctx.config.public_origin else str(request.base_url).rstrip("/")
                 tx_needs_step_up = False
                 if pending_tx is not None:
-                    pending_resource = str(pending_tx.get("resource") or "")
-                    pending_scope = str(pending_tx.get("scope") or "")
-                    tx_needs_step_up = ("write" in pending_scope.split()) or (pending_resource == mastodon_scopes.api_resource(origin))
+                    tx_needs_step_up = oauth_approval_needs_step_up(pending_tx.get("resource"), pending_tx.get("scope"), origin=origin)
                 next_needs_step_up = False
                 if next_path:
                     def _device_needs_step_up() -> bool:

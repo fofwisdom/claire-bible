@@ -3458,3 +3458,103 @@ def test_admin_idp_put_migrate_issuers_cross_orphan_conflict_and_shared_old_issu
     assert dedup_resp.status_code == 200
     assert dedup_resp.json() == {"ok": True, "count": 2, "migrated_identities": 1, "ended_sessions": 1, "cleared_grants": 0}
     assert len(_audit_details(test_env, "idp.issuer_migrate")) == 1
+
+
+def test_cross_browser_oidc_login_and_step_up_on_copied_tx(test_env):
+    """Cross-browser copied /login?tx= aligns OIDC reauth=1 with the destination browser session, including after idp_cancelled."""
+    import base64
+    import hashlib
+    from urllib.parse import parse_qs, quote, urlsplit
+
+    member_id, stale_browser = _reauth_member(test_env, "cross_oidc_user", "cross-oidc-sub")
+    unauth_browser = TestClient(test_env.app, base_url=PUBLIC_URL)
+    nav_headers = {"Sec-Fetch-Site": "none", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}
+
+    path = test_env.settings.data_dir / "auth" / "idp_providers.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    kc_no_reauth = _keycloak_entry()
+    kc_no_reauth["reauth_max_age"] = None
+    kc_no_reauth["reauth_session"] = None
+    data["providers"] = [p for p in data["providers"] if p["id"] == "google"] + [kc_no_reauth]
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    dcr = stale_browser.post("/oauth/register", json={"client_name": "Cross OIDC Client", "redirect_uris": ["http://127.0.0.1:9913/cb"], "token_endpoint_auth_method": "none"})
+    assert dcr.status_code == 201
+    client_id = dcr.json()["client_id"]
+    verifier = "cross-oidc-verifier-0123456789-abcdefghijklmnopqrstu"
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).decode("ascii").rstrip("=")
+    auth_params = {"response_type": "code", "client_id": client_id, "redirect_uri": "http://127.0.0.1:9913/cb", "code_challenge": challenge, "code_challenge_method": "S256", "scope": "readonly write", "state": "s_cross"}
+
+    # 1. Stale Browser A -> /login?tx=...&notice=reauth_required copied into unauthenticated Browser B:
+    #    Browser B adopts tx and renders normal OIDC login links (NO reauth=1, non-reauth provider still listed).
+    from_stale = stale_browser.get("/oauth/authorize", params=auth_params, follow_redirects=False)
+    assert from_stale.status_code == 303 and "notice=reauth_required" in from_stale.headers["location"]
+    tx1 = parse_qs(urlsplit(from_stale.headers["location"]).query)["tx"][0]
+
+    unauth_page = unauth_browser.get(from_stale.headers["location"], headers=nav_headers, follow_redirects=False)
+    assert unauth_page.status_code == 200
+    assert unauth_browser.cookies.get("claire_oauth_tx") == tx1
+    assert f'/auth/oidc/google/start?tx={quote(tx1, safe="")}"' in unauth_page.text
+    assert f'/auth/oidc/keycloak/start?tx={quote(tx1, safe="")}"' in unauth_page.text
+    assert "reauth=1" not in unauth_page.text
+
+    with patch.object(OidcClient, "create_authorization_url", new_callable=AsyncMock, return_value="https://accounts.google.com/o/oauth2/v2/auth?state=s_cross_login"):
+        assert unauth_browser.get(f"/auth/oidc/google/start?tx={quote(tx1, safe='')}", follow_redirects=False).status_code == 302
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        st1 = str(auth_conn.execute("SELECT state FROM oidc_states WHERE key = ?", (unauth_browser.cookies.get("claire_oidc_state"),)).fetchone()["state"])
+    finally:
+        auth_conn.close()
+    with patch.object(OidcClient, "exchange_code", new_callable=AsyncMock, return_value={"id_token": "x.y.z", **_OFFLINE}), patch.object(OidcClient, "verify_id_token", new_callable=AsyncMock, return_value=ExternalIdentity(iss="https://accounts.google.com", sub="cross-oidc-sub", auth_time=time.time())):
+        cb1 = unauth_browser.get(f"/auth/oidc/google/callback?state={st1}&code=c1", follow_redirects=False)
+    assert cb1.status_code == 303 and cb1.headers["location"] == f"/oauth/authorize?tx={quote(tx1, safe='')}"
+    assert unauth_browser.get(cb1.headers["location"], follow_redirects=False).status_code == 200
+
+    # 2. Unauthenticated Browser A -> /login?tx=... (no notice) copied into stale Browser B:
+    #    Browser B adopts tx, shows reauth_required with reauth=1 OIDC links, and keeps reauth=1 even after idp_cancelled.
+    unauth_browser2 = TestClient(test_env.app, base_url=PUBLIC_URL)
+    from_unauth = unauth_browser2.get("/oauth/authorize", params=auth_params, follow_redirects=False)
+    assert from_unauth.status_code == 303 and "reauth_required" not in from_unauth.headers["location"]
+    tx2 = parse_qs(urlsplit(from_unauth.headers["location"]).query)["tx"][0]
+
+    stale_browser.cookies.delete("claire_oauth_tx")
+    stale_page = stale_browser.get(from_unauth.headers["location"], headers=nav_headers, follow_redirects=False)
+    assert stale_page.status_code == 200
+    assert stale_browser.cookies.get("claire_oauth_tx") == tx2
+    assert 'data-login-notice="reauth_required"' in stale_page.text
+    assert f'/auth/oidc/google/start?tx={quote(tx2, safe="")}&reauth=1' in stale_page.text
+    assert "/auth/oidc/keycloak/start" not in stale_page.text
+
+    cancelled_page = stale_browser.get(f"/login?tx={quote(tx2, safe='')}&notice=idp_cancelled", follow_redirects=False)
+    assert cancelled_page.status_code == 200
+    assert 'data-login-notice="idp_cancelled"' in cancelled_page.text
+    assert f'/auth/oidc/google/start?tx={quote(tx2, safe="")}&reauth=1' in cancelled_page.text
+
+    with patch.object(OidcClient, "create_authorization_url", new_callable=AsyncMock, return_value="https://accounts.google.com/o/oauth2/v2/auth?state=s_cross_reauth"):
+        assert stale_browser.get(f"/auth/oidc/google/start?tx={quote(tx2, safe='')}&reauth=1", follow_redirects=False).status_code == 302
+    auth_conn = auth_db.connect_auth_db(auth_db.auth_db_path(test_env.settings.data_dir))
+    try:
+        st2 = str(auth_conn.execute("SELECT state FROM oidc_states WHERE key = ?", (stale_browser.cookies.get("claire_oidc_state"),)).fetchone()["state"])
+    finally:
+        auth_conn.close()
+    cb2 = _finish_reauth(stale_browser, st2, ExternalIdentity(iss="https://accounts.google.com", sub="cross-oidc-sub", auth_time=time.time()))
+    assert cb2.status_code == 303 and cb2.headers["location"] == f"/oauth/authorize?tx={quote(tx2, safe='')}"
+    assert stale_browser.get(cb2.headers["location"], follow_redirects=False).status_code == 200
+
+    # 3. Device flow /login?next=/device?user_code=...&notice=idp_cancelled on stale session keeps reauth=1 on OIDC links.
+    conn = dbm.connect_existing(test_env.settings.db_file)
+    try:
+        conn.execute("UPDATE auth_sessions SET authenticated_at = authenticated_at - 3600 WHERE account_id = ?", (member_id,))
+        conn.commit()
+    finally:
+        conn.close()
+    dev_started = stale_browser.post("/oauth/device_authorization", data={"client_id": client_id, "scope": "readonly write"})
+    assert dev_started.status_code == 200
+    dev_code = dev_started.json()["user_code"]
+    dev_next = quote(f"/device?user_code={dev_code}", safe="")
+    dev_cancelled = stale_browser.get(f"/login?next={dev_next}&notice=idp_cancelled", follow_redirects=False)
+    assert dev_cancelled.status_code == 200
+    assert 'data-login-notice="idp_cancelled"' in dev_cancelled.text
+    assert f"/auth/oidc/google/start?next={dev_next}&reauth=1" in dev_cancelled.text
+    assert "/auth/oidc/keycloak/start" not in dev_cancelled.text
+    assert member_id > 0

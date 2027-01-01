@@ -222,4 +222,64 @@ test.describe.serial('Built-in OAuth 2.1 grant management on /account/mcp', () =
       await context.close();
     }
   });
+
+  test('copying /login?tx= from an unauthenticated browser to a logged-in browser completes OAuth consent', async ({ browser }) => {
+    const contextA = await browser.newContext({ baseURL: `${origin}/`, serviceWorkers: 'block', locale: 'en-US' });
+    const contextB = await browser.newContext({ baseURL: `${origin}/`, serviceWorkers: 'block', locale: 'en-US' });
+    const pageA = await contextA.newPage();
+    const pageB = await contextB.newPage();
+    const errorsA = watchErrors(pageA);
+    const errorsB = watchErrors(pageB);
+    const redirectUri = `${origin}/health`;
+    const verifier = 'e2e-cross-browser-verifier-0123456789-abcdefghijklm';
+    const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
+    try {
+      const regRes = await contextA.request.post(`${origin}/oauth/register`, {
+        data: { client_name: 'Cross Browser Desktop MCP', redirect_uris: [redirectUri] },
+      });
+      expect(regRes.status()).toBe(201);
+      const clientId = (await regRes.json()).client_id;
+
+      // Browser A is not logged in and receives the 303 redirect to /login?tx=<tx>.
+      const authUrl = `${origin}/oauth/authorize?response_type=code&client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&code_challenge=${encodeURIComponent(challenge)}&code_challenge_method=S256&scope=${encodeURIComponent('readonly write')}&state=e2ecross`;
+      await pageA.goto(authUrl, { waitUntil: 'domcontentloaded' });
+      const copiedUrl = pageA.url();
+      expect(new URL(copiedUrl).pathname).toBe('/login');
+      expect(new URL(copiedUrl).searchParams.get('tx')).toBeTruthy();
+
+      // Browser B is already logged in (fresh session) and has no oauth_tx cookie.
+      await authenticateWithCookie(pageB, OWNER_TOKEN, '/', { origin });
+      await pageB.goto(copiedUrl, { waitUntil: 'domcontentloaded' });
+
+      // Browser B adopts the unbound tx and lands directly on the OAuth consent page.
+      expect(new URL(pageB.url()).pathname).toBe('/oauth/authorize');
+      await expect(pageB.locator('main')).toContainText('Cross Browser Desktop MCP');
+      await expect(pageB.locator('input[type="checkbox"][name="grant_write"]')).toBeChecked();
+
+      await Promise.all([
+        pageB.waitForURL((url) => url.href.startsWith(redirectUri)),
+        pageB.locator('form button[type="submit"].primary').click(),
+      ]);
+      const finalUrl = new URL(pageB.url());
+      const code = finalUrl.searchParams.get('code');
+      expect(code).toBeTruthy();
+      expect(finalUrl.searchParams.get('state')).toBe('e2ecross');
+
+      const tokRes = await contextA.request.post(`${origin}/oauth/token`, {
+        form: { grant_type: 'authorization_code', code, client_id: clientId, redirect_uri: redirectUri, code_verifier: verifier },
+      });
+      expect(tokRes.status()).toBe(200);
+      const tokJson = await tokRes.json();
+      expect(tokJson.scope).toBe('readonly write');
+
+      // Reloading the copied URL in Browser A after consumption reports invalid/expired.
+      const consumedResp = await pageA.goto(copiedUrl, { waitUntil: 'domcontentloaded' });
+      expect(consumedResp.status()).toBe(400);
+      expect(errorsA).toEqual([]);
+      expect(errorsB).toEqual([]);
+    } finally {
+      await contextA.close();
+      await contextB.close();
+    }
+  });
 });

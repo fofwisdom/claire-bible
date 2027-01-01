@@ -8824,14 +8824,15 @@ def bind_oauth_pending_request_account(
     tx_id: str,
     account_id: int,
 ) -> bool:
-    """Attach the authenticated account ID to a pending OAuth transaction after login."""
+    """Attach the authenticated account ID to a pending OAuth transaction after login without overwriting another account's binding."""
     if not tx_id:
         return False
     now = time.time()
     tx_hash = hash_oauth_secret(tx_id)
+    acct = int(account_id)
     cur = conn.execute(
-        "UPDATE oauth_pending_requests SET account_id=? WHERE tx_id=? AND expires_at>=? AND consumed_at IS NULL",
-        (int(account_id), tx_hash, now),
+        "UPDATE oauth_pending_requests SET account_id=? WHERE tx_id=? AND expires_at>=? AND consumed_at IS NULL AND (account_id IS NULL OR account_id=?)",
+        (acct, tx_hash, now, acct),
     )
     conn.commit()
     return cur.rowcount == 1
@@ -8857,10 +8858,17 @@ def consume_oauth_pending_request(
         return None
     if account_id is not None and row["account_id"] is not None and int(row["account_id"]) != int(account_id):
         return None
-    cur = conn.execute(
-        "UPDATE oauth_pending_requests SET consumed_at=? WHERE tx_id=? AND consumed_at IS NULL AND expires_at>=?",
-        (now, tx_hash, now),
-    )
+    if account_id is not None:
+        acct = int(account_id)
+        cur = conn.execute(
+            "UPDATE oauth_pending_requests SET consumed_at=? WHERE tx_id=? AND consumed_at IS NULL AND expires_at>=? AND (account_id IS NULL OR account_id=?)",
+            (now, tx_hash, now, acct),
+        )
+    else:
+        cur = conn.execute(
+            "UPDATE oauth_pending_requests SET consumed_at=? WHERE tx_id=? AND consumed_at IS NULL AND expires_at>=?",
+            (now, tx_hash, now),
+        )
     conn.commit()
     if cur.rowcount != 1:
         return None

@@ -12,7 +12,7 @@ import hmac
 import time
 from dataclasses import dataclass
 from typing import Literal
-from urllib.parse import quote, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -25,7 +25,7 @@ from ...store import auth_db
 from ...store import db as dbm
 from ..namespace import account_home_path
 from ..principal import request_principal
-from ..security import DEFAULT_SITE_NAME, clear_oauth_tx_cookie, read_json_body, read_oauth_tx_cookie
+from ..security import DEFAULT_SITE_NAME, clear_oauth_tx_cookie, read_json_body, read_oauth_tx_cookie, set_oauth_tx_cookie
 from .common import (
     SESSION_CHANNELS,
     AccountsContext,
@@ -36,12 +36,14 @@ from .common import (
     escape,
     forbidden,
     json_error,
+    oauth_approval_needs_step_up,
     open_auth_db,
     open_db,
     render_template,
     request_session_token,
     retry_after_seconds,
     same_origin,
+    session_binding_has_recent_auth,
     set_session_cookie,
 )
 
@@ -153,13 +155,13 @@ def _enabled_idp_links_html(ctx: AccountsContext, *, tx_id: str = "", next_path:
     return f'<div class="card idp-links">{links}</div>'
 
 
-def _local_login_form_html(*, username: str, tx_id: str = "", next_path: str = "", notice: str = "") -> str:
+def _local_login_form_html(*, username: str, tx_id: str = "", next_path: str = "", notice: str = "", reauth: bool = False) -> str:
     hidden_parts: list[str] = []
     if tx_id:
         hidden_parts.append(f'<input type="hidden" name="tx" value="{escape(tx_id)}">')
     if next_path:
         hidden_parts.append(f'<input type="hidden" name="next" value="{escape(next_path)}">')
-    if notice == "reauth_required":
+    if reauth or notice == "reauth_required":
         hidden_parts.append('<input type="hidden" name="notice" value="reauth_required">')
     hidden_html = "".join(hidden_parts)
     return (
@@ -186,6 +188,7 @@ def _login_page(
     idp_links_html: str = "",
     notice: str = "",
     server: str = DEFAULT_SITE_NAME,
+    reauth: bool = False,
 ) -> Response:
     banner_html = ""
     notice_key = LOGIN_NOTICE_KEYS.get(notice)
@@ -193,7 +196,7 @@ def _login_page(
         banner_html = f'<p class="notice" role="status" data-login-notice="{escape(notice)}">{escape(t(notice_key))}</p>'
     if oauth_client_name:
         banner_html += f'<p class="notice" role="status">{escape(t("auth.login.oauth_banner", client=oauth_client_name))}</p>'
-    local_form = _local_login_form_html(username=username, tx_id=tx_id, next_path=next_path, notice=notice)
+    local_form = _local_login_form_html(username=username, tx_id=tx_id, next_path=next_path, notice=notice, reauth=reauth)
     return render_template(
         "login.html",
         text={"server": server},
@@ -270,34 +273,160 @@ def _resolve_oauth_client_name(ctx: AccountsContext, request: Request, tx: str) 
     return str(pending.get("client_name") or pending.get("client_id") or "")
 
 
+def _url_origin(raw_url: str) -> str | None:
+    try:
+        parts = urlsplit(raw_url.strip())
+        port = parts.port
+    except ValueError:
+        return None
+    scheme = parts.scheme.lower()
+    if scheme not in ("http", "https"):
+        return None
+    if parts.username is not None or parts.password is not None:
+        return None
+    if parts.hostname is None:
+        return None
+    if port is not None and port < 1:
+        return None
+    host = parts.hostname.lower()
+    if ":" in host:
+        host = f"[{host}]"
+    default_port = 80 if scheme == "http" else 443
+    if port is None or port == default_port:
+        return f"{scheme}://{host}"
+    return f"{scheme}://{host}:{port}"
+
+
+def _expected_origin(request: Request, ctx: AccountsContext) -> str:
+    raw = ctx.config.public_origin.rstrip("/") if ctx.config.public_origin else str(request.base_url).rstrip("/")
+    return _url_origin(raw) or raw.lower()
+
+
+def _can_adopt_oauth_tx(request: Request, ctx: AccountsContext) -> bool:
+    """Allow adopting an unbound pending OAuth transaction only on a direct or same-origin top-level GET document navigation."""
+    if request.method != "GET":
+        return False
+    expected = _expected_origin(request, ctx)
+    raw_origin = request.headers.get("origin")
+    if raw_origin is not None:
+        origin_val = raw_origin.strip()
+        if origin_val.lower() == "null" or _url_origin(origin_val) != expected:
+            return False
+    raw_site = request.headers.get("sec-fetch-site")
+    if raw_site is not None and raw_site.strip().lower() not in ("none", "same-origin"):
+        return False
+    raw_mode = request.headers.get("sec-fetch-mode")
+    if raw_mode is not None and raw_mode.strip().lower() != "navigate":
+        return False
+    raw_dest = request.headers.get("sec-fetch-dest")
+    if raw_dest is not None and raw_dest.strip().lower() != "document":
+        return False
+    if raw_site is None:
+        raw_referer = request.headers.get("referer")
+        if raw_referer is not None and raw_referer.strip() and _url_origin(raw_referer) != expected:
+            return False
+    return True
+
+
+def _load_login_state(
+    ctx: AccountsContext,
+    tx: str,
+    session_token: str | None,
+    *,
+    device_user_code: str = "",
+) -> tuple[dict | None, accounts_store.Account | None, accounts_store.CredentialBinding | None, dict | None]:
+    """Load an active pending OAuth transaction or device code and resolve the active cookie session account in one DB connection."""
+    conn = open_db(ctx, readonly=True)
+    try:
+        pending = dbm.get_oauth_pending_request(conn, tx) if tx else None
+        device_record = dbm.get_oauth_device_code_by_user_code(conn, device_user_code) if device_user_code else None
+        authed_acc: accounts_store.Account | None = None
+        binding: accounts_store.CredentialBinding | None = None
+        if session_token:
+            cand_binding = accounts_store.validate_session_binding(conn, session_token, readonly=True)
+            if cand_binding is not None:
+                try:
+                    cand_acc = accounts_store.AccountStore(conn).get(cand_binding.account_id)
+                except accounts_store.AccountNotFound:
+                    cand_acc = None
+                if cand_acc is not None and cand_acc.status in accounts_store.CREDENTIAL_ACCEPTING_STATUSES:
+                    authed_acc = cand_acc
+                    binding = cand_binding
+        return pending, authed_acc, binding, device_record
+    finally:
+        conn.close()
+
+
 def routes(ctx: AccountsContext) -> list[Route]:
     async def login_get(request: Request) -> Response:
         tx = (request.query_params.get("tx") or request.query_params.get("oauth_tx") or "").strip()
         next_path = safe_device_next(request.query_params.get("next"))
         notice = request.query_params.get("notice", "")
-        is_reauth = notice == "reauth_required" and bool(tx or next_path)
+        session_token = cookie_session_token(request, secure_cookie=ctx.config.secure_cookie)
         if not tx:
+            effective_notice = notice
+            is_reauth = False
+            if next_path:
+                user_codes = parse_qs(urlsplit(next_path).query).get("user_code") or []
+                device_user_code = user_codes[0] if user_codes else ""
+                _pending, authed_acc, binding, device_record = await asyncio.to_thread(
+                    _load_login_state, ctx, "", session_token, device_user_code=device_user_code
+                )
+                device_needs_step_up = (
+                    ("write" in str(device_record.get("scope") or "").split())
+                    if device_record is not None
+                    else (notice == "reauth_required" and not device_user_code)
+                )
+                if authed_acc is not None and binding is not None:
+                    if not device_needs_step_up or session_binding_has_recent_auth(binding):
+                        return Response(status_code=303, headers={"Location": next_path, "Referrer-Policy": "same-origin", "Cache-Control": "no-store"})
+                    is_reauth = True
+                    effective_notice = "idp_cancelled" if notice == "idp_cancelled" else "reauth_required"
+                else:
+                    effective_notice = "idp_cancelled" if notice == "idp_cancelled" else ""
             idp_html = await asyncio.to_thread(_enabled_idp_links_html, ctx, next_path=next_path, reauth=is_reauth)
-            return _login_page(next_path=next_path, idp_links_html=idp_html, notice=notice, server=ctx.config.site_name)
+            return _login_page(next_path=next_path, idp_links_html=idp_html, notice=effective_notice, server=ctx.config.site_name, reauth=is_reauth)
+
         cookie_tx = read_oauth_tx_cookie(request.scope, secure_cookie=ctx.config.secure_cookie)
-        if not cookie_tx or not hmac.compare_digest(cookie_tx, tx):
-            idp_html = await asyncio.to_thread(_enabled_idp_links_html, ctx)
-            return _login_page(message=t("auth.login.oauth_tx_invalid"), status_code=400, idp_links_html=idp_html, server=ctx.config.site_name)
-
-        def _load_pending() -> dict | None:
-            conn = open_db(ctx)
-            try:
-                return dbm.get_oauth_pending_request(conn, tx)
-            finally:
-                conn.close()
-
-        pending = await asyncio.to_thread(_load_pending)
+        cookie_matches = bool(cookie_tx and hmac.compare_digest(cookie_tx, tx))
+        pending, authed_acc, binding, _device = await asyncio.to_thread(_load_login_state, ctx, tx, session_token)
         if pending is None:
             idp_html = await asyncio.to_thread(_enabled_idp_links_html, ctx)
             return _login_page(message=t("auth.login.oauth_tx_invalid"), status_code=400, idp_links_html=idp_html, server=ctx.config.site_name)
+
+        pending_account_id = pending.get("account_id")
+        if pending_account_id is not None:
+            if not cookie_matches or (authed_acc is not None and int(pending_account_id) != int(authed_acc.id)):
+                idp_html = await asyncio.to_thread(_enabled_idp_links_html, ctx)
+                return _login_page(message=t("auth.login.oauth_tx_invalid"), status_code=400, idp_links_html=idp_html, server=ctx.config.site_name)
+        elif not cookie_matches:
+            if not _can_adopt_oauth_tx(request, ctx):
+                idp_html = await asyncio.to_thread(_enabled_idp_links_html, ctx)
+                return _login_page(message=t("auth.login.oauth_tx_invalid"), status_code=400, idp_links_html=idp_html, server=ctx.config.site_name)
+
+        origin = ctx.config.public_origin.rstrip("/") if ctx.config.public_origin else str(request.base_url).rstrip("/")
+        needs_step_up = oauth_approval_needs_step_up(pending.get("resource"), pending.get("scope"), origin=origin)
+        if authed_acc is not None and binding is not None:
+            if not needs_step_up or session_binding_has_recent_auth(binding):
+                resp = Response(
+                    status_code=303,
+                    headers={"Location": f"/oauth/authorize?tx={quote(tx, safe='')}", "Referrer-Policy": "same-origin", "Cache-Control": "no-store"},
+                )
+                if not cookie_matches:
+                    set_oauth_tx_cookie(resp, ctx.config, tx)
+                return resp
+            is_reauth = True
+            effective_notice = "idp_cancelled" if notice == "idp_cancelled" else "reauth_required"
+        else:
+            is_reauth = False
+            effective_notice = "idp_cancelled" if notice == "idp_cancelled" else ""
+
         client_label = str(pending.get("client_name") or pending.get("client_id") or "")
         idp_html = await asyncio.to_thread(_enabled_idp_links_html, ctx, tx_id=tx, next_path=next_path, reauth=is_reauth)
-        return _login_page(tx_id=tx, oauth_client_name=client_label, next_path=next_path, idp_links_html=idp_html, notice=notice, server=ctx.config.site_name)
+        resp = _login_page(tx_id=tx, oauth_client_name=client_label, next_path=next_path, idp_links_html=idp_html, notice=effective_notice, server=ctx.config.site_name, reauth=is_reauth)
+        if not cookie_matches:
+            set_oauth_tx_cookie(resp, ctx.config, tx)
+        return resp
 
     async def login_post(request: Request) -> Response:
         if not same_origin(request):

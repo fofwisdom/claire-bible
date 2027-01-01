@@ -29,12 +29,14 @@ from ...core import ids
 from ...core.ports import get_web_ui_renderer
 from ...i18n import SUPPORTED_LOCALES, browser_catalog_json, get_locale, interpolate, t
 from ...i18n.catalog import BrowserCatalogScope
+from ...store import accounts as accounts_store
 from ...store import auth_db
 from ...store.knowledge_base import KnowledgeBaseManager
 from ...store.secrets import get_secret_service
 from ...store import client_db
 from ...store import db as dbm
 from .. import security
+from ..mastodon_api import scopes as mastodon_scopes
 from ..principal import Principal, has_recent_auth
 from ..time_zone_context import with_root_time_zone
 
@@ -305,6 +307,27 @@ def require_recent_auth(principal: Principal, *, now: float | None = None) -> Re
             headers={"WWW-Authenticate": 'Session realm="claire", error="reauth_required"'},
         )
     return None
+
+
+def oauth_approval_needs_step_up(resource: str | None, scope: str | None, *, origin: str) -> bool:
+    """Return True when approving an OAuth grant for this resource and scope requires a recent sign-in (security review AUTH-2)."""
+    if str(resource or "") == mastodon_scopes.api_resource(origin):
+        return True
+    return "write" in str(scope or "").split()
+
+
+def session_binding_has_recent_auth(binding: accounts_store.CredentialBinding) -> bool:
+    """Return True when a cookie session binding was authenticated within STEP_UP_WINDOW_SECONDS."""
+    return has_recent_auth(
+        Principal(
+            account_id=binding.account_id,
+            server_role=None,
+            scope="owner" if binding.scope == "owner" else "readonly",
+            channel="cookie",
+            credential_id=binding.credential_id,
+            authenticated_at=binding.authenticated_at,
+        )
+    )
 
 
 def validate_display_name(value: Any) -> str | None:

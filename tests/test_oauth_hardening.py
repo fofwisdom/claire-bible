@@ -50,6 +50,12 @@ class _Settings:
     allowed_user_ids: tuple[int, ...] = ()
 
 
+@pytest.fixture(autouse=True)
+def _reset_oauth_rate_windows() -> None:
+    with oauth._RATE_LOCK:
+        oauth._PUBLIC_ENDPOINT_WINDOWS.clear()
+
+
 @pytest.fixture
 def settings(tmp_path: Path) -> _Settings:
     return _Settings(db_file=tmp_path / "claire.db", data_dir=tmp_path)
@@ -445,3 +451,222 @@ def test_cli_reset_password_ends_all_oauth_access_and_open_codes(settings, monke
         assert dbm.get_oauth_pending_request(conn, tx) is None
     finally:
         conn.close()
+
+
+# --- Cross-browser OAuth login transaction handoff -----------------------------------------------
+
+
+_DIRECT_NAV_HEADERS = {"Sec-Fetch-Site": "none", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}
+
+
+def _tx_from_location(location: str) -> str:
+    parts = urlsplit(location)
+    assert parts.path == "/login"
+    return parse_qs(parts.query)["tx"][0]
+
+
+def test_cross_browser_unauthenticated_to_logged_in_fresh_browser_completes_oauth(client, settings) -> None:
+    _activate_owner(settings)
+    client_id = _register(client)
+    fresh = _session(settings)
+
+    # Browser A (unauthenticated) opens /oauth/authorize and receives /login?tx=... + cookie in Browser A only.
+    browser_a = _request(client, "GET", _authorize_query(client_id, "readonly write"))
+    assert browser_a.status_code == 303
+    login_loc = browser_a.headers["location"]
+    tx = _tx_from_location(login_loc)
+    assert _set_cookie(browser_a, "claire_oauth_tx") == tx
+
+    # Browser B (logged in with fresh session, no oauth_tx cookie) pastes the /login?tx=... URL.
+    browser_b_login = _request(client, "GET", login_loc, cookies={"claire_session": fresh}, headers=_DIRECT_NAV_HEADERS)
+    assert browser_b_login.status_code == 303
+    assert browser_b_login.headers["location"] == f"/oauth/authorize?tx={quote(tx, safe='')}"
+    assert _set_cookie(browser_b_login, "claire_oauth_tx") == tx
+
+    # Browser B follows the redirect to the consent page and approves.
+    consent = _request(client, "GET", browser_b_login.headers["location"], cookies={"claire_session": fresh, "claire_oauth_tx": tx})
+    assert consent.status_code == 200 and USERNAME in consent.text and 'name="grant_write"' in consent.text
+    approved = _request(client, "POST", "/oauth/authorize", cookies={"claire_session": fresh, "claire_oauth_tx": tx}, data={"tx": tx, "action": "approve", "write_choice": "1", "grant_write": "1"})
+    assert approved.status_code == 302
+    code = parse_qs(urlsplit(approved.headers["location"]).query)["code"][0]
+
+    issued = _request(client, "POST", "/oauth/token", data={"grant_type": "authorization_code", "code": code, "client_id": client_id, "redirect_uri": REDIRECT, "code_verifier": VERIFIER})
+    assert issued.status_code == 200 and issued.json()["scope"] == "readonly write"
+
+    # Browser A cannot reuse the consumed transaction.
+    reused = _request(client, "GET", login_loc, cookies={"claire_oauth_tx": tx})
+    assert reused.status_code == 400 and _set_cookie(reused, "claire_oauth_tx") is None
+
+
+def test_cross_browser_stale_reauth_url_copied_to_fresh_browser_goes_straight_to_consent(client, settings) -> None:
+    _activate_owner(settings)
+    client_id = _register(client)
+    stale_a = _session(settings, authenticated_ago=STALE)
+    fresh_b = _session(settings)
+
+    # Browser A has a stale session and receives /login?tx=...&notice=reauth_required.
+    browser_a = _request(client, "GET", _authorize_query(client_id, "readonly write"), cookies={"claire_session": stale_a})
+    assert browser_a.status_code == 303
+    login_loc = browser_a.headers["location"]
+    tx = _tx_from_login_location(login_loc)
+
+    # Browser B has a fresh session (and even an abandoned prior oauth_tx cookie) and pastes the URL.
+    browser_b = _request(client, "GET", login_loc, cookies={"claire_session": fresh_b, "claire_oauth_tx": "abandoned-old-tx"}, headers=_DIRECT_NAV_HEADERS)
+    assert browser_b.status_code == 303
+    assert browser_b.headers["location"] == f"/oauth/authorize?tx={quote(tx, safe='')}"
+    assert _set_cookie(browser_b, "claire_oauth_tx") == tx
+
+    consent = _request(client, "GET", browser_b.headers["location"], cookies={"claire_session": fresh_b, "claire_oauth_tx": tx})
+    assert consent.status_code == 200 and 'name="action" value="approve"' in consent.text
+
+
+def test_cross_browser_copied_to_stale_browser_routes_by_scope_and_enforces_step_up(client, settings) -> None:
+    _activate_owner(settings)
+    client_id = _register(client)
+    stale_b = _session(settings, authenticated_ago=STALE)
+
+    # Readonly tx copied from unauthenticated Browser A to stale Browser B needs no step-up.
+    ro_a = _request(client, "GET", _authorize_query(client_id, "readonly"))
+    assert ro_a.status_code == 303
+    tx_ro = _tx_from_location(ro_a.headers["location"])
+    ro_b = _request(client, "GET", ro_a.headers["location"], cookies={"claire_session": stale_b}, headers=_DIRECT_NAV_HEADERS)
+    assert ro_b.status_code == 303 and ro_b.headers["location"] == f"/oauth/authorize?tx={quote(tx_ro, safe='')}"
+    assert _set_cookie(ro_b, "claire_oauth_tx") == tx_ro
+
+    # Write tx (no notice=reauth_required in URL) copied from unauthenticated Browser A to stale Browser B enforces step-up.
+    w_a = _request(client, "GET", _authorize_query(client_id, "readonly write"))
+    assert w_a.status_code == 303 and "reauth_required" not in w_a.headers["location"]
+    tx_w = _tx_from_location(w_a.headers["location"])
+    w_b = _request(client, "GET", w_a.headers["location"], cookies={"claire_session": stale_b}, headers=_DIRECT_NAV_HEADERS)
+    assert w_b.status_code == 200
+    assert _set_cookie(w_b, "claire_oauth_tx") == tx_w
+    assert 'data-login-notice="reauth_required"' in w_b.text
+    assert '<input type="hidden" name="notice" value="reauth_required">' in w_b.text
+
+    # Re-authenticating in Browser B refreshes the session and returns to consent.
+    reauthed = _request(client, "POST", "/login", cookies={"claire_session": stale_b, "claire_oauth_tx": tx_w}, data={"username": USERNAME, "password": PASSWORD, "tx": tx_w, "notice": "reauth_required"})
+    assert reauthed.status_code == 303 and reauthed.headers["location"] == f"/oauth/authorize?tx={quote(tx_w, safe='')}"
+    fresh_b = _set_cookie(reauthed, "claire_session")
+    assert fresh_b and fresh_b != stale_b
+    consent = _request(client, "GET", reauthed.headers["location"], cookies={"claire_session": fresh_b, "claire_oauth_tx": tx_w})
+    assert consent.status_code == 200 and 'name="action" value="approve"' in consent.text
+
+
+def test_cross_browser_reauth_url_copied_to_unauthenticated_browser_renders_normal_login(client, settings) -> None:
+    _activate_owner(settings)
+    client_id = _register(client)
+    stale_a = _session(settings, authenticated_ago=STALE)
+
+    browser_a = _request(client, "GET", _authorize_query(client_id, "readonly write"), cookies={"claire_session": stale_a})
+    assert browser_a.status_code == 303
+    login_loc = browser_a.headers["location"]
+    tx = _tx_from_login_location(login_loc)
+
+    # Browser B has no session at all: adopts cookie and renders normal login without stale reauth notice.
+    browser_b = _request(client, "GET", login_loc, headers=_DIRECT_NAV_HEADERS)
+    assert browser_b.status_code == 200
+    assert _set_cookie(browser_b, "claire_oauth_tx") == tx
+    assert 'data-login-notice="reauth_required"' not in browser_b.text
+    assert 'name="notice" value="reauth_required"' not in browser_b.text
+
+    signed_in = _request(client, "POST", "/login", cookies={"claire_oauth_tx": tx}, data={"username": USERNAME, "password": PASSWORD, "tx": tx})
+    assert signed_in.status_code == 303 and signed_in.headers["location"] == f"/oauth/authorize?tx={quote(tx, safe='')}"
+    fresh_b = _set_cookie(signed_in, "claire_session")
+    assert fresh_b
+    approved = _request(client, "POST", "/oauth/authorize", cookies={"claire_session": fresh_b, "claire_oauth_tx": tx}, data={"tx": tx, "action": "approve", "write_choice": "1", "grant_write": "1"})
+    assert approved.status_code == 302 and "code=" in approved.headers["location"]
+
+
+def test_cross_browser_adoption_security_guards_and_bound_tx_isolation(client, settings) -> None:
+    _activate_owner(settings)
+    conn = dbm.connect_existing(settings.db_file)
+    try:
+        now = time.time()
+        conn.execute("INSERT INTO accounts (id, public_id, username, role, status, created_at, updated_at) VALUES (2, ?, 'second_user', 'member', 'active', ?, ?)", ((1 << 57) + 2, now, now))
+        conn.commit()
+    finally:
+        conn.close()
+
+    client_id = _register(client)
+    fresh_1 = _session(settings, account_id=1)
+    fresh_2 = _session(settings, account_id=2)
+
+    started = _request(client, "GET", _authorize_query(client_id, "readonly write"))
+    assert started.status_code == 303
+    login_loc = started.headers["location"]
+    tx = _tx_from_location(login_loc)
+
+    # Reject HEAD, cross-site, same-site (subdomain), non-navigate, non-document, and cross-origin Referer without setting cookie.
+    assert _request(client, "HEAD", login_loc, cookies={"claire_session": fresh_1}).status_code == 400
+    for bad_headers in (
+        {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"},
+        {"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"},
+        {"Sec-Fetch-Site": "none", "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "image"},
+        {"Sec-Fetch-Site": "none", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "iframe"},
+        {"Referer": "https://evil.example/phish"},
+    ):
+        refused = _request(client, "GET", login_loc, cookies={"claire_session": fresh_1}, headers=bad_headers)
+        assert refused.status_code == 400, bad_headers
+        assert _set_cookie(refused, "claire_oauth_tx") is None, bad_headers
+
+    # Unknown/expired tx is rejected with no cookie.
+    unknown = _request(client, "GET", "/login?tx=nonexistent-tx-token", cookies={"claire_session": fresh_1}, headers=_DIRECT_NAV_HEADERS)
+    assert unknown.status_code == 400 and _set_cookie(unknown, "claire_oauth_tx") is None
+
+    # Direct POST /login, GET /oauth/authorize?tx=..., and POST /oauth/authorize without cookie remain rejected.
+    assert _request(client, "POST", "/login", data={"username": USERNAME, "password": PASSWORD, "tx": tx}).status_code == 403
+    assert _request(client, "GET", f"/oauth/authorize?tx={quote(tx, safe='')}", cookies={"claire_session": fresh_1}).status_code == 400
+    assert _request(client, "POST", "/oauth/authorize", cookies={"claire_session": fresh_1}, data={"tx": tx, "action": "approve"}).status_code == 400
+
+    # Once Account 1 signs in and binds tx, Browser B (Account 2) cannot adopt, rebind, or consume it.
+    signed_in = _request(client, "POST", "/login", cookies={"claire_oauth_tx": tx}, data={"username": USERNAME, "password": PASSWORD, "tx": tx})
+    assert signed_in.status_code == 303
+    hijack = _request(client, "GET", login_loc, cookies={"claire_session": fresh_2}, headers=_DIRECT_NAV_HEADERS)
+    assert hijack.status_code == 400 and _set_cookie(hijack, "claire_oauth_tx") is None
+    conn = dbm.connect_existing(settings.db_file)
+    try:
+        assert dbm.bind_oauth_pending_request_account(conn, tx, 2) is False
+        assert dbm.consume_oauth_pending_request(conn, tx, account_id=2) is None
+        pending = dbm.get_oauth_pending_request(conn, tx)
+        assert pending is not None and int(pending["account_id"]) == 1
+    finally:
+        conn.close()
+
+
+def test_url_origin_normalization_and_device_next_cross_browser_routing(client, settings) -> None:
+    from claire.api.accounts_routes import login as login_routes
+
+    # Default ports stripped, userinfo rejected, IPv6 bracketed.
+    assert login_routes._url_origin("https://claire.bible:443/login") == "https://claire.bible"
+    assert login_routes._url_origin("http://127.0.0.1:80/login") == "http://127.0.0.1"
+    assert login_routes._url_origin("http://[::1]:8765/login") == "http://[::1]:8765"
+    assert login_routes._url_origin("http://[::1]:80/login") == "http://[::1]"
+    assert login_routes._url_origin("https://user:pass@claire.bible/login") is None
+    assert login_routes._url_origin("javascript:alert(1)") is None
+
+    _activate_owner(settings)
+    client_id = _register(client)
+    started = _request(client, "POST", "/oauth/device_authorization", data={"client_id": client_id, "scope": "readonly write"})
+    assert started.status_code == 200
+    user_code = started.json()["user_code"]
+    target = f"/device?user_code={user_code}"
+    next_url = f"/login?next={quote(target, safe='')}"
+
+    fresh = _session(settings)
+    stale = _session(settings, authenticated_ago=STALE)
+
+    # Logged-in fresh browser visiting /login?next=/device?user_code=... (without notice) redirects directly to /device.
+    fresh_resp = _request(client, "GET", next_url, cookies={"claire_session": fresh})
+    assert fresh_resp.status_code == 303 and fresh_resp.headers["location"] == target
+
+    # Logged-in stale browser visiting /login?next=/device?user_code=... for a write device code requires step-up.
+    stale_resp = _request(client, "GET", next_url, cookies={"claire_session": stale})
+    assert stale_resp.status_code == 200
+    assert 'data-login-notice="reauth_required"' in stale_resp.text
+    assert '<input type="hidden" name="notice" value="reauth_required">' in stale_resp.text
+
+    # Unauthenticated browser visiting /login?next=/device?user_code=...&notice=reauth_required strips reauth_required.
+    unauth_resp = _request(client, "GET", f"{next_url}&notice=reauth_required")
+    assert unauth_resp.status_code == 200
+    assert 'data-login-notice="reauth_required"' not in unauth_resp.text
+    assert 'name="notice" value="reauth_required"' not in unauth_resp.text
