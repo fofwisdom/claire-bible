@@ -701,8 +701,8 @@ def render_reference_html(
         "showSidebar": True,
         "layout": "modern",
         "metaData": {
-            "title": "Claire API Reference",
-            "description": "Claire Knowledge Graph & Analysis Engine HTTP API",
+            "title": "Claire Bible API Reference",
+            "description": "Claire Bible Knowledge Graph & Analysis Engine HTTP API",
         },
         "defaultHttpClient": {
             "targetKey": "python",
@@ -715,7 +715,7 @@ def render_reference_html(
         "servers": [
             {
                 "url": "/",
-                "description": "Current Claire Server",
+                "description": "Current Claire Bible Server",
             }
         ],
         "sources": sources,
@@ -733,7 +733,7 @@ def render_reference_html(
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Claire API Reference</title>
+  <title>Claire Bible API Reference</title>
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />

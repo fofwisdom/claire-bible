@@ -251,7 +251,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 headers=json_headers,
             )
 
-        server_name = ctx.config.expected_authority or "Claire"
+        server_name = ctx.config.expected_authority or ctx.config.site_name
         idp_links_html = await asyncio.to_thread(_signup_idp_links_html, ctx, norm_code)
         return HTMLResponse(_render_invite_html(info, server_name, norm_code, idp_links_html=idp_links_html, notice=request.query_params.get("notice", "")), headers=html_headers)
 
@@ -321,7 +321,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         def _validation_error(code_str: str, detail: str, html_msg: str) -> Response:
             if wants_json:
                 return json_error(400, code_str, detail=detail)
-            server_name = ctx.config.expected_authority or "Claire"
+            server_name = ctx.config.expected_authority or ctx.config.site_name
             return HTMLResponse(
                 _render_invite_html(
                     info,

@@ -85,6 +85,8 @@ __all__ = [
     "ErrorBoundaryMiddleware",
     "InvalidJSONBody",
     "RequestBodyTooLarge",
+    "DEFAULT_SITE_NAME",
+    "mcp_display_name",
     "WebRuntimeConfig",
     "clear_session_cookie",
     "client_ip",
@@ -1711,6 +1713,18 @@ def _split_origins(value: Any) -> tuple[str, ...]:
     return tuple(str(item).strip() for item in items if str(item).strip())
 
 
+DEFAULT_SITE_NAME = "Claire Bible"
+
+
+def mcp_display_name(site_name: str | None = None) -> str:
+    """Return the MCP display name derived from ``site_name`` (default ``'Claire Bible MCP'``)."""
+    clean = str(site_name or "").strip() or DEFAULT_SITE_NAME
+    lower = clean.lower()
+    if lower == "mcp" or lower.endswith(" mcp"):
+        return clean
+    return f"{clean} MCP"
+
+
 @dataclass(frozen=True, slots=True)
 class WebRuntimeConfig:
     environment: Literal["development", "production"]
@@ -1727,6 +1741,7 @@ class WebRuntimeConfig:
     trusted_proxies: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = ()
     # 역할 호스트(§5.1). ``from_settings``가 ``HostRoles.from_settings``로 검증해 채운다. None이면 app만 있는 것으로 본다.
     host_roles: HostRoles | None = None
+    site_name: str = DEFAULT_SITE_NAME
 
     @property
     def handle_host(self) -> str:
@@ -1770,6 +1785,7 @@ class WebRuntimeConfig:
             origins.add(origin)
 
         ga_id = str(getattr(settings, "ga_measurement_id", "") or "").strip()
+        site_name = str(getattr(settings, "site_name", "") or "").strip() or DEFAULT_SITE_NAME
 
         cf_ips_only = bool(getattr(settings, "cloudflare_ips_only", False))
         trusted_proxies = parse_trusted_proxies(getattr(settings, "trusted_proxies", "") or "")
@@ -1801,6 +1817,7 @@ class WebRuntimeConfig:
             data_dir=data_dir,
             trusted_proxies=trusted_proxies,
             host_roles=host_roles,
+            site_name=site_name,
         )
 
 

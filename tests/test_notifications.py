@@ -316,7 +316,7 @@ def test_each_kind_has_text_in_each_locale_and_for_a_count():
                     title, body = notifications.render(row, locale)
                     assert title and body and "notify." not in title + body and "{" not in title + body, (kind.name, variant, count, locale)
     unknown = store.Notification(1, 1, "kind_of_a_newer_version", {}, "/", None, 1, 0.0, 0.0, None, None)
-    assert notifications.render(unknown, "en") == ("Notification", "Open Claire to see the item.")
+    assert notifications.render(unknown, "en") == ("Notification", "Open Claire Bible to see the item.")
     long_text = str(notifications._clean_params({"actor": "x" * 500 + "\u0000"})["actor"])
     assert len(long_text) == notifications.PARAM_MAX_LENGTH and long_text.endswith("…")
 

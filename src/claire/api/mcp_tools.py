@@ -45,6 +45,7 @@ from ..store.telemetry import record_mcp_telemetry
 from ..store.temporal import TemporalValidationError
 from .extraction_rate_limit import ExtractionBucket, check_extraction_rate
 from .principal import PRINCIPAL_STATE_KEY, Principal
+from .security import mcp_display_name
 
 CLAIRE_MCP_VERSION = "0.2.0"
 
@@ -1630,9 +1631,10 @@ def build_mcp_app(s: Any, theme_mgr: Any = None, *, theme_manager: Any = None, s
         record = remote_kbs.get(conn, remote_id)
         return None if record is None or federation_store.blocking_domain(conn, record.domain) is not None else record
 
+    mcp_name = mcp_display_name(getattr(s, "site_name", None))
     mcp = MCPServer(
-        "claire",
-        title="Claire Bible",
+        mcp_name,
+        title=mcp_name,
         version=CLAIRE_MCP_VERSION,
         description="Personal and shared knowledge graph with isolated client-driven source extraction.",
         instructions=(

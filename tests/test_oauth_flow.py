@@ -26,6 +26,7 @@ class StubSettings:
     telegram_bot_token: str = ""
     telegram_owner_chat_id: int = 0
     allowed_user_ids: set[int] | None = None
+    site_name: str = "Claire Bible"
 
     def __post_init__(self) -> None:
         if self.allowed_user_ids is None:
@@ -62,9 +63,28 @@ def test_oauth_protected_resource_metadata_advertises_builtin_as(tmp_path: Path)
                 if method == "GET":
                     data = resp.json()
                     assert data["resource"] == "http://127.0.0.1:8765/mcp"
+                    assert data["resource_name"] == "Claire Bible MCP"
                     assert data["authorization_servers"] == ["http://127.0.0.1:8765"]
                     assert data["scopes_supported"] == ["readonly", "write"]
                     assert "header" in data["bearer_methods_supported"]
+
+
+def test_oauth_protected_resource_metadata_uses_custom_site_name(tmp_path: Path) -> None:
+    s = _settings(tmp_path / "custom")
+    s.site_name = "  Acme Knowledge  "
+    with TestClient(_app(s), base_url=s.public_url) as client:
+        for path in ("/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"):
+            resp = client.get(path)
+            assert resp.status_code == 200
+            assert resp.json()["resource_name"] == "Acme Knowledge MCP"
+
+    s_mcp = _settings(tmp_path / "already_mcp")
+    s_mcp.site_name = "Acme MCP"
+    with TestClient(_app(s_mcp), base_url=s_mcp.public_url) as client:
+        for path in ("/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"):
+            resp = client.get(path)
+            assert resp.status_code == 200
+            assert resp.json()["resource_name"] == "Acme MCP"
 
 
 def test_oauth_authorization_server_metadata_mounted(tmp_path: Path) -> None:

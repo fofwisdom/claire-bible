@@ -33,6 +33,7 @@ class StubSettings:
     inject_port: int = 8765
     cors_allowed_origins: str = ""
     effective_provider: str = "mock"
+    site_name: str = "Claire Bible"
 
 
 class StubService:
@@ -142,8 +143,8 @@ def test_mcp_readonly_session_tools_list_and_call(tmp_path: Path) -> None:
         )
         assert init_resp.status_code == 200
         init_res = init_resp.json()["result"]
-        assert init_res["serverInfo"]["name"] == "claire"
-        assert init_res["serverInfo"]["title"] == "Claire Bible"
+        assert init_res["serverInfo"]["name"] == "Claire Bible MCP"
+        assert init_res["serverInfo"]["title"] == "Claire Bible MCP"
         assert "kb_list" in init_res["instructions"]
         assert "extract_spec" in init_res["instructions"]
         assert "extract_release" in init_res["instructions"]
@@ -293,5 +294,60 @@ def test_mcp_telemetry_recording(tmp_path: Path) -> None:
     assert tool_rec["client_id"] == "oauth:mcp_telemetry_client"
     assert tool_rec["status"] == "SUCCESS"
     assert tool_rec["duration_ms"] is not None
+
+
+def test_mcp_server_info_uses_mcp_display_name_with_default_fallback(tmp_path: Path) -> None:
+    from claire.api.security import mcp_display_name
+
+    assert mcp_display_name(None) == "Claire Bible MCP"
+    assert mcp_display_name("   ") == "Claire Bible MCP"
+    assert mcp_display_name("Claire Bible") == "Claire Bible MCP"
+    assert mcp_display_name("Claire Bible MCP") == "Claire Bible MCP"
+    assert mcp_display_name("  Acme Knowledge  ") == "Acme Knowledge MCP"
+    assert mcp_display_name("Acme MCP") == "Acme MCP"
+    assert mcp_display_name("Acme mcp") == "Acme mcp"
+    assert mcp_display_name("MCP") == "MCP"
+
+    custom = _settings(tmp_path / "custom")
+    custom.site_name = "  Acme Knowledge  "
+    tok = _mint_session(custom, "readonly")
+    with TestClient(_app(custom), base_url=custom.public_url) as client:
+        init_resp = client.post(
+            "/mcp",
+            json=_rpc("initialize", {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "test", "version": "1.0"}}, req_id=0),
+            headers={"Authorization": f"Bearer {tok}"},
+        )
+        assert init_resp.status_code == 200
+        info = init_resp.json()["result"]["serverInfo"]
+        assert info["name"] == "Acme Knowledge MCP"
+        assert info["title"] == "Acme Knowledge MCP"
+
+    already_mcp = _settings(tmp_path / "already_mcp")
+    already_mcp.site_name = "Acme MCP"
+    tok_already = _mint_session(already_mcp, "readonly")
+    with TestClient(_app(already_mcp), base_url=already_mcp.public_url) as client:
+        init_resp = client.post(
+            "/mcp",
+            json=_rpc("initialize", {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "test", "version": "1.0"}}, req_id=0),
+            headers={"Authorization": f"Bearer {tok_already}"},
+        )
+        assert init_resp.status_code == 200
+        info = init_resp.json()["result"]["serverInfo"]
+        assert info["name"] == "Acme MCP"
+        assert info["title"] == "Acme MCP"
+
+    blank = _settings(tmp_path / "blank")
+    blank.site_name = "   "
+    tok_blank = _mint_session(blank, "readonly")
+    with TestClient(_app(blank), base_url=blank.public_url) as client:
+        init_resp = client.post(
+            "/mcp",
+            json=_rpc("initialize", {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "test", "version": "1.0"}}, req_id=0),
+            headers={"Authorization": f"Bearer {tok_blank}"},
+        )
+        assert init_resp.status_code == 200
+        info = init_resp.json()["result"]["serverInfo"]
+        assert info["name"] == "Claire Bible MCP"
+        assert info["title"] == "Claire Bible MCP"
 
 

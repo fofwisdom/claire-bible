@@ -51,7 +51,7 @@ from .mastodon_api import scopes as mastodon_scopes
 from .accounts_routes.common import same_origin
 from .oauth_cimd import CimdError, _is_safe_redirect_uri, _redirect_uri_matches, _sanitize_client_name, is_cimd_client_id
 from .principal import Principal, has_recent_auth, request_principal
-from .security import WebRuntimeConfig, client_ip, read_session_cookie
+from .security import DEFAULT_SITE_NAME, WebRuntimeConfig, client_ip, mcp_display_name, read_session_cookie
 
 log = logging.getLogger("claire.api.oauth")
 
@@ -657,7 +657,7 @@ def _application_scope_summary_html(scope: str) -> str:
     return badges + details
 
 
-def _render_code_page(*, client_name: str, code: str | None) -> str:
+def _render_code_page(*, client_name: str, code: str | None, site_name: str = DEFAULT_SITE_NAME) -> str:
     """The page for the redirect address ``urn:ietf:wg:oauth:2.0:oob``: the authorization code for a copy into the application, or the text of a refusal when ``code`` is ``None``. No script."""
     body = (
         f'<p class="hint">{_h(t("auth.oauth.code.denied", client=client_name))}</p>'
@@ -670,7 +670,7 @@ def _render_code_page(*, client_name: str, code: str | None) -> str:
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="robots" content="noindex, nofollow">
-    <title>{_h(t("auth.oauth.page_title"))}</title>
+    <title>{_h(t("auth.oauth.page_title", server=site_name))}</title>
     {_favicon_tags()}
     <style>{_OAUTH_PAGE_CSS}</style>
 </head>
@@ -678,7 +678,7 @@ def _render_code_page(*, client_name: str, code: str | None) -> str:
     <main>
         <div class="card">
             <div class="head">
-                <img src="/favicon.svg" alt="Claire" width="32" height="32">
+                <img src="/favicon.svg" alt="{_h(site_name)}" width="32" height="32">
                 <h1>{_h(t("auth.oauth.code.title", client=client_name))}</h1>
             </div>
             {body}
@@ -706,6 +706,7 @@ def _render_authorize_page(
     account_name: str = "",
     api: str = "mcp",
     unverified_client: bool,
+    site_name: str = DEFAULT_SITE_NAME,
 ) -> str:
     """Render zero-JS HTML OAuth 2.1 consent page with monochrome SVG icons and i18n. ``api`` is the API family of the client: an application of the Mastodon-compatible client API gets the text of an ActivityPub account, its scope names, and no write choice. ``unverified_client``: the client registered itself (``/oauth/register`` or ``POST /api/v1/apps``), so its name is not verified, and the page shows a warning (security review AUTH-5)."""
     esc_client_name = _h(client_name)
@@ -721,7 +722,7 @@ def _render_authorize_page(
     esc_tx = _h(tx_id)
     locale = _h(get_locale())
     error_html = f'<div class="errors" role="alert">{_svg_icon("alert")}<span>{_h(error_msg)}</span></div>' if error_msg else ""
-    unverified_html = f'<div class="callout" role="note" data-oauth-unverified-client>{_svg_icon("alert")}<span>{_h(t("auth.oauth.unverified_client"))}</span></div>' if unverified_client else ""
+    unverified_html = f'<div class="callout" role="note" data-oauth-unverified-client>{_svg_icon("alert")}<span>{_h(t("auth.oauth.unverified_client", server=site_name))}</span></div>' if unverified_client else ""
 
     hidden_tx = f'<input type="hidden" name="tx" value="{esc_tx}">' if tx_id else ""
     subtitle = _h(t("auth.oauth.app.subtitle" if api == "mastodon" else "auth.oauth.subtitle", account=account_name)) if (has_valid_cookie and account_name) else _h(t("auth.oauth.session_required"))
@@ -769,7 +770,7 @@ def _render_authorize_page(
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="robots" content="noindex, nofollow">
-    <title>{_h(t("auth.oauth.page_title"))}</title>
+    <title>{_h(t("auth.oauth.page_title", server=site_name))}</title>
     {_favicon_tags()}
     <style>{_OAUTH_PAGE_CSS}</style>
 </head>
@@ -777,7 +778,7 @@ def _render_authorize_page(
     <main>
         <div class="card">
             <div class="head">
-                <img src="/favicon.svg" alt="Claire" width="32" height="32">
+                <img src="/favicon.svg" alt="{_h(site_name)}" width="32" height="32">
                 <h1>{_h(t("auth.oauth.title", client=client_name))}</h1>
             </div>
             <p class="hint">{subtitle}</p>
@@ -814,11 +815,12 @@ def _render_device_page(
     error_msg: str | None = None,
     status_msg: str | None = None,
     unverified_client: bool = False,
+    site_name: str = DEFAULT_SITE_NAME,
 ) -> str:
     """Render zero-JS RFC 8628 /device verification and consent HTML. The code form and the consent part tell the person to approve only a code that they started (RFC 8628 Section 5.4, security review AUTH-5). ``unverified_client``: the client of the code registered itself, and the consent part shows the warning of the consent page."""
     locale = _h(get_locale())
     own_code_html = f'<div class="callout" role="note" data-device-own-code>{_svg_icon("alert")}<span>{_h(t("auth.device.own_code_only"))}</span></div>'
-    unverified_html = f'<div class="callout" role="note" data-oauth-unverified-client>{_svg_icon("alert")}<span>{_h(t("auth.oauth.unverified_client"))}</span></div>' if unverified_client else ""
+    unverified_html = f'<div class="callout" role="note" data-oauth-unverified-client>{_svg_icon("alert")}<span>{_h(t("auth.oauth.unverified_client", server=site_name))}</span></div>' if unverified_client else ""
     error_html = f'<div class="errors" role="alert">{_svg_icon("alert")}<span>{_h(error_msg)}</span></div>' if error_msg else ""
     status_html = f'<div class="callout" style="border-color:var(--accent);color:var(--fg);background:var(--bg);" role="status">{_svg_icon("check")}<span>{_h(status_msg)}</span></div>' if status_msg else ""
 
@@ -881,7 +883,7 @@ def _render_device_page(
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="robots" content="noindex, nofollow">
-    <title>{_h(t("auth.device.page_title"))}</title>
+    <title>{_h(t("auth.device.page_title", server=site_name))}</title>
     {_favicon_tags()}
     <style>{_OAUTH_PAGE_CSS}</style>
 </head>
@@ -889,7 +891,7 @@ def _render_device_page(
     <main>
         <div class="card">
             <div class="head">
-                <img src="/favicon.svg" alt="Claire" width="32" height="32">
+                <img src="/favicon.svg" alt="{_h(site_name)}" width="32" height="32">
                 <h1>{_h(t("auth.device.title"))}</h1>
             </div>
             {body_inner}
@@ -977,6 +979,7 @@ async def handle_protected_resource_metadata(request: Request) -> Response:
     origin = config.public_origin.rstrip("/")
     payload = {
         "resource": canonical_mcp_resource(origin),
+        "resource_name": mcp_display_name(config.site_name),
         "authorization_servers": [origin],
         "scopes_supported": ["readonly", "write"],
         "bearer_methods_supported": ["header"],
@@ -1225,6 +1228,7 @@ async def _handle_authorize(request: Request) -> Response:
                 account_name=account_label,
                 api=api,
                 unverified_client=not is_cimd_client_id(client_id, allow_http_for_tests=allow_http),
+                site_name=config.site_name,
             )
             return HTMLResponse(html, headers=no_store_headers)
         finally:
@@ -1321,6 +1325,7 @@ async def _handle_authorize(request: Request) -> Response:
                 error_msg=t("auth.oauth.session_required"),
                 api=api,
                 unverified_client=not is_cimd_client_id(client_id, allow_http_for_tests=allow_http),
+                site_name=config.site_name,
             )
             return HTMLResponse(html, status_code=401, headers=no_store_headers)
 
@@ -1333,7 +1338,7 @@ async def _handle_authorize(request: Request) -> Response:
                 if consumed is None:
                     return JSONResponse({"error": "invalid_request", "error_description": "Transaction already consumed or expired"}, status_code=400, headers=no_store_headers)
             if redirect_uri == app_redirects.OOB_REDIRECT_URI:
-                resp = HTMLResponse(_render_code_page(client_name=client_name, code=None), headers=no_store_headers)
+                resp = HTMLResponse(_render_code_page(client_name=client_name, code=None, site_name=config.site_name), headers=no_store_headers)
                 _clear_oauth_tx_cookie(resp, config)
                 return resp
             delim = "&" if "?" in redirect_uri else "?"
@@ -1386,7 +1391,7 @@ async def _handle_authorize(request: Request) -> Response:
 
     if redirect_uri == app_redirects.OOB_REDIRECT_URI:
         # The documented form of the Mastodon API for a client without a redirect: the page shows the code.
-        resp = HTMLResponse(_render_code_page(client_name=client_name, code=code), headers=no_store_headers)
+        resp = HTMLResponse(_render_code_page(client_name=client_name, code=code, site_name=config.site_name), headers=no_store_headers)
         _clear_oauth_tx_cookie(resp, config)
         return resp
     delim = "&" if "?" in redirect_uri else "?"
@@ -1862,6 +1867,7 @@ async def handle_device_verification(request: Request) -> Response:
                 resource=canonical_mcp_resource(origin),
                 error_msg=error_msg,
                 unverified_client=record is not None and not is_cimd_client_id(str(record["client_id"]), allow_http_for_tests=allow_http),
+                site_name=config.site_name,
             )
             return HTMLResponse(html, headers=no_store_headers)
         finally:
@@ -1883,11 +1889,11 @@ async def handle_device_verification(request: Request) -> Response:
     try:
         authed_acc, binding = _resolve_session_account(conn, cookie_token)
         if authed_acc is None or binding is None or cookie_token is None:
-            return HTMLResponse(_render_device_page(user_code=user_code, error_msg=t("auth.oauth.session_required")), status_code=401, headers=no_store_headers)
+            return HTMLResponse(_render_device_page(user_code=user_code, error_msg=t("auth.oauth.session_required"), site_name=config.site_name), status_code=401, headers=no_store_headers)
         account_label = authed_acc.username or authed_acc.display_name or f"account:{authed_acc.id}"
         cand = dbm.get_oauth_device_code_by_user_code(conn, user_code) if user_code else None
         if cand is None or float(cand["expires_at"]) < time.time() or str(cand["status"]) != "pending":
-            return HTMLResponse(_render_device_page(user_code=user_code, error_msg=t("auth.device.not_found")), status_code=400, headers=no_store_headers)
+            return HTMLResponse(_render_device_page(user_code=user_code, error_msg=t("auth.device.not_found"), site_name=config.site_name), status_code=400, headers=no_store_headers)
 
         scope_str = str(cand.get("scope") or "readonly")
         badge = _client_badge_text(str(cand["client_id"]), allow_http=allow_http)
@@ -1903,23 +1909,24 @@ async def handle_device_verification(request: Request) -> Response:
                     client_badge=badge,
                     resource=canonical_mcp_resource(origin),
                     unverified_client=not is_cimd_client_id(str(cand["client_id"]), allow_http_for_tests=allow_http),
+                    site_name=config.site_name,
                 ),
                 headers=no_store_headers,
             )
 
         if action == "deny":
             dbm.deny_oauth_device_code(conn, cand["user_code"])
-            return HTMLResponse(_render_device_page(status_msg=t("auth.device.denied")), headers=no_store_headers)
+            return HTMLResponse(_render_device_page(status_msg=t("auth.device.denied"), site_name=config.site_name), headers=no_store_headers)
 
         if action == "approve":
             decided = dbm.approve_oauth_device_code(conn, cand["user_code"], authed_acc.id)
             if not decided:
-                return HTMLResponse(_render_device_page(user_code=user_code, error_msg=t("auth.device.not_found")), status_code=400, headers=no_store_headers)
+                return HTMLResponse(_render_device_page(user_code=user_code, error_msg=t("auth.device.not_found"), site_name=config.site_name), status_code=400, headers=no_store_headers)
             if "write" in scope_str.split():
                 await _maybe_notify_write_grant(request, conn, authed_acc.id, str(cand.get("client_name") or cand["client_id"]))
-            return HTMLResponse(_render_device_page(status_msg=t("auth.device.approved")), headers=no_store_headers)
+            return HTMLResponse(_render_device_page(status_msg=t("auth.device.approved"), site_name=config.site_name), headers=no_store_headers)
 
-        return HTMLResponse(_render_device_page(user_code=user_code, error_msg=t("auth.device.not_found")), status_code=400, headers=no_store_headers)
+        return HTMLResponse(_render_device_page(user_code=user_code, error_msg=t("auth.device.not_found"), site_name=config.site_name), status_code=400, headers=no_store_headers)
     finally:
         conn.close()
 

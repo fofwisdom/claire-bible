@@ -2600,7 +2600,7 @@
         theme.documents = rawDocs.map((doc) => ({
           id: doc.id,
           title: doc.title || doc.id,
-          author: doc.author || "Claire DB",
+          author: doc.author || "Claire Bible",
           url: doc.url || doc.permalink || (doc.address && doc.address.path) || "",
           sourceType: doc.source_type || "web",
           timestamp: Number(doc.fetched_at || 0),

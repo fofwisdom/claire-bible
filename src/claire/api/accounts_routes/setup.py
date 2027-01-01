@@ -30,6 +30,7 @@ from ...store import accounts as accounts_store
 from ...store import auth_db
 from ..namespace import account_home_path
 from ..principal import Principal, request_principal
+from ..security import DEFAULT_SITE_NAME
 from .common import (
     AccountsContext,
     error_list,
@@ -290,12 +291,14 @@ def _setup_page(
     display_name: str = "",
     reasons: tuple[str, ...] | list[str] = (),
     status_code: int = 200,
+    server: str = DEFAULT_SITE_NAME,
 ) -> Response:
     return render_template(
         "setup.html",
         text={
             "username": username,
             "display_name": display_name,
+            "server": server,
         },
         markup={
             "errors": error_list(_reason_messages(reasons)),
@@ -309,7 +312,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
     async def setup_get(request: Request) -> Response:
         if not await setup_pending(request, ctx):
             return not_found()
-        return _setup_page()
+        return _setup_page(server=ctx.config.site_name)
 
     async def setup_post(request: Request) -> Response:
         if not await setup_pending(request, ctx):
@@ -318,7 +321,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         form = await request.form()
         fields = {k: form.get(k) for k in ("username", "display_name", "password", "password_confirm", "ack")}
         if any(v is not None and not isinstance(v, str) for v in fields.values()):
-            return _setup_page(status_code=400)
+            return _setup_page(status_code=400, server=ctx.config.site_name)
         raw_username = fields["username"] or ""
         display_name = fields["display_name"] or ""
         outcome = await asyncio.to_thread(
@@ -334,7 +337,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
         )
         if outcome.kind == "rejected":
             return _setup_page(
-                username=raw_username, display_name=display_name, reasons=outcome.reasons, status_code=400
+                username=raw_username, display_name=display_name, reasons=outcome.reasons, status_code=400, server=ctx.config.site_name
             )
         if outcome.kind == "closed":
             return not_found()

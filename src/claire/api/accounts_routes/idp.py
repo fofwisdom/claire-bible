@@ -45,7 +45,7 @@ from ...accounts.invites import (
 from ...accounts.username_policy import UsernameRejected, validate_username
 from ...api.principal import Principal, has_recent_auth, request_principal
 from ..mastodon_api import scopes as mastodon_scopes
-from ...api.security import read_json_body, read_oauth_tx_cookie
+from ...api.security import DEFAULT_SITE_NAME, read_json_body, read_oauth_tx_cookie
 from ...store import accounts as accounts_store
 from ...store import auth_db
 from ...store import db as dbm
@@ -735,6 +735,7 @@ def _signup_form(
     reserved_username: str | None = None,
     message: str | None = None,
     status_code: int = 200,
+    server: str = DEFAULT_SITE_NAME,
 ) -> Response:
     """The form that completes an IdP signup. It names the IdP entry and the identity that the account will get, so a person sees for which identity the form is. With `message`, it shows the error above the fields and keeps the typed values (completion design XI4)."""
     reserved_html = f'<p class="hint" data-signup-reserved>{escape(t("auth.invite.reserved", username="@" + reserved_username))}</p>' if reserved_username else ""
@@ -747,7 +748,7 @@ def _signup_form(
     )
     return render_template(
         "idp_signup.html",
-        text={"username": reserved_username or username, "display_name": display_name, "idp": idp_name, "identity": identity_label},
+        text={"username": reserved_username or username, "display_name": display_name, "idp": idp_name, "identity": identity_label, "server": server},
         markup={"errors": error_list([message] if message else []), "username_attrs": " readonly" if reserved_username else " autofocus", "reserved_html": reserved_html, "email_field_html": email_field_html},
         status_code=status_code,
         headers=_SIGNUP_FORM_HEADERS,
@@ -1429,6 +1430,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             idp_name=idp_name,
             identity_label=identity_label,
             reserved_username=inv.reserved_username if inv is not None else None,
+            server=ctx.config.site_name,
         )
 
     async def signup_post(request: Request) -> Response:
@@ -1472,7 +1474,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             """An error of a form field: a JSON client gets the code; a browser gets the form again with the message and the typed values."""
             if wants_json:
                 return json_error(400, code)
-            return _signup_form(username=username, display_name=display_name, email=form_email, show_email_field=(idp_email is None), idp_name=idp_name, identity_label=identity_label, reserved_username=reserved_username, message=message, status_code=400)
+            return _signup_form(username=username, display_name=display_name, email=form_email, show_email_field=(idp_email is None), idp_name=idp_name, identity_label=identity_label, reserved_username=reserved_username, message=message, status_code=400, server=ctx.config.site_name)
 
         def _username_error(reason: str) -> Response:
             return _form_error(f"username_{reason}", t(f"auth.username.{reason}"))

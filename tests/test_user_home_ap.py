@@ -329,6 +329,8 @@ def test_user_home_profile_media_fields_indexable_and_rel_me_ssr(tmp_path: Path)
 
         priv_html = tc.get("/@alice_home/")
         assert priv_html.status_code == 200
+        assert "· Claire Bible</title>" in priv_html.text
+        assert "<strong>Claire Bible</strong>" in priv_html.text
         assert '<link rel="me" href="https://alice.example/site">' in priv_html.text
         assert '<link rel="me" href="https://social.example/@alice">' in priv_html.text
         assert "uh-profile-banner" in priv_html.text

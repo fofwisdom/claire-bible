@@ -25,7 +25,7 @@ from ...store import auth_db
 from ...store import db as dbm
 from ..namespace import account_home_path
 from ..principal import request_principal
-from ..security import clear_oauth_tx_cookie, read_json_body, read_oauth_tx_cookie
+from ..security import DEFAULT_SITE_NAME, clear_oauth_tx_cookie, read_json_body, read_oauth_tx_cookie
 from .common import (
     SESSION_CHANNELS,
     AccountsContext,
@@ -185,6 +185,7 @@ def _login_page(
     next_path: str = "",
     idp_links_html: str = "",
     notice: str = "",
+    server: str = DEFAULT_SITE_NAME,
 ) -> Response:
     banner_html = ""
     notice_key = LOGIN_NOTICE_KEYS.get(notice)
@@ -195,7 +196,7 @@ def _login_page(
     local_form = _local_login_form_html(username=username, tx_id=tx_id, next_path=next_path, notice=notice)
     return render_template(
         "login.html",
-        text={},
+        text={"server": server},
         markup={"errors": error_list([message] if message else []), "login_notice_banner": banner_html, "local_login_form": local_form, "idp_links": idp_links_html},
         status_code=status_code,
         headers=headers,
@@ -277,11 +278,11 @@ def routes(ctx: AccountsContext) -> list[Route]:
         is_reauth = notice == "reauth_required" and bool(tx or next_path)
         if not tx:
             idp_html = await asyncio.to_thread(_enabled_idp_links_html, ctx, next_path=next_path, reauth=is_reauth)
-            return _login_page(next_path=next_path, idp_links_html=idp_html, notice=notice)
+            return _login_page(next_path=next_path, idp_links_html=idp_html, notice=notice, server=ctx.config.site_name)
         cookie_tx = read_oauth_tx_cookie(request.scope, secure_cookie=ctx.config.secure_cookie)
         if not cookie_tx or not hmac.compare_digest(cookie_tx, tx):
             idp_html = await asyncio.to_thread(_enabled_idp_links_html, ctx)
-            return _login_page(message=t("auth.login.oauth_tx_invalid"), status_code=400, idp_links_html=idp_html)
+            return _login_page(message=t("auth.login.oauth_tx_invalid"), status_code=400, idp_links_html=idp_html, server=ctx.config.site_name)
 
         def _load_pending() -> dict | None:
             conn = open_db(ctx)
@@ -293,10 +294,10 @@ def routes(ctx: AccountsContext) -> list[Route]:
         pending = await asyncio.to_thread(_load_pending)
         if pending is None:
             idp_html = await asyncio.to_thread(_enabled_idp_links_html, ctx)
-            return _login_page(message=t("auth.login.oauth_tx_invalid"), status_code=400, idp_links_html=idp_html)
+            return _login_page(message=t("auth.login.oauth_tx_invalid"), status_code=400, idp_links_html=idp_html, server=ctx.config.site_name)
         client_label = str(pending.get("client_name") or pending.get("client_id") or "")
         idp_html = await asyncio.to_thread(_enabled_idp_links_html, ctx, tx_id=tx, next_path=next_path, reauth=is_reauth)
-        return _login_page(tx_id=tx, oauth_client_name=client_label, next_path=next_path, idp_links_html=idp_html, notice=notice)
+        return _login_page(tx_id=tx, oauth_client_name=client_label, next_path=next_path, idp_links_html=idp_html, notice=notice, server=ctx.config.site_name)
 
     async def login_post(request: Request) -> Response:
         if not same_origin(request):
@@ -317,11 +318,11 @@ def routes(ctx: AccountsContext) -> list[Route]:
             cookie_tx = read_oauth_tx_cookie(request.scope, secure_cookie=ctx.config.secure_cookie)
             if not cookie_tx or not hmac.compare_digest(cookie_tx, tx):
                 idp_html = await asyncio.to_thread(_enabled_idp_links_html, ctx)
-                return _login_page(username=raw_username if isinstance(raw_username, str) else "", message=t("auth.login.oauth_tx_invalid"), status_code=403, idp_links_html=idp_html)
+                return _login_page(username=raw_username if isinstance(raw_username, str) else "", message=t("auth.login.oauth_tx_invalid"), status_code=403, idp_links_html=idp_html, server=ctx.config.site_name)
         if not isinstance(raw_username, str) or not isinstance(password, str):
             client_label = await asyncio.to_thread(_resolve_oauth_client_name, ctx, request, tx)
             idp_html = await asyncio.to_thread(_enabled_idp_links_html, ctx, tx_id=tx, next_path=next_path, reauth=is_reauth)
-            return _login_page(message=t(LOGIN_FAILED_KEY), status_code=400, tx_id=tx, oauth_client_name=client_label, next_path=next_path, idp_links_html=idp_html, notice=notice)
+            return _login_page(message=t(LOGIN_FAILED_KEY), status_code=400, tx_id=tx, oauth_client_name=client_label, next_path=next_path, idp_links_html=idp_html, notice=notice, server=ctx.config.site_name)
         outcome = await asyncio.to_thread(
             perform_login,
             ctx,
@@ -343,12 +344,13 @@ def routes(ctx: AccountsContext) -> list[Route]:
                 next_path=next_path,
                 idp_links_html=idp_html,
                 notice=notice,
+                server=ctx.config.site_name,
             )
         if outcome.kind in ("failed", "managed"):
             client_label = await asyncio.to_thread(_resolve_oauth_client_name, ctx, request, tx)
             idp_html = await asyncio.to_thread(_enabled_idp_links_html, ctx, tx_id=tx, next_path=next_path, reauth=is_reauth)
             message = t(LOGIN_MANAGED_KEY, idp=outcome.idp_name or "") if outcome.kind == "managed" else t(LOGIN_FAILED_KEY)
-            return _login_page(username=raw_username, message=message, status_code=401, tx_id=tx, oauth_client_name=client_label, next_path=next_path, idp_links_html=idp_html, notice=notice)
+            return _login_page(username=raw_username, message=message, status_code=401, tx_id=tx, oauth_client_name=client_label, next_path=next_path, idp_links_html=idp_html, notice=notice, server=ctx.config.site_name)
         if outcome.session_token is None or outcome.account_id is None:
             raise RuntimeError("login succeeded without a session token")
         location = next_path or outcome.redirect_path
@@ -356,7 +358,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             cookie_tx = read_oauth_tx_cookie(request.scope, secure_cookie=ctx.config.secure_cookie)
             if not cookie_tx or not hmac.compare_digest(cookie_tx, tx):
                 idp_html = await asyncio.to_thread(_enabled_idp_links_html, ctx)
-                return _login_page(username=raw_username, message=t("auth.login.oauth_tx_invalid"), status_code=403, idp_links_html=idp_html)
+                return _login_page(username=raw_username, message=t("auth.login.oauth_tx_invalid"), status_code=403, idp_links_html=idp_html, server=ctx.config.site_name)
 
             def _bind_tx() -> bool:
                 conn = open_db(ctx)
@@ -368,7 +370,7 @@ def routes(ctx: AccountsContext) -> list[Route]:
             bound = await asyncio.to_thread(_bind_tx)
             if not bound:
                 idp_html = await asyncio.to_thread(_enabled_idp_links_html, ctx)
-                return _login_page(username=raw_username, message=t("auth.login.oauth_tx_invalid"), status_code=400, idp_links_html=idp_html)
+                return _login_page(username=raw_username, message=t("auth.login.oauth_tx_invalid"), status_code=400, idp_links_html=idp_html, server=ctx.config.site_name)
             location = f"/oauth/authorize?tx={quote(tx, safe='')}"
         response = Response(status_code=303, headers={"Location": location, "Cache-Control": "no-store"})
         set_session_cookie(response, ctx, outcome.session_token)

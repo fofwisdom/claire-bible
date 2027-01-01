@@ -6649,6 +6649,7 @@ def create_app(
             actor_url=html.escape(actor_url, quote=True),
             rel_me_links=rel_me_links,
             title=html.escape(display_name),
+            site_name=html.escape(runtime.site_name),
             i18n_bootstrap_html=i18n_html,
             cmdpalette_html=cmdpalette_html,
             nav_label=html.escape(_t("directory.nav_label"), quote=True),

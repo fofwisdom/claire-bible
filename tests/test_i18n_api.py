@@ -373,7 +373,7 @@ def _bootstrap_json(page_text: str, element_id: str) -> Any:
 
 def test_login_page_is_translated_and_has_a_switch_without_javascript(client, settings) -> None:
     english = client.request("GET", "/login")
-    assert '<html lang="en"' in english.text and "<h1>Log in</h1>" in english.text and "<title>Log in · Claire</title>" in english.text
+    assert '<html lang="en"' in english.text and "<h1>Log in</h1>" in english.text and "<title>Log in · Claire Bible</title>" in english.text
     korean = client.request("GET", "/login", cookies={"claire_locale": "ko"})
     assert '<html lang="ko"' in korean.text and "<h1>로그인</h1>" in korean.text and korean.headers["content-language"] == "ko"
     # Credential pages have no script. The switch is a form: the active locale is disabled, the other one is a submit button.

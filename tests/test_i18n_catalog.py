@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -59,3 +60,16 @@ def test_catalogs_exclude_retired_client_names() -> None:
             lowered = value.lower()
             for term in retired:
                 assert term not in lowered, f"{locale}.json[{key}] contains retired term {term!r}"
+
+
+def test_catalogs_exclude_bare_claire_project_name() -> None:
+    bare_claire = re.compile(r"(?<![A-Za-z0-9_-])Claire(?![A-Za-z0-9_-])(?!\s+Bible)")
+    assert bare_claire.search("Claire는 저장하지 않습니다.") is not None
+    assert bare_claire.search("Open Claire to see the item.") is not None
+    assert bare_claire.search("Claire Bible은 저장하지 않습니다.") is None
+    assert bare_claire.search("X-Claire-Self-Check") is None
+    for locale in SUPPORTED_LOCALES:
+        entries = catalog.load_catalog(locale)
+        for key, value in entries.items():
+            assert not bare_claire.search(value), f"{locale}.json[{key}] contains bare 'Claire' instead of 'Claire Bible': {value!r}"
+            assert "Claire MCP" not in value, f"{locale}.json[{key}] contains 'Claire MCP': {value!r}"

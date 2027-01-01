@@ -398,6 +398,7 @@ class _StubSettings:
     telegram_bot_token: str = ""
     telegram_owner_chat_id: int = 0
     allowed_user_ids: tuple[int, ...] = ()
+    site_name: str = "Claire Bible"
 
 
 class _TestPrincipalMiddleware:
@@ -488,6 +489,7 @@ def test_discovery_metadata_and_resource_validation(oauth_env: dict[str, Any]) -
         assert resp.headers.get("cache-control") == "public, max-age=3600"
         data = resp.json()
         assert data["resource"] == f"{PUBLIC_ORIGIN}/mcp"
+        assert data["resource_name"] == "Claire Bible MCP"
         assert data["authorization_servers"] == [PUBLIC_ORIGIN]
         assert data["scopes_supported"] == ["readonly", "write"]
         assert client.head(path).status_code == 200
@@ -1019,3 +1021,60 @@ def test_oauth_consent_grant_write_checkbox_and_scope_narrowing(oauth_env: dict[
     )
     assert nm_tok.status_code == 200
     assert nm_tok.json()["scope"] == "write"
+
+
+def test_custom_site_name_branding_in_prm_consent_device_and_notify(oauth_env: dict[str, Any]) -> None:
+    from claire.i18n import t, use_locale
+
+    app: Starlette = oauth_env["app"]
+    client: TestClient = oauth_env["client"]
+    settings = app.state.settings
+    settings.site_name = "  Acme Knowledge  "
+    app.state.runtime_config = WebRuntimeConfig.from_settings(settings)
+    assert app.state.runtime_config.site_name == "Acme Knowledge"
+
+    for path in ("/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"):
+        prm = client.get(path)
+        assert prm.status_code == 200
+        assert prm.json()["resource_name"] == "Acme Knowledge MCP"
+
+    reg = client.post(
+        "/oauth/register",
+        json={"client_name": "Demo Client", "redirect_uris": ["https://demo.example/cb"], "token_endpoint_auth_method": "none"},
+    )
+    assert reg.status_code == 201
+    client_id = reg.json()["client_id"]
+    _verifier, challenge = _pkce_pair()
+
+    consent = client.get(
+        "/oauth/authorize",
+        params={"response_type": "code", "client_id": client_id, "redirect_uri": "https://demo.example/cb", "code_challenge": challenge, "code_challenge_method": "S256", "scope": "readonly", "state": "s1"},
+        headers=oauth_env["cookie_hdr"],
+    )
+    assert consent.status_code == 200
+    assert "<title>Authorize Application · Acme Knowledge</title>" in consent.text
+    assert 'alt="Acme Knowledge"' in consent.text
+    assert "Acme Knowledge did not verify this client." in consent.text
+    assert "{server}" not in consent.text
+
+    with use_locale("ko"):
+        consent_ko = client.get(
+            "/oauth/authorize",
+            params={"response_type": "code", "client_id": client_id, "redirect_uri": "https://demo.example/cb", "code_challenge": challenge, "code_challenge_method": "S256", "scope": "readonly", "state": "s2"},
+            headers=oauth_env["cookie_hdr"],
+        )
+    assert consent_ko.status_code == 200
+    assert "<title>앱 연결 승인 · Acme Knowledge</title>" in consent_ko.text
+    assert "Acme Knowledge에서 확인하지 않은 클라이언트입니다." in consent_ko.text
+    assert "{server}" not in consent_ko.text
+
+    device_page = client.get("/device", headers=oauth_env["cookie_hdr"])
+    assert device_page.status_code == 200
+    assert "<title>Device Authorization · Acme Knowledge</title>" in device_page.text
+    assert 'alt="Acme Knowledge"' in device_page.text
+    assert "{server}" not in device_page.text
+
+    assert "Acme Knowledge MCP connection approval request" in t("notify.oauth.request", locale="en", server="Acme Knowledge", client="Claude")
+    assert "Acme Knowledge MCP 연결 승인 요청" in t("notify.oauth.request", locale="ko", server="Acme Knowledge", client="Claude")
+    assert "{server}" not in t("notify.oauth.request", locale="en", server="Acme Knowledge", client="Claude")
+    assert "{server}" not in t("notify.oauth.request", locale="ko", server="Acme Knowledge", client="Claude")

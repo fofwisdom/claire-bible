@@ -218,6 +218,7 @@ def test_build_admin_openapi_spec_matches_route_policy_and_excludes_ssr_html() -
 def test_render_reference_html_respects_locale_role_filtering_and_offline_scalar_config() -> None:
     anon_html = render_reference_html(auth_scope=None, is_admin=False, locale="en", base_url="https://claire.example.com")
     assert '<html lang="en" data-color-scheme="dark">' in anon_html
+    assert "<title>Claire Bible API Reference</title>" in anon_html
     assert 'src="/static/docs/scalar.standalone.js"' in anon_html
     assert "https://cdn." not in anon_html
     assert "/openapi/v1.json" in anon_html
