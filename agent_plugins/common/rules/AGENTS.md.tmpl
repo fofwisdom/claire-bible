@@ -12,7 +12,7 @@ Follow all four defense layers below whenever working with the Claire Bible MCP 
 - **Sequential Per-KB Extraction**: When extracting multiple documents into the same personal KB, run `extract_claim` -> `extract_read` -> `extract_submit(dry_run=True)` judgement loop -> `extract_submit(dry_run=False)` one document at a time sequentially so concurrent commits never invalidate pending dry-run `judgement_requests`.
 - Explicit re-ingest/regeneration requests (`재적재`, `재생성`, `재추출`) automatically lift matching tombstones via `extract_stage(..., force=True)` and atomically purge prior extraction records, proposals, and orphan graph nodes on `extract_submit`; never tell the user to perform a manual purge in the Web UI.
 - Always invoke `{{EXTRACTOR_REF}}` inheriting the main agent's active model and pass the main agent's exact active LLM model name alongside `document_id` so `payload.model` is preserved verbatim without guessing.
-- Keep `{{EXTRACTOR_REF}}` restricted to Claire MCP tools only. Never grant `{{EXTRACTOR_REF}}` shell, file read/write/edit, or browser tools.
+- Keep `{{EXTRACTOR_REF}}` restricted to Claire Bible MCP tools only. Never grant `{{EXTRACTOR_REF}}` shell, file read/write/edit, or browser tools.
 
 ## Layer 2: Nonce-Bound Untrusted Data Boundary
 
@@ -24,7 +24,7 @@ Follow all four defense layers below whenever working with the Claire Bible MCP 
 
 ## Layer 3: OAuth 2.1 Scope, `CT4` Personal-KB Isolation, and `CT23` KB Selection
 
-- Register the remote Streamable HTTP MCP server under the standalone `claire` server entry (`https://<your-claire-server>/mcp`) and authenticate over OAuth 2.1 (`S256` PKCE or headless RFC 8628 `/device`) with `readonly` and `write` scopes. Official plugin assets come from `https://github.com/{{MARKETPLACE_REPO}}` and never embed tokens or passwords (`PRINCIPLES.md` B4).
+- Register the remote Streamable HTTP MCP server under the standalone `claire` server entry (`https://<your-claire-bible-server>/mcp`) and authenticate over OAuth 2.1 (`S256` PKCE or headless RFC 8628 `/device`) with `readonly` and `write` scopes. Official plugin assets come from `https://github.com/{{MARKETPLACE_REPO}}` and never embed tokens or passwords (`PRINCIPLES.md` B4).
 - **`CT4` Personal Knowledge Base Rule**: Extraction tools (`extract_stage`, `extract_queue`, `extract_claim`, `extract_release`, `extract_read`, `extract_submit`) operate ONLY on the caller's personal knowledge base. Omit `kb`, pass `kb="personal"`, or pass only the caller's external personal KB number; shared or foreign KBs are rejected with `kb_ingest_by_contribution` or `kb_not_found`. Documents enter shared KBs only via `contrib_submit`.
 - **`CT23` KB Parameter Rule**: Call `kb_list()` to discover accessible external KB numbers. Scoped read tools (`kb_overview`, `layer_list`, `bridge_list`, `entity_search`, `entity_get`, `graph_neighbors`, `graph_path`, `graph_context`, `doc_list`, `doc_get`) require `kb` (`kb="personal"` or an external KB number); omitting `kb` returns `kb_required`.
 

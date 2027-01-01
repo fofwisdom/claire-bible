@@ -23,8 +23,8 @@ A Codex plugin holds skills only. A plugin cannot hold the address of your Clair
 
 ## Before You Start (1 Minute)
 
-1. Sign in to your **Claire Bible web page**. (Extraction mode is chosen per ingest request, so no global mode switch is needed.)
-2. Open the **MCP Settings** page (`/account/mcp`). The **ChatGPT (Codex)** part of this page shows the **MCP address** of your server (`https://<your-claire-server>/mcp`).
+1. Confirm your **Claire Bible MCP endpoint URL** (`https://<your-claire-bible-server>/mcp`). (Extraction mode is chosen per ingest request, so no global mode switch is needed.)
+2. Optionally open the **MCP Settings** console page (`/account/mcp`) to copy the exact URL or manage OAuth grants. (Do not enter `/account/mcp` as the MCP connection URL.)
 
 ---
 
@@ -41,14 +41,14 @@ The plugin holds the unified **`claire`** skill. An installed skill is available
 ## Step 2: Connect Your Claire Bible Server
 
 1. In the Codex app, open **Settings**, then select **MCP servers**.
-2. Select **Add server**. Enter the name **`claire`**, choose **Streamable HTTP**, and enter the **MCP address** from the `/account/mcp` page.
+2. Select **Add server**. Enter the name **`claire`**, choose **Streamable HTTP**, and enter your MCP endpoint URL (`https://<your-claire-bible-server>/mcp`; you can also copy the exact URL from `/account/mcp`).
 3. Save the server, then select **Restart**.
 4. Select **Authenticate** for the `claire` server. When the browser opens, sign in to Claire Bible and approve the **`readonly`** and **`write`** scopes.
 
-In a terminal, these two commands give the same result. (The `/account/mcp` page shows them with your server address.)
+In a terminal, these two commands give the same result. (Pre-filled commands are also available on the `/account/mcp` console page.)
 
 ```bash
-codex mcp add claire --url "https://<your-claire-server>/mcp"
+codex mcp add claire --url "https://<your-claire-bible-server>/mcp"
 codex mcp login claire
 ```
 
@@ -111,7 +111,7 @@ $claire query Find documents about Fedify
 
 | Symptom | Solution |
 | :--- | :--- |
-| The plugin is installed, but Codex says that the Claire tools are not connected | This is correct. The plugin does not hold a server address. Add the `claire` server in Step 2, select **Authenticate**, then give the request again in a new chat. |
+| The plugin is installed, but Codex says that the Claire Bible tools are not connected | This is correct. The plugin does not hold a server address. Add the `claire` server in Step 2, select **Authenticate**, then give the request again in a new chat. |
 | The server is added, but the tools do not show | Make sure that you selected **Restart** in **Settings -> MCP servers**, then open a new chat. Make sure that the server name is `claire`. |
 | You missed the browser sign-in window | Select **Authenticate** for `claire` again in **Settings -> MCP servers** (terminal: `codex mcp login claire`). |
 | Sign-in succeeded, but `write` scope is missing | You cleared **Allow write access** on the approval page. Select **Authenticate** again and keep it checked. |
@@ -128,7 +128,7 @@ ChatGPT web and desktop chat have no extraction subagent (`claire-extractor`), s
 1. In ChatGPT, open **Settings** -> **Connectors** (or **Apps / Advanced settings**) and turn on **Developer Mode**.
 2. Click **Create** to add a custom MCP connector:
    - **Name**: `Claire Bible`
-   - **Server URL**: `https://<your-claire-server>/mcp`
+   - **Server URL**: `https://<your-claire-bible-server>/mcp`
    - **Authentication**: `OAuth`
 3. When the Claire Bible OAuth 2.1 consent page opens, **clear `Allow write access`** and approve. (Only `readonly` is granted, so raw source reads and writes are blocked on the server.)
 4. In a new chat, select Developer Mode or the Claire Bible connector and ask, for example, *"Find documents about a topic in Claire Bible"*.

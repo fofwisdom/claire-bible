@@ -213,6 +213,13 @@ def test_marketplace_cli_build_outputs_and_determinism(tmp_path: Path) -> None:
         assert "Do not use the server name to decide." in skill_text
         assert "If there is no such server, stop and change nothing on the server." in skill_text
         assert "If there is more than one such server, ask the user which server to use, by its name." in skill_text
+        assert "https://<your-claire-bible-server>/mcp" in skill_text
+        assert skill_text.index("https://<your-claire-bible-server>/mcp") < skill_text.index("/account/mcp")
+        assert "do not give `/account/mcp` as the connection URL" in skill_text
+        assert 'claude mcp add --transport http --scope user claire "https://<your-claire-bible-server>/mcp"' in skill_text
+        assert "claude mcp login claire" in skill_text
+        assert "**Plugins** (`플러그인`)" in skill_text
+        assert "**Connectors**" in skill_text
     assert "Give the server name to `claire:extractor` together with the `document_id` (`server=<server name>`)." in claude_ingest
     assert "server=<server name>" not in claude_query
 
@@ -345,11 +352,13 @@ def test_marketplace_cli_build_outputs_and_determinism(tmp_path: Path) -> None:
     assert "read `references/extractor.md` in the folder of this skill, spawn one subagent" in codex_skill
     assert "agents/claire-extractor.md" not in codex_skill
     assert "If the context states only a less exact name (a display name or a model family), give that name as the context states it." in codex_skill
-    assert "Claire then shows the name of the agent plugin for the document." in codex_skill
+    assert "Claire Bible then shows the name of the agent plugin for the document." in codex_skill
+    assert "Do not give `/account/mcp` as the connection URL" in codex_skill
+    assert codex_skill.index("https://claire.example.org/mcp") < codex_skill.index("/account/mcp")
     assert "## After the Extraction: Report\n" in codex_skill and codex_skill.count("give `permalink_url` of the commit result as the Silvercord link") == 2
     assert "One Source per Document — No Client-Side Pre-Merge or Server HTTP API Bypass" in codex_skill
     codex_extractor_reference = (codex_dir / "skills" / "claire" / "references" / "extractor.md").read_text(encoding="utf-8")
-    assert codex_extractor_reference.startswith("# Claire Extractor Subagent (`claire-extractor`)")
+    assert codex_extractor_reference.startswith("# Claire Bible Extractor Subagent (`claire-extractor`)")
     # The Codex plugin has skills only: the judgement step of the extractor is in the reference of the skill.
     assert "**Answer Judgement Requests**" in codex_extractor_reference and "`payload.judgements`" in codex_extractor_reference
     assert sorted(p.relative_to(codex_dir / "skills").as_posix() for p in (codex_dir / "skills").rglob("*") if p.is_file()) == ["claire/SKILL.md", "claire/agents/openai.yaml", "claire/assets/icon-large.png", "claire/assets/icon-small.svg", "claire/references/extractor.md"]
@@ -433,6 +442,12 @@ def test_marketplace_cli_build_outputs_and_determinism(tmp_path: Path) -> None:
             assert "claude plugin install claire --marketplace fofwisdom/claire-agents" in guide_text
             assert "claude mcp login claire" in guide_text
             assert "/claire:regenerate" in guide_text
+            if guide_name == "claude.ko.md":
+                assert "플러그인(`Plugins`)" in guide_text
+                assert "/mcp" in guide_text and guide_text.index("https://<내-Claire-Bible-서버-주소>/mcp") < guide_text.index("/account/mcp")
+            else:
+                assert "**Plugins** (`플러그인`)" in guide_text
+                assert "/mcp" in guide_text and guide_text.index("https://<your-claire-bible-server>/mcp") < guide_text.index("/account/mcp")
         else:
             assert "codex plugin marketplace add fofwisdom/claire-agents" in guide_text
             assert "**Add server**" in guide_text and "**Streamable HTTP**" in guide_text and "**Authenticate**" in guide_text
@@ -494,6 +509,13 @@ def test_marketplace_cli_build_outputs_and_determinism(tmp_path: Path) -> None:
     assert "/claire:extract" not in notes_text
     assert "/account/providers" not in notes_text
     assert "release_notes.md" not in sums_a.decode("utf-8")
+
+    bare_claire_re = re.compile(r"(?<![A-Za-z0-9_-])Claire(?![A-Za-z0-9_-])(?!\s+Bible)")
+    for rendered_doc in sorted(repo_a.rglob("*.md")):
+        assert not bare_claire_re.search(rendered_doc.read_text(encoding="utf-8")), f"bare Claire in {rendered_doc.relative_to(repo_a)}"
+    assert not bare_claire_re.search(notes_text), "bare Claire in release_notes.md"
+    for readme_text in (claude_readme, codex_readme, ag_readme):
+        assert readme_text.index("https://<your-claire-bible-server>/mcp") < readme_text.index("/account/mcp")
 
     manifest = json.loads((repo_a / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["repo"] == "fofwisdom/claire-agents"

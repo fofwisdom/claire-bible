@@ -71,7 +71,7 @@ REGENERATE_SKILL_TOOLS: tuple[str, ...] = ("extract_stage", "kb_list", "doc_list
 QUERY_SKILL_TOOLS: tuple[str, ...] = ("kb_list", "kb_overview", "layer_list", "bridge_list", "entity_search", "entity_get", "graph_neighbors", "graph_path", "graph_context", "doc_list", "doc_get", "contrib_candidates", "contrib_submit", "agent_list", "case_list", "case_get", "case_create", "case_item_add", "case_synthesis_get", "case_synthesis_submit", "case_events_poll", "case_events_ack", "timeline_permissions", "timeline_read", "timeline_post", "timeline_react", "timeline_media_create", "timeline_digest", "timeline_research")
 CLAUDE_FORBIDDEN_FRONTMATTER_KEYS: frozenset[str] = frozenset({"subagent", "mainAgent", "hooks", "mcpServers", "permissionMode", "initialPrompt"})
 CLAUDE_HOOKS_PATH = "hooks/hooks.json"
-# The built-in tools that the Claude extractor does not get. The guard hook holds the full rule (only the Claire extraction tools); this list keeps the main tools away from the extractor also when hooks do not run.
+# The built-in tools that the Claude extractor does not get. The guard hook holds the full rule (only the Claire Bible extraction tools); this list keeps the main tools away from the extractor also when hooks do not run.
 CLAUDE_EXTRACTOR_DENIED_TOOLS: tuple[str, ...] = ("Bash", "Edit", "Write", "Read", "Glob", "Grep", "NotebookEdit", "WebFetch", "WebSearch", "Agent", "Skill")
 CODEX_EXTRACTOR_REFERENCE = "references/extractor.md"
 CODEX_SKILL_METADATA = "agents/openai.yaml"
@@ -377,7 +377,7 @@ def _render_codex_extractor_toml(extractor_agent: str, extractor_md: str) -> byt
         raise BuildValidationError("codex extractor developer_instructions must not contain triple double-quotes")
     description = (
         "Isolated Claire Bible extraction subagent that claims staged sources, "
-        "reads nonce-framed content via Claire MCP tools only, and commits validated "
+        "reads nonce-framed content via Claire Bible MCP tools only, and commits validated "
         "extractions to the caller personal knowledge base."
     )
     toml_text = (
@@ -413,15 +413,15 @@ def _codex_skill_notes(extractor_ref: str) -> str:
     """
     return (
         "\n\n## Connection Check (do this first)\n\n"
-        "This plugin holds the skill only. The Claire tools come from an MCP server with the name `claire`, which the user adds to Codex one time.\n\n"
-        "If the Claire MCP tools (for example `kb_list` and `extract_stage`) are not available in this session, do not start a subcommand. Do only these steps:\n\n"
-        "1. Do not download archives, do not install files, and do not edit `~/.codex` or other local files by hand. Do not open Claire web pages to look for a login.\n"
-        "2. If the user did not give the address of their Claire server, ask for it. The MCP URL is that address with `/mcp` at the end (for example `https://claire.example.org/mcp`). The page `/account/mcp` of the Claire server shows it.\n"
+        "This plugin holds the skill only. The Claire Bible tools come from an MCP server with the name `claire`, which the user adds to Codex one time.\n\n"
+        "If the Claire Bible MCP tools (for example `kb_list` and `extract_stage`) are not available in this session, do not start a subcommand. Do only these steps:\n\n"
+        "1. Do not download archives, do not install files, and do not edit `~/.codex` or other local files by hand. Do not open Claire Bible web pages to look for a login.\n"
+        "2. If the user did not give the address of their Claire Bible server, ask for it. The MCP endpoint URL is that address with `/mcp` at the end (for example `https://claire.example.org/mcp`). Do not give `/account/mcp` as the connection URL; that console page is only for copying the exact URL and managing OAuth grants.\n"
         "3. Tell the user to do these steps, and put the MCP URL of the user in the text:\n"
         "   1. Open **Settings**, then select **MCP servers**.\n"
         "   2. Select **Add server**. Enter the name `claire`, choose **Streamable HTTP**, and enter the MCP URL.\n"
         "   3. Save the server, then select **Restart**.\n"
-        "   4. Select **Authenticate** for `claire`. The browser opens the Claire sign-in page. Sign in and approve the `readonly` and `write` scopes.\n"
+        "   4. Select **Authenticate** for `claire`. The browser opens the Claire Bible sign-in page. Sign in and approve the `readonly` and `write` scopes.\n"
         "   5. Start a new chat and give the request again.\n"
         "4. Tell the user that a terminal gives the same result: `codex mcp add claire --url \"<MCP URL>\"`, then `codex mcp login claire`. Run these two commands yourself only when the user tells you to run them.\n\n"
         "If the tools are available but a call returns an authorization error, tell the user to select **Authenticate** for `claire` in **Settings** -> **MCP servers** (or to run `codex mcp login claire`).\n\n"
@@ -436,7 +436,7 @@ def _codex_skill_notes(extractor_ref: str) -> str:
         "1. Give the name of your active model as your runtime or session context states it. If the context states the exact model ID, give that ID.\n"
         "2. If the context states only a less exact name (a display name or a model family), give that name as the context states it. A less exact name is better than no name.\n"
         "3. Do not take a model name from memory, do not guess a version, and do not copy a model name from these instructions.\n"
-        "4. If the context states no model name, give none. Claire then shows the name of the agent plugin for the document. Do not report this as an error."
+        "4. If the context states no model name, give none. Claire Bible then shows the name of the agent plugin for the document. Do not report this as an error."
     )
 
 
@@ -446,7 +446,7 @@ def claude_guard_hooks(extractor_ref: str, *, ingest_command: str = "/claire:ing
     The two PreToolUse guards do not use the name of the MCP server: the user (or the client) gives that name.
 
     1. ``extract_read`` runs only in the isolated extractor subagent.
-    2. The extractor subagent runs only the Claire extraction tools (``EXTRACTOR_TOOLS``, on a server of any name) and ``ToolSearch``, which loads their schemas.
+    2. The extractor subagent runs only the Claire Bible extraction tools (``EXTRACTOR_TOOLS``, on a server of any name) and ``ToolSearch``, which loads their schemas.
 
     The model writes the arguments of a call (``tool_input``), so a key ``agent_type`` or ``tool_name`` there must not open a guard. Each permission thus reads only the part of the hook input before ``"tool_input"``, where Claude Code puts the two keys. The second guard looks for ``agent_type`` in the full input, because a match there only adds the limit. If Claude Code changes the key order, the guards refuse calls; they do not permit more. The guards also fail closed when ``tr``, ``sed``, or ``grep`` is not available.
     """
@@ -475,7 +475,10 @@ def _claude_server_note(extractor_ref: str, *, probe_tool: str, access: str, han
         "The Claire Bible tools come from the MCP server that the user connected. The name of that server is not fixed: each tool has the name `mcp__<server>__<tool>` (for example `mcp__claire__kb_list`). "
         f"In this skill, a tool name without a prefix (`kb_list`, `{probe_tool}`) is the tool with that name on the Claire Bible server.\n\n"
         f"1. Find each connected MCP server that has both `kb_list` and `{probe_tool}`. Search the deferred tools too. Do not use the server name to decide.\n"
-        "2. If there is no such server, stop and change nothing on the server. Tell the user to connect the Claire Bible server (the MCP address is on the `/account/mcp` page of their Claire Bible server), to sign in, and to give the request again.\n"
+        "2. If there is no such server, stop and change nothing on the server. Tell the user the MCP endpoint URL pattern directly: `https://<your-claire-bible-server>/mcp` (for example `https://claire.example.org/mcp`), and do not give `/account/mcp` as the connection URL. Give the matching setup option:\n"
+        "   - **Claude Code / Desktop Code mode (full ingest, regenerate, and query)**: run `claude mcp add --transport http --scope user claire \"https://<your-claire-bible-server>/mcp\"` and then `claude mcp login claire` (sign in and approve `readonly` and `write`). If the user wants a copyable prompt, mention that the Claire Bible MCP console page (`/account/mcp`) shows the exact server URL, quick setup prompt, and OAuth grants.\n"
+        "   - **Claude Desktop general chat / claude.ai web (read-only search only)**: add `https://<your-claire-bible-server>/mcp` as a custom connector under **Plugins** (`플러그인`) in the Claude desktop app (or **Connectors** / `커넥터` settings on web or older builds), and clear **Allow write access** on the consent screen.\n"
+        "   Then ask the user to sign in and give the request again.\n"
         "3. If there is more than one such server, ask the user which server to use, by its name. Use only that server for the full request.\n"
         f"4. Call `kb_list` on the server. If the call fails because of sign-in or scope, stop and tell the user to sign in to the server again with {access} access.",
     ]
@@ -777,7 +780,7 @@ def _render_top_readme(market: dict[str, str], clients: list[dict[str, Any]]) ->
         "- **Step-by-step guides**: [한국어 가이드](./docs/antigravity.ko.md) · [English Guide](./docs/antigravity.en.md)",
         f"- **GitHub Releases**: [Download `{ag_pkg}.zip`](https://github.com/{repo}/releases/latest)",
         "",
-        "1. In **MCP Settings** (`/account/mcp`), copy the **Antigravity quick setup prompt** and paste it into Antigravity `+ New Conversation` (installs `~/.gemini/config/plugins/claire` and merges `mcpServers.claire` into `~/.gemini/config/mcp_config.json`).",
+        "1. Merge `mcpServers.claire` pointing to `https://<your-claire-bible-server>/mcp` into `~/.gemini/config/mcp_config.json` and install the plugin under `~/.gemini/config/plugins/claire` (you can copy the **Antigravity quick setup prompt** or download `mcp_config.json` from the Claire Bible MCP console page `/account/mcp` and paste the prompt into Antigravity `+ New Conversation`).",
         "2. Open **`Customizations -> Installed -> MCP Servers`**, click **`Authenticate`** next to **`claire`**, approve `readonly` and `write` in the browser, copy the authorization code, paste it into **`Enter authorization code`**, and click **`Submit`**.",
         "3. On first run when `Allow using this MCP tool?` (`claire/<tool>`) prompts, pick **`3 Yes, and always allow`** -> **`Submit`**.",
         "4. Use the unified `claire` skill (`claire ingest`, `claire regenerate`, `claire query`) or pick one of the 3 starter suggested prompts (extraction mode is chosen per ingest request, so no global mode switch is needed).",
@@ -788,7 +791,7 @@ def _render_top_readme(market: dict[str, str], clients: list[dict[str, Any]]) ->
         "- **Step-by-step guides**: [한국어 안내](./docs/claude.ko.md) · [English Guide](./docs/claude.en.md)",
         "",
         f"1. In the Claude desktop app (Code mode), open **Plugins -> Add -> Add marketplace**, enter **`{repo}`**, click **Sync**, and click **Add to this computer** next to **`claire`**.",
-        "2. In Claire Bible **MCP Settings** (`/account/mcp`), copy the **Claude quick setup prompt** and paste it into a new Claude conversation. It registers your `/mcp` endpoint as the user-scope server **`claire`** and opens the OAuth 2.1 sign-in (`readonly`, `write`).",
+        "2. Connect your Claire Bible MCP endpoint URL (`https://<your-claire-bible-server>/mcp`) as the user-scope server **`claire`** via `claude mcp add --transport http --scope user claire \"https://<your-claire-bible-server>/mcp\"` and `claude mcp login claire` (approving `readonly` and `write`). As a helper, the Claire Bible MCP console page (`/account/mcp`) provides the copyable **Claude quick setup prompt**, exact URL, and OAuth grant management. For read-only chat in the Claude desktop app, add the same `/mcp` URL as a custom connector under **Plugins** (or **Connectors** on claude.ai web / older builds).",
         "3. Start Claude again and use `/claire:ingest` (stages URLs, files, or notes and drains pending items via the isolated extractor), `/claire:regenerate` (re-extracts from stored raw text), and `/claire:query` (searches your knowledge graph).",
         "",
         '<a id="chatgpt"></a>',
@@ -797,14 +800,14 @@ def _render_top_readme(market: dict[str, str], clients: list[dict[str, Any]]) ->
         "- **Step-by-step guides**: [한국어 안내](./docs/chatgpt.ko.md) · [English Guide](./docs/chatgpt.en.md)",
         "",
         f"1. **Codex app / CLI: install the plugin**: Add the marketplace **`{repo}`** in the plugin page of the Codex app (CLI: `codex plugin marketplace add {repo}`) and install **`Claire Bible`** (`claire`). The plugin holds the unified `claire` skill (`$claire ingest` / `$claire regenerate` / `$claire query`). No file download is necessary.",
-        "2. **Codex app / CLI: connect your Claire server**: Open **Settings -> MCP servers -> Add server**, enter the name `claire`, choose **Streamable HTTP**, and enter the MCP address that Claire Bible **MCP Settings** (`/account/mcp`) shows (`https://<your-claire-server>/mcp`). Save, select **Restart**, then select **Authenticate** and approve `readonly` and `write` in the browser. In a terminal, `codex mcp add claire --url ...` -> `codex mcp login claire` gives the same result. If the server is not connected, `$claire` gives these steps in the chat.",
-        "3. **ChatGPT web / desktop chat (read-only search)**: Enable **Developer Mode** in ChatGPT connector settings, add `https://<your-claire-server>/mcp` with OAuth, and **clear `Allow write access`** on the Claire Bible consent screen so only `readonly` is granted.",
+        "2. **Codex app / CLI: connect your Claire Bible server**: Open **Settings -> MCP servers -> Add server**, enter the name `claire`, choose **Streamable HTTP**, and enter your MCP endpoint URL (`https://<your-claire-bible-server>/mcp`; you can also copy it and manage OAuth grants on `/account/mcp`). Save, select **Restart**, then select **Authenticate** and approve `readonly` and `write` in the browser. In a terminal, `codex mcp add claire --url ...` -> `codex mcp login claire` gives the same result. If the server is not connected, `$claire` gives these steps in the chat.",
+        "3. **ChatGPT web / desktop chat (read-only search)**: Enable **Developer Mode** in ChatGPT connector settings, add `https://<your-claire-bible-server>/mcp` with OAuth, and **clear `Allow write access`** on the Claire Bible consent screen so only `readonly` is granted.",
         "",
         "<details>",
         "<summary>CLI &amp; Advanced Verification (Terminal / SHA256SUMS)</summary>",
         "",
-        f"- Claude Code CLI: `claude plugin install claire --marketplace {repo}` -> `claude mcp add --transport http --scope user claire https://<your-claire-server>/mcp` -> `claude mcp login claire`.",
-        f"- Codex CLI: `codex plugin marketplace add {repo}` -> install `claire` -> `codex mcp add claire --url \"https://<your-claire-server>/mcp\"` -> `codex mcp login claire`. Optional hardening: `{codex_pkg}.tar.gz` from [GitHub Releases](https://github.com/{repo}/releases/latest) holds `agents/claire-extractor.toml` (an extractor agent without the shell tool) and `rules/AGENTS.md`; see the ChatGPT guide.",
+        f"- Claude Code CLI: `claude plugin install claire --marketplace {repo}` -> `claude mcp add --transport http --scope user claire https://<your-claire-bible-server>/mcp` -> `claude mcp login claire`.",
+        f"- Codex CLI: `codex plugin marketplace add {repo}` -> install `claire` -> `codex mcp add claire --url \"https://<your-claire-bible-server>/mcp\"` -> `codex mcp login claire`. Optional hardening: `{codex_pkg}.tar.gz` from [GitHub Releases](https://github.com/{repo}/releases/latest) holds `agents/claire-extractor.toml` (an extractor agent without the shell tool) and `rules/AGENTS.md`; see the ChatGPT guide.",
         f"- Antigravity CLI / checksum check: download `{ag_pkg}.tar.gz` and `SHA256SUMS` from [GitHub Releases](https://github.com/{repo}/releases/latest), run `sha256sum -c SHA256SUMS --ignore-missing`, extract into `~/.gemini/config/plugins/`, and add `mcpServers.claire` in `~/.gemini/config/mcp_config.json`.",
         "",
         "</details>",
@@ -844,13 +847,13 @@ def render_release_notes(market: dict[str, str], clients: list[dict[str, Any]]) 
         "",
         "| Client / 앱 | Recommended Action / 권장 방법 | Asset / 내려받을 파일 |",
         "| :--- | :--- | :--- |",
-        f"| **Antigravity (GUI)** | Claire `/account/mcp`에서 빠른 설치 문구를 복사해 채팅창에 붙여넣거나 아래 `.zip`을 내려받아 `plugins/claire`로 설치하고 `mcp_config.json`에 `claire` 서버를 병합하세요. | **`{ag_asset}`** |",
-        f"| **Claude** | 파일을 내려받을 필요가 없습니다. Claude 데스크톱 앱의 플러그인 화면에서 마켓플레이스 `{repo}`를 추가해 **`claire`** 플러그인을 설치하고, Claire `/account/mcp`의 Claude 빠른 설정 문구를 붙여넣으세요. | 없음 (No download needed) |",
-        f"| **ChatGPT (Codex)** | 파일을 내려받을 필요가 없습니다. Codex 앱의 플러그인 화면에서 마켓플레이스 `{repo}`를 추가해 **`Claire Bible`** 플러그인을 설치하고, **Settings(설정) → MCP servers → Add server**에서 Claire `/account/mcp`의 MCP 주소를 `claire` 이름으로 등록한 뒤 **Authenticate**를 누르세요. (ChatGPT 웹/데스크톱은 `readonly` 커넥터 연결) | 없음 (No download needed). 선택 보강용: `{codex_asset}` |",
+        f"| **Antigravity (GUI)** | `https://<내-Claire-Bible-서버-주소>/mcp` 주소를 `mcp_config.json`에 병합하고 아래 `.zip`을 `plugins/claire`로 설치하세요(빠른 설치 문구·설정 파일은 Claire Bible `/account/mcp`에서도 복사·다운로드 가능). | **`{ag_asset}`** |",
+        f"| **Claude** | 파일을 내려받을 필요가 없습니다. Claude 데스크톱 앱의 플러그인 화면에서 마켓플레이스 `{repo}`를 추가해 **`claire`** 플러그인을 설치하고, MCP 엔드포인트 `https://<내-Claire-Bible-서버-주소>/mcp`를 연결하세요(빠른 설정 문구·OAuth 관리는 Claire Bible `/account/mcp`). 일반 채팅 조회 전용은 **플러그인(Plugins)** 사용자 지정 커넥터를 사용하세요. | 없음 (No download needed) |",
+        f"| **ChatGPT (Codex)** | 파일을 내려받을 필요가 없습니다. Codex 앱의 플러그인 화면에서 마켓플레이스 `{repo}`를 추가해 **`Claire Bible`** 플러그인을 설치하고, **Settings(설정) → MCP servers → Add server**에서 `https://<내-Claire-Bible-서버-주소>/mcp`를 `claire` 이름으로 등록한 뒤 **Authenticate**를 누르세요(주소 복사·OAuth 관리는 Claire Bible `/account/mcp`, ChatGPT 웹/데스크톱은 `readonly` 커넥터 연결). | 없음 (No download needed). 선택 보강용: `{codex_asset}` |",
         "",
         "## Antigravity Quick Setup (3 Steps)",
         "",
-        f"1. Paste the **Antigravity quick setup prompt** from Claire `/account/mcp` into Antigravity `+ New Conversation` (or extract `{ag_asset}` into `~/.gemini/config/plugins/` as `claire/` and merge `mcpServers.claire` into `~/.gemini/config/mcp_config.json`).",
+        f"1. Merge `claire` (`https://<your-claire-bible-server>/mcp`) into `~/.gemini/config/mcp_config.json` and extract `{ag_asset}` into `~/.gemini/config/plugins/` as `claire/` (or copy the **Antigravity quick setup prompt** from the Claire Bible `/account/mcp` console page and paste it into Antigravity `+ New Conversation`).",
         "2. Open **`Customizations -> Installed -> MCP Servers`**, click **`Authenticate`** next to **`claire`**, approve `readonly` and `write` in the browser, copy the authorization code, paste it into **`Enter authorization code`**, and click **`Submit`**. When `Allow using this MCP tool?` appears (`claire/<tool>`), pick **`3 Yes, and always allow`** -> **`Submit`**.",
         "3. Run `claire ingest`, `claire regenerate`, or `claire query` (extraction mode is chosen per ingest request, so no global mode switch is needed).",
         "",
@@ -1026,7 +1029,7 @@ def build_marketplace(source_dir: Path, *, mcp_tools_file: Path | None = None) -
             query_frontmatter = ""
 
         extractor_mcp_note = (
-            '\n\nInvoke each Claire MCP tool via `call_mcp_tool` with `ServerName: "claire"`, `ToolName: "<tool_name>"`, and `Arguments: {...}` (or directly if exposed as eager tools). Never call any other MCP server or tool.'
+            '\n\nInvoke each Claire Bible MCP tool via `call_mcp_tool` with `ServerName: "claire"`, `ToolName: "<tool_name>"`, and `Arguments: {...}` (or directly if exposed as eager tools). Never call any other MCP server or tool.'
             if extractor_mcp_mode == "inherit_mcp"
             else (
                 "\n\nThe Claire Bible tools are the tools of one MCP server. The name of that server is not fixed: each tool has the name `mcp__<server>__<tool>`. Use the server that the caller names (`server=<server name>`). "
@@ -1040,7 +1043,7 @@ def build_marketplace(source_dir: Path, *, mcp_tools_file: Path | None = None) -
             ingest_handoff_note = (
                 f"\n\n## Handoff to `{extractor_ref}` via `{runner_ref}`\n\n"
                 f"To hand a `document_id` to `{extractor_ref}`, call the `{runner_ref}` skill with `document_id`, your exact active LLM model ID, and the name of the Claire Bible server (for example `<document_id> model=<active_model_id> server=<server name>`); `{extractor_ref}` inherits the main session model (`model: inherit`). "
-                "Never read raw staged sources in the main conversation; that forked skill executes inside the isolated subagent where Claire MCP tools are approved. "
+                "Never read raw staged sources in the main conversation; that forked skill executes inside the isolated subagent where Claire Bible MCP tools are approved. "
                 f"Call the Agent tool with subagent type `{extractor_ref}` only when `{runner_ref}` is not available."
             )
         else:

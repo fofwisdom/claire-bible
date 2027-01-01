@@ -23,8 +23,8 @@ Codex 플러그인에는 스킬만 들어갑니다. 플러그인은 이용자마
 
 ## 시작 전 준비 (1분)
 
-1. 본인의 **Claire Bible 웹 화면**에 로그인합니다. (적재 요청마다 추출 모드를 선택하므로 별도 전역 추출 모드 전환은 필요하지 않습니다.)
-2. **MCP 설정**(`/account/mcp`) 페이지를 열어 둡니다. 이 페이지의 **ChatGPT (Codex)** 항목에 내 서버의 **MCP 주소**(`https://<내-Claire-서버-주소>/mcp`)가 있습니다.
+1. 본인의 **Claire Bible MCP 엔드포인트 주소**(`https://<내-Claire-Bible-서버-주소>/mcp`)를 확인합니다. (적재 요청마다 추출 모드를 선택하므로 별도 전역 추출 모드 전환은 필요하지 않습니다.)
+2. 정확한 주소를 복사하거나 OAuth 권한을 관리하려면 **MCP 설정**(`/account/mcp`) 콘솔 페이지를 보조로 열어 두세요. (`/account/mcp`는 MCP 연결 주소 자체가 아닙니다.)
 
 ---
 
@@ -43,14 +43,14 @@ Codex 플러그인에는 스킬만 들어갑니다. 플러그인은 이용자마
 Codex 앱의 화면 이름은 영어 기준입니다. 한국어 화면에서는 번역된 이름으로 보일 수 있습니다.
 
 1. Codex 앱에서 **Settings**(설정)를 열고 **MCP servers**를 선택합니다.
-2. **Add server**를 선택합니다. 이름에 **`claire`**를 입력하고, **Streamable HTTP**를 고른 뒤, `/account/mcp` 페이지의 **MCP 주소**를 입력합니다.
+2. **Add server**를 선택합니다. 이름에 **`claire`**를 입력하고, **Streamable HTTP**를 고른 뒤, 본인의 MCP 엔드포인트 주소(`https://<내-Claire-Bible-서버-주소>/mcp`)를 입력합니다. (정확한 주소는 `/account/mcp` 콘솔 페이지에서도 복사할 수 있습니다.)
 3. 서버를 저장한 뒤 **Restart**를 선택합니다.
 4. `claire` 서버의 **Authenticate**를 선택합니다. 브라우저가 열리면 Claire Bible에 로그인하고 **`readonly` · `write`** 권한을 승인합니다.
 
-터미널을 쓰는 경우 아래 두 명령이 같은 일을 합니다. (`/account/mcp` 페이지에 내 서버 주소가 들어간 명령이 있습니다.)
+터미널을 쓰는 경우 아래 두 명령이 같은 일을 합니다. (내 서버 주소가 채워진 명령은 `/account/mcp` 콘솔 페이지에서도 복사할 수 있습니다.)
 
 ```bash
-codex mcp add claire --url "https://<내-Claire-서버-주소>/mcp"
+codex mcp add claire --url "https://<내-Claire-Bible-서버-주소>/mcp"
 codex mcp login claire
 ```
 
@@ -113,7 +113,7 @@ $claire query Fedify와 관련된 문서를 찾아 줘
 
 | 증상 | 해결 방법 |
 | :--- | :--- |
-| 플러그인은 설치했는데 Claire 도구가 연결되어 있지 않다고 답함 | 정상입니다. 플러그인에는 서버 주소가 들어 있지 않습니다. 2단계에서 `claire` 서버를 추가하고 **Authenticate**를 누른 뒤 새 대화에서 다시 요청하세요. |
+| 플러그인은 설치했는데 Claire Bible 도구가 연결되어 있지 않다고 답함 | 정상입니다. 플러그인에는 서버 주소가 들어 있지 않습니다. 2단계에서 `claire` 서버를 추가하고 **Authenticate**를 누른 뒤 새 대화에서 다시 요청하세요. |
 | 서버를 추가했는데도 도구가 보이지 않음 | **Settings → MCP servers**에서 **Restart**를 선택했는지 확인하고, 새 대화를 여세요. 서버 이름이 `claire`인지도 확인하세요. |
 | 브라우저 로그인 창을 놓쳤음 | **Settings → MCP servers**에서 `claire`의 **Authenticate**를 다시 선택하세요(터미널: `codex mcp login claire`). |
 | 로그인했는데 `write` 권한이 없다고 나옴 | 승인 화면에서 **쓰기 권한 허용** 체크를 끈 경우입니다. 다시 **Authenticate**를 선택해 로그인하면서 체크를 켜 두세요. |
@@ -130,7 +130,7 @@ ChatGPT 웹과 데스크톱 일반 채팅에는 추출 전용 서브에이전트
 1. ChatGPT 왼쪽 아래 프로필 → **설정(Settings)** → **커넥터(Connectors)**(또는 **앱 / 고급 설정**)에서 **Developer Mode**를 켭니다.
 2. **커넥터 만들기(Create)**를 눌러 아래 정보를 입력합니다:
    - **이름**: `Claire Bible`
-   - **서버 URL**: `https://<내-Claire-서버-주소>/mcp`
+   - **서버 URL**: `https://<내-Claire-Bible-서버-주소>/mcp`
    - **인증**: `OAuth`
 3. 연결 시 Claire Bible OAuth 2.1 승인 화면이 열리면 **`쓰기 권한 허용` 체크를 끄고** 승인합니다. (`readonly` 권한만 부여되므로 프롬프트 인젝션으로 인한 원문 추출·쓰기를 서버가 차단합니다.)
 4. 새 채팅에서 Developer Mode 또는 Claire Bible 커넥터를 선택한 뒤 *"Claire Bible에서 ○○ 관련 문서를 찾아 줘"*처럼 질문합니다.

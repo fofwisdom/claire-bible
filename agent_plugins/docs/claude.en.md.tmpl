@@ -17,8 +17,8 @@ You do not need terminal knowledge. In the **Claude desktop app**, a few mouse c
 
 ## Before You Start (1 Minute)
 
-1. Sign in to your **Claire Bible web page**. (Extraction mode is chosen per ingest request or via `/claire:ingest`, so no global mode switch is needed.)
-2. Keep **MCP Settings** (`/account/mcp`) open. You copy the **Claude quick setup prompt** from this page.
+1. Confirm your **Claire Bible MCP endpoint URL** (`https://<your-claire-bible-server>/mcp`). (Extraction mode is chosen per ingest request or via `/claire:ingest`, so no global mode switch is needed.)
+2. Optionally keep the **MCP Settings** console page (`/account/mcp`) open to copy the exact URL, copy the **Claude quick setup prompt**, or manage OAuth grants. (Do not enter `/account/mcp` as the MCP connection URL.)
 
 ---
 
@@ -38,13 +38,12 @@ You do not need terminal knowledge. In the **Claude desktop app**, a few mouse c
 
 ## Step 2: Connect Your Claire Bible Server (Paste One Prompt)
 
-1. On the Claire Bible **`/account/mcp`** page, in the **Official Agent Marketplace (GitHub)** card, click **Copy** next to the **`Claude quick setup prompt`**.
-   - To start from GitHub, copy this prompt and replace only `<your-claire-server>` with the address of your server:
+1. Copy this prompt and replace `<your-claire-bible-server>` with your server address. (You can also copy a pre-filled **Claude quick setup prompt** from the **Official Agent Marketplace (GitHub)** card on the Claire Bible `/account/mcp` console page.)
    ```text
    Set up Claire Bible on this computer. Run these commands in order, one at a time,
    and tell me each result.
    1) claude plugin install claire --marketplace {{MARKETPLACE_REPO}}
-   2) claude mcp add --transport http --scope user claire https://<your-claire-server>/mcp
+   2) claude mcp add --transport http --scope user claire https://<your-claire-bible-server>/mcp
    3) claude mcp login claire
    If a step says that it is already done, continue with the next step.
    If the claude command is not found, stop and tell me.
@@ -128,7 +127,7 @@ Examples (URL ingest, file ingest, pending queue drain, regenerate from stored t
 
 These surfaces have no isolated extraction agent, so they support **search (read) only**.
 
-1. In the **Connectors** settings of Claude, add a custom connector and enter your `/mcp` address (`https://<your-claire-server>/mcp`).
+1. In the **Claude desktop app**, add a custom connector under **Plugins** (`플러그인`) — or under **Connectors** settings on claude.ai web and older builds. Enter your MCP endpoint URL directly (`https://<your-claire-bible-server>/mcp`). Do not enter `/account/mcp`; that console page is only for copying your exact URL and managing OAuth grants.
 2. When you connect, the Claire Bible approval page opens. **Clear** the **`Allow write access`** box and approve. (Only `readonly` is granted.)
 3. Ask in the chat, for example *"Find documents about a topic in Claire Bible"*.
 
@@ -141,7 +140,7 @@ Run these three lines in Claude Code 2.1.292 or later. (An older version does no
 
 ```bash
 claude plugin install claire --marketplace {{MARKETPLACE_REPO}}
-claude mcp add --transport http --scope user claire https://<your-claire-server>/mcp
+claude mcp add --transport http --scope user claire https://<your-claire-bible-server>/mcp
 claude mcp login claire
 ```
 

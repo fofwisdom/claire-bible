@@ -8,8 +8,8 @@ Install the Claire Bible `claire` plugin in **Antigravity GUI** and connect the 
 
 ## Before You Start (1 Minute)
 
-1. Sign in to your **Claire Bible** web interface. (Extraction mode is chosen per ingest request or via `claire ingest`, so no global mode switch is needed.)
-2. Keep **MCP Settings** (`/account/mcp`) open in your browser to copy the quick setup prompt or download `mcp_config.json`.
+1. Confirm your **Claire Bible MCP endpoint URL** (`https://<your-claire-bible-server>/mcp`). (Extraction mode is chosen per ingest request or via `claire ingest`, so no global mode switch is needed.)
+2. Optionally keep the **MCP Settings** console page (`/account/mcp`) open to copy the exact URL, copy the quick setup prompt, download `mcp_config.json`, or manage OAuth grants. (Do not enter `/account/mcp` as the MCP connection URL.)
 
 ---
 
@@ -17,12 +17,11 @@ Install the Claire Bible `claire` plugin in **Antigravity GUI** and connect the 
 
 Antigravity installs the `claire` plugin under `~/.gemini/config/plugins/claire` and safely merges `"claire"` into your global `~/.gemini/config/mcp_config.json` without overwriting existing servers.
 
-1. On Claire Bible **`/account/mcp`**, locate **Official Agent Marketplace (GitHub)** and click **Copy** next to **Antigravity quick setup prompt**.
-   - Starting directly from GitHub? Copy below and replace `<your-claire-server>`:
+1. Copy the prompt below and replace `<your-claire-bible-server>` with your server address. (A pre-filled **Antigravity quick setup prompt** is also available on the Claire Bible `/account/mcp` console page under **Official Agent Marketplace (GitHub)**.)
    ```text
    Download claire-antigravity-v{{VERSION}}.zip from the latest Release of
    https://github.com/{{MARKETPLACE_REPO}}, verify SHA256SUMS, install it into
-   ~/.gemini/config/plugins/claire, and merge claire (https://<your-claire-server>/mcp) into
+   ~/.gemini/config/plugins/claire, and merge claire (https://<your-claire-bible-server>/mcp) into
    ~/.gemini/config/mcp_config.json while preserving existing entries.
    ```
 2. Open **Antigravity**, click **`+ New Conversation`**, paste, and send.
@@ -42,13 +41,13 @@ Antigravity installs the `claire` plugin under `~/.gemini/config/plugins/claire`
    - macOS Finder: `Command + Shift + G` -> `~/.gemini/config`
    - Windows File Explorer: `%USERPROFILE%\.gemini\config`
    - Linux File Manager: `Ctrl + H` -> `.gemini` -> `config`
-3. In `~/.gemini/config/mcp_config.json` (downloadable from Claire `/account/mcp` if you have no existing servers yet), merge `"claire"` under `"mcpServers"`:
+3. In `~/.gemini/config/mcp_config.json`, merge `"claire"` with your MCP endpoint URL `https://<your-claire-bible-server>/mcp` under `"mcpServers"` (you can also download a starter `mcp_config.json` from the Claire Bible `/account/mcp` console page if you have no existing servers yet):
 
 ```json
 {
   "mcpServers": {
     "claire": {
-      "url": "https://<your-claire-server>/mcp"
+      "url": "https://<your-claire-bible-server>/mcp"
     }
   }
 }
@@ -107,6 +106,6 @@ When handling URLs or external files, the top-level agent stages them without re
    tar -xzf claire-antigravity-v{{VERSION}}.tar.gz -C ~/.gemini/config/plugins
    agy plugin validate --strict ~/.gemini/config/plugins/claire
    ```
-2. Add `"claire": {"url": "https://<your-claire-server>/mcp"}` inside `~/.gemini/config/mcp_config.json` under `"mcpServers"`.
+2. Add `"claire": {"url": "https://<your-claire-bible-server>/mcp"}` inside `~/.gemini/config/mcp_config.json` under `"mcpServers"`.
 
 </details>

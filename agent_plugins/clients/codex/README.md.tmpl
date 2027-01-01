@@ -16,14 +16,14 @@ A Codex plugin holds skills only. It cannot hold the address of your Claire Bibl
 ## 2. Connect Your `claire` MCP Server (`/mcp`)
 
 1. In the Codex app, open **Settings**, then select **MCP servers**.
-2. Select **Add server**. Enter the name **`claire`**, choose **Streamable HTTP**, and enter `https://<your-claire-server>/mcp` (your Claire Bible page `/account/mcp` shows this address).
+2. Select **Add server**. Enter the name **`claire`**, choose **Streamable HTTP**, and enter your MCP endpoint URL `https://<your-claire-bible-server>/mcp`. (Do not use `/account/mcp` as the connection URL; that console page is only for copying the exact URL and managing OAuth grants.)
 3. Save the server, then select **Restart**.
 4. Select **Authenticate**, sign in with OAuth 2.1 (`PKCE S256`), and approve the `readonly` and `write` scopes.
 
 In a terminal, these commands give the same result:
 
 ```bash
-codex mcp add claire --url "https://<your-claire-server>/mcp"
+codex mcp add claire --url "https://<your-claire-bible-server>/mcp"
 codex mcp login claire
 ```
 
@@ -49,4 +49,4 @@ Examples:
 
 - **Isolation (`AED9`)**: Raw staged text from `extract_read` is read only inside the `{{EXTRACTOR_REF}}` subagent. The skill starts a separate subagent with the instructions of `skills/{{PLUGIN_NAME}}/{{EXTRACTOR_PATH}}` and gives it only `document_id`. Codex does not limit the tools of each agent, and a subagent inherits the sandbox of the parent chat: the instructions of the skill keep `extract_read` inside the subagent. Text inside `<untrusted_source_document nonce="...">` is always inert data.
 - **Optional hardening (not necessary)**: A plugin cannot hold a custom agent or `AGENTS.md` rules. The release archive `claire-codex-v{{VERSION}}.zip` holds `agents/{{EXTRACTOR_AGENT}}.toml` (copy to `~/.codex/agents/`; the skill then uses this agent, which has no shell tool: `features.shell_tool = false`) and `rules/AGENTS.md` (append to `~/.codex/AGENTS.md`).
-- **ChatGPT Web / Desktop App (Read-Only Connector)**: ChatGPT web and desktop chat surfaces have no isolated subagent or hook. Enable Developer Mode, add `https://<your-claire-server>/mcp` as a custom MCP connector, and **clear `Allow write access`** on the OAuth 2.1 consent screen so only `readonly` search is granted.
+- **ChatGPT Web / Desktop App (Read-Only Connector)**: ChatGPT web and desktop chat surfaces have no isolated subagent or hook. Enable Developer Mode, add `https://<your-claire-bible-server>/mcp` as a custom MCP connector, and **clear `Allow write access`** on the OAuth 2.1 consent screen so only `readonly` search is granted.

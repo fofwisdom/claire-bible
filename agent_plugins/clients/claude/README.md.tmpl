@@ -19,15 +19,17 @@ In a Claude Code conversation (2.1.275 or later):
 
 ## 2. Connect Your Claire Bible MCP Server (`/mcp`)
 
-Register the server in user scope, then sign in with OAuth 2.1 (`PKCE S256`) and approve the `readonly` and `write` scopes:
+Register the MCP endpoint URL (`https://<your-claire-bible-server>/mcp`; do not use `/account/mcp` as the connection URL) in user scope, then sign in with OAuth 2.1 (`PKCE S256`) and approve the `readonly` and `write` scopes:
 
 ```bash
-claude mcp add --transport http --scope user claire https://<your-claire-server>/mcp
+claude mcp add --transport http --scope user claire https://<your-claire-bible-server>/mcp
 claude mcp login claire
 ```
 
 - Without `--scope user`, the server is registered for the current folder only.
 - The server name does not have to be `claire`. The plugin finds the Claire Bible server by its tools. If more than one Claire Bible server is connected, a command asks which server to use.
+- As a helper, the Claire Bible MCP console page (`/account/mcp`) lets you copy the exact URL, copy the quick setup prompt, and manage OAuth grants.
+- For read-only chat in the Claude desktop app, add `https://<your-claire-bible-server>/mcp` as a custom connector under **Plugins** (`플러그인`) — or under **Connectors** settings on claude.ai web and older builds — and clear **Allow write access** on the consent screen.
 
 ## 3. Workflows & Security Isolation
 

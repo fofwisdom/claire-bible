@@ -17,8 +17,8 @@
 
 ## 시작 전 준비 (1분)
 
-1. 본인의 **Claire Bible 웹 화면**에 로그인합니다. (적재 요청마다 또는 `/claire:ingest`로 추출 모드를 선택하므로 별도 전역 추출 모드 전환은 필요하지 않습니다.)
-2. **MCP 설정**(`/account/mcp`) 페이지를 열어 둡니다. 이 페이지에서 **Claude 빠른 설정 문구**를 복사합니다.
+1. 본인의 **Claire Bible 서버 주소**와 MCP 엔드포인트 주소(`https://<내-Claire-Bible-서버-주소>/mcp`)를 확인합니다. (적재 요청마다 또는 `/claire:ingest`로 추출 모드를 선택하므로 별도 전역 추출 모드 전환은 필요하지 않습니다.)
+2. 정확한 주소를 복사하거나 빠른 설정 문구·OAuth 권한을 관리하려면 **MCP 설정**(`/account/mcp`) 콘솔 페이지를 보조로 열어 두세요. (`/account/mcp`는 MCP 연결 주소 자체가 아닙니다.)
 
 ---
 
@@ -38,12 +38,11 @@
 
 ## 2단계: 내 Claire Bible 서버 연결하기 (문구 1번 붙여넣기)
 
-1. Claire Bible **`/account/mcp`** 페이지의 **공식 에이전트 마켓플레이스 (GitHub)** 카드에서 **`Claude 빠른 설정 문구`** 옆 **복사** 버튼을 누릅니다.
-   - GitHub에서 바로 시작하려면 아래 문구에서 `<내-Claire-서버-주소>`만 본인 서버 주소로 바꿔 복사하세요:
+1. 아래 문구에서 `<내-Claire-Bible-서버-주소>`를 본인 서버 주소로 바꿔 복사합니다. (정확한 주소가 채워진 문구는 Claire Bible `/account/mcp` 콘솔 페이지의 **공식 에이전트 마켓플레이스 (GitHub)** 카드에서도 복사할 수 있습니다.)
    ```text
    이 컴퓨터에 Claire Bible을 설정해 줘. 아래 명령을 순서대로 하나씩 실행하고 결과를 알려 줘.
    1) claude plugin install claire --marketplace {{MARKETPLACE_REPO}}
-   2) claude mcp add --transport http --scope user claire https://<내-Claire-서버-주소>/mcp
+   2) claude mcp add --transport http --scope user claire https://<내-Claire-Bible-서버-주소>/mcp
    3) claude mcp login claire
    이미 되어 있다고 나오는 단계는 건너뛰고 다음으로 진행해. claude 명령을 찾을 수 없으면 멈추고 알려 줘.
    다른 설정은 바꾸지 마. 끝나면 Claude를 다시 시작하라고 알려 줘.
@@ -126,7 +125,7 @@
 
 이 화면들에는 격리 추출 에이전트가 없어서 **검색(조회)만** 지원합니다.
 
-1. Claude의 **커넥터** 설정에서 사용자 지정 커넥터를 추가하고, 주소에 본인의 `/mcp` 주소(`https://<내-Claire-서버-주소>/mcp`)를 넣습니다.
+1. **Claude 데스크톱 앱**에서는 **플러그인(`Plugins`)** 화면에서 사용자 지정 커넥터를 추가합니다(claude.ai 웹 또는 이전 버전 화면에서는 **커넥터(`Connectors`)** 설정). 서버 URL 칸에 본인의 MCP 엔드포인트 주소(`https://<내-Claire-Bible-서버-주소>/mcp`)를 그대로 입력합니다. `/account/mcp`는 연결 주소가 아니라 내 서버의 정확한 MCP 주소 복사·OAuth 권한 관리 페이지입니다.
 2. 연결을 누르면 Claire Bible 승인 화면이 열립니다. 여기서 **`쓰기 권한 허용`** 체크를 **끄고** 승인합니다. (`readonly`만 부여됩니다.)
 3. 채팅에서 *"Claire Bible에서 ○○ 관련 문서를 찾아 줘"*처럼 질문합니다.
 
@@ -139,7 +138,7 @@ Claude Code 2.1.292 이상에서 아래 세 줄을 실행합니다. (그보다 �
 
 ```bash
 claude plugin install claire --marketplace {{MARKETPLACE_REPO}}
-claude mcp add --transport http --scope user claire https://<내-Claire-서버-주소>/mcp
+claude mcp add --transport http --scope user claire https://<내-Claire-Bible-서버-주소>/mcp
 claude mcp login claire
 ```
 
