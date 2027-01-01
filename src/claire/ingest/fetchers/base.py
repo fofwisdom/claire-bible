@@ -68,6 +68,10 @@ def attach_usage_hooks(provider: Any, settings: Any) -> Any:
 class FetchError(Exception):
     """fetch 실패. 메시지는 사용자에게 보고된다."""
 
+    def __init__(self, message: str, *, diagnostics: list[dict[str, Any]] | None = None) -> None:
+        super().__init__(message)
+        self.diagnostics: list[dict[str, Any]] = list(diagnostics) if diagnostics else []
+
 @dataclass
 class WebAdapterResult:
     title: str | None

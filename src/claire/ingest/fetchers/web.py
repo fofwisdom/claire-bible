@@ -7,7 +7,9 @@
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 import html as html_mod
+import logging
 import re
 import shutil
 import urllib.parse
@@ -27,10 +29,103 @@ from .base import FetchError, attach_usage_hooks, fetch_settings
 from .guard import validate_web_content
 from .http_policy import BROWSER_USER_AGENT
 
+logger = logging.getLogger(__name__)
+
 _UA = BROWSER_USER_AGENT
+_LAST_CDP_ERROR: ContextVar[str | None] = ContextVar("claire_last_cdp_error", default=None)
 
 # 본문이 이 길이 미만이면 "빈약"으로 보고 다음 fallback 시도, 끝까지 미달이면 실패.
 MIN_CONTENT = 300
+
+_HTTP_STATUS_CODE_RE = re.compile(r"\bhttp\s+(\d{3})\b", re.IGNORECASE)
+_SAFE_CODE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+_VALID_DIAG_OUTCOMES = frozenset({"ok", "http_error", "thin", "blocked", "low_quality", "error", "skipped"})
+_KNOWN_GUARD_REASONS = frozenset({
+    "empty_content",
+    "blocked: ssl_or_browser_error",
+    "blocked: bot_challenge",
+    "blocked: access_denied",
+    "low_quality: not_found",
+    "low_quality: paywall_or_login",
+    "low_quality: low_alphanumeric_density",
+    "low_quality: ui_shell_noise",
+    "low_quality: hashtag_spam_noise",
+    "low_quality: ui_and_hashtag_noise",
+    "low_quality: low_lexical_diversity",
+})
+
+
+def _step_diag(step: str, outcome: str, *, http_status: int | None = None, reason: str | None = None) -> dict[str, Any]:
+    """Build a strictly prose-free step diagnostic dict for fetch_web (AED9)."""
+    safe_outcome = outcome if outcome in _VALID_DIAG_OUTCOMES else "error"
+    safe_status = int(http_status) if isinstance(http_status, int) and not isinstance(http_status, bool) and 100 <= http_status <= 599 else None
+    return {"step": step, "outcome": safe_outcome, "http_status": safe_status, "reason": reason}
+
+
+def _classify_guard_reason(guard_err: str | None, text_len: int) -> tuple[str, str]:
+    """Map a _is_usable/validate_web_content reason into a fixed (outcome, sanitized_reason) pair."""
+    if not guard_err:
+        return ("thin", f"thin_content(len={text_len})")
+    if guard_err in _KNOWN_GUARD_REASONS:
+        if guard_err == "empty_content":
+            return ("thin", "empty_content")
+        if guard_err.startswith("blocked:"):
+            return ("blocked", guard_err)
+        return ("low_quality", guard_err)
+    if guard_err.startswith("본문 빈약"):
+        return ("thin", f"thin_content(len={text_len})")
+    return ("low_quality", "content_guard_rejected")
+
+
+def _classify_exception_code(exc: BaseException) -> str:
+    """Return a fixed diagnostic code or exception class name without untrusted message prose."""
+    msg = str(exc).lower()
+    if "timeout" in msg or "timed out" in msg or "deadline" in msg:
+        return "timeout"
+    if "ssl" in msg or "tls" in msg or "certificate" in msg:
+        return "ssl_error"
+    if "too many redirects" in msg:
+        return "too_many_redirects"
+    if "failed to resolve" in msg or "no ip address" in msg:
+        return "dns_error"
+    return type(exc).__name__
+
+
+def _sanitize_step_error(err: str | None, http_status: int | None) -> tuple[str, int | None, str | None]:
+    """Map a step error string and optional HTTP status into a fixed (outcome, status, reason) triple."""
+    if isinstance(http_status, int) and not isinstance(http_status, bool) and http_status >= 400:
+        return ("http_error", http_status, f"http {http_status}")
+    if err:
+        match = _HTTP_STATUS_CODE_RE.search(err)
+        if match:
+            code = int(match.group(1))
+            if code >= 400:
+                return ("http_error", code, f"http {code}")
+        lower = err.lower()
+        if "timeout" in lower or "timed out" in lower or "deadline" in lower:
+            return ("error", http_status, "timeout")
+        if "ssl" in lower or "tls" in lower or "certificate" in lower:
+            return ("error", http_status, "ssl_error")
+        if "parse failed" in lower:
+            return ("error", http_status, "parse_error")
+        if "empty_html" in lower:
+            return ("error", http_status, "empty_html")
+        if "too many redirects" in lower:
+            return ("error", http_status, "too_many_redirects")
+        if "failed to resolve" in lower or "no ip address" in lower:
+            return ("error", http_status, "dns_error")
+        stripped = err.strip()
+        if _SAFE_CODE_RE.fullmatch(stripped):
+            return ("error", http_status, stripped)
+        return ("error", http_status, "fetch_error")
+    return ("error", http_status, None)
+
+
+def _format_step_summary(step_diagnostics: list[dict[str, Any]]) -> str:
+    """Format a concise prose-free summary of attempted fetch steps."""
+    if not step_diagnostics:
+        return "none"
+    return ",".join(f"{d['step']}={d['reason'] or d['outcome']}" for d in step_diagnostics)
 
 
 def _is_usable(title: str | None, text: str | None) -> tuple[bool, str | None]:
@@ -243,22 +338,34 @@ def _select_cdp_frame_html(page: Any, rendered_html: str, url: str) -> str:
 class FetchStaticResult(tuple):
     """8개 튜플(title, text, links, anchors, error, effective_url, images, is_pdf) 호환 객체."""
 
-    def __new__(cls, title, text, links, anchors, error, effective_url, images, is_pdf, biblio=None, parser_info=None, doc_type=None):
+    def __new__(cls, title, text, links, anchors, error, effective_url, images, is_pdf, biblio=None, parser_info=None, doc_type=None, http_status=None):
         inst = super().__new__(cls, (title, text, links, anchors, error, effective_url, images, is_pdf))
         inst.biblio = biblio or {}
         inst.parser_info = parser_info or {}
         inst.doc_type = doc_type or ("pdf" if is_pdf else "web")
+        inst.http_status = http_status
         return inst
 
 
 class FetchScraplingResult(tuple):
     """6개 튜플(title, text, links, anchors, images, is_pdf) 호환 객체."""
 
-    def __new__(cls, title, text, links, anchors, images, is_pdf, biblio=None, parser_info=None, doc_type=None):
+    def __new__(cls, title, text, links, anchors, images, is_pdf, biblio=None, parser_info=None, doc_type=None, error=None, http_status=None):
         inst = super().__new__(cls, (title, text, links, anchors, images, is_pdf))
         inst.biblio = biblio or {}
         inst.parser_info = parser_info or {}
         inst.doc_type = doc_type or ("pdf" if is_pdf else "web")
+        inst.error = error
+        inst.http_status = http_status
+        return inst
+
+
+class FetchCdpResult(tuple):
+    """5개 튜플(title, text, links, anchors, images) 호환 객체."""
+
+    def __new__(cls, title, text, links, anchors, images, *, error=None):
+        inst = super().__new__(cls, (title, text, links, anchors, images))
+        inst.error = error
         return inst
 
 
@@ -283,10 +390,12 @@ def fetch_web(url: str, *, full_content: bool = False) -> Document:
     parser_info: dict[str, Any] = {}
     usable: bool = False
     guard_err: str | None = None
+    step_diagnostics: list[dict[str, Any]] = []
 
     # 1) 도메인 특화 Web Adapter 우선 시도 (heavy UI boilerplate 사이트 등)
     domain_adapters = registry.web_adapter_entries(url, domain_only=True)
     for adapter_entry in domain_adapters:
+        step_name = f"adapter:{adapter_entry.name}"
         try:
             res_ad = adapter_entry.cls.try_fetch(url)
             if res_ad is not None:
@@ -303,20 +412,27 @@ def fetch_web(url: str, *, full_content: bool = False) -> Document:
                     doc_type = getattr(res_ad, "doc_type", None) or ("pdf" if is_pdf else "web")
                     if getattr(res_ad, "parser_info", None):
                         parser_info = res_ad.parser_info
+                    step_diagnostics.append(_step_diag(step_name, "ok"))
                     break
-                elif r_text and len(r_text) > len(text or ""):
-                    title, text, links, anchors, images, via = (
-                        r_title or "", r_text, r_links or [], r_anchors or {},
-                        r_images or [], adapter_entry.name
-                    )
-                    usable, guard_err, is_pdf = r_usable, r_guard_err, getattr(res_ad, "is_pdf", False)
-                    doc_type = getattr(res_ad, "doc_type", None) or ("pdf" if is_pdf else "web")
-                    if getattr(res_ad, "parser_info", None):
-                        parser_info = res_ad.parser_info
+                else:
+                    outcome, reason = _classify_guard_reason(r_guard_err, len(r_text or ""))
+                    step_diagnostics.append(_step_diag(step_name, outcome, reason=reason))
+                    if r_text and len(r_text) > len(text or ""):
+                        title, text, links, anchors, images, via = (
+                            r_title or "", r_text, r_links or [], r_anchors or {},
+                            r_images or [], adapter_entry.name
+                        )
+                        usable, guard_err, is_pdf = r_usable, r_guard_err, getattr(res_ad, "is_pdf", False)
+                        doc_type = getattr(res_ad, "doc_type", None) or ("pdf" if is_pdf else "web")
+                        if getattr(res_ad, "parser_info", None):
+                            parser_info = res_ad.parser_info
+            else:
+                step_diagnostics.append(_step_diag(step_name, "skipped", reason="no_result"))
         except BlockedAddressError:
             raise
         except Exception as exc:  # noqa: BLE001 - the next step of the chain runs (§7.3 item 4)
             report_entry_error(adapter_entry, exc)
+            step_diagnostics.append(_step_diag(step_name, "error", reason=type(exc).__name__))
 
     # 2) 도메인 어댑터 결과가 없거나 미달 시 정적 추출(_fetch_static) 진행
     if not usable:
@@ -324,6 +440,7 @@ def fetch_web(url: str, *, full_content: bool = False) -> Document:
         res = _fetch_static(url)
         title, text, links, anchors, err, effective_url, images = res[:7]
         is_pdf = bool(res[7]) if len(res) > 7 else False
+        static_status = getattr(res, "http_status", None)
         doc_type = getattr(res, "doc_type", None) or ("pdf" if is_pdf else "web")
         if doc_type == "video":
             from .video import fetch_video
@@ -331,12 +448,21 @@ def fetch_web(url: str, *, full_content: bool = False) -> Document:
 
         parser_info = getattr(res, "parser_info", {}) or {}
         usable, guard_err = _is_usable(title, text)
+        if usable:
+            step_diagnostics.append(_step_diag("static", "ok", http_status=static_status))
+        elif err or (isinstance(static_status, int) and static_status >= 400):
+            outcome, parsed_status, reason = _sanitize_step_error(err, static_status)
+            step_diagnostics.append(_step_diag("static", outcome, http_status=parsed_status, reason=reason))
+        else:
+            outcome, reason = _classify_guard_reason(guard_err, len(text or ""))
+            step_diagnostics.append(_step_diag("static", outcome, http_status=static_status, reason=reason))
 
     # 3) Registry 기반 일반 Web Adapter 에스컬레이션
     if not usable:
         for adapter_entry in registry.web_adapter_entries(url):
             if adapter_entry in domain_adapters:
                 continue
+            step_name = f"adapter:{adapter_entry.name}"
             try:
                 res = adapter_entry.cls.try_fetch(url)
                 if res is not None:
@@ -350,25 +476,34 @@ def fetch_web(url: str, *, full_content: bool = False) -> Document:
                         usable, guard_err, is_pdf = True, None, getattr(res, "is_pdf", False)
                         if getattr(res, "parser_info", None):
                             parser_info = res.parser_info
+                        step_diagnostics.append(_step_diag(step_name, "ok"))
                         break
-                    elif r_text and len(r_text) > len(text or ""):
-                        title, text, links, anchors, images, via = (
-                            r_title or title, r_text, r_links or links, r_anchors or anchors,
-                            r_images or images, adapter_entry.name
-                        )
-                        usable, guard_err, is_pdf = r_usable, r_guard_err, getattr(res, "is_pdf", False)
-                        if getattr(res, "parser_info", None):
-                            parser_info = res.parser_info
+                    else:
+                        outcome, reason = _classify_guard_reason(r_guard_err, len(r_text or ""))
+                        step_diagnostics.append(_step_diag(step_name, outcome, reason=reason))
+                        if r_text and len(r_text) > len(text or ""):
+                            title, text, links, anchors, images, via = (
+                                r_title or title, r_text, r_links or links, r_anchors or anchors,
+                                r_images or images, adapter_entry.name
+                            )
+                            usable, guard_err, is_pdf = r_usable, r_guard_err, getattr(res, "is_pdf", False)
+                            if getattr(res, "parser_info", None):
+                                parser_info = res.parser_info
+                else:
+                    step_diagnostics.append(_step_diag(step_name, "skipped", reason="no_result"))
             except BlockedAddressError:
                 raise
             except Exception as exc:  # noqa: BLE001 - the next step of the chain runs (§7.3 item 4)
                 report_entry_error(adapter_entry, exc)
+                step_diagnostics.append(_step_diag(step_name, "error", reason=type(exc).__name__))
 
     # 4) curl-cffi escalation (scrapling step) — browser TLS fingerprint impersonation without a browser.
     if not usable:
         c_res = _fetch_scrapling(url)
         c_title, c_text, c_links, c_anchors, c_images = c_res[:5]
         c_is_pdf = bool(c_res[5]) if len(c_res) > 5 else False
+        c_err = getattr(c_res, "error", None)
+        c_status = getattr(c_res, "http_status", None)
         c_doc_type = getattr(c_res, "doc_type", None) or ("pdf" if c_is_pdf else "web")
         c_parser_info = getattr(c_res, "parser_info", None) or (c_res[7] if len(c_res) > 7 and isinstance(c_res[7], dict) else {})
         c_usable, c_guard_err = _is_usable(c_title or title, c_text)
@@ -379,31 +514,54 @@ def fetch_web(url: str, *, full_content: bool = False) -> Document:
             usable, guard_err, is_pdf, doc_type = True, None, c_is_pdf, c_doc_type
             if c_parser_info:
                 parser_info = c_parser_info
-        elif c_text and len(c_text) > len(text or ""):
-            title, text, links, anchors, images, via = (
-                c_title or title, c_text, c_links or links, c_anchors or anchors,
-                c_images or images, "scrapling")
-            usable, guard_err, is_pdf, doc_type = c_usable, c_guard_err, c_is_pdf, c_doc_type
-            if c_parser_info:
-                parser_info = c_parser_info
+            step_diagnostics.append(_step_diag("scrapling", "ok", http_status=c_status))
+        else:
+            if c_err or (isinstance(c_status, int) and c_status >= 400):
+                outcome, parsed_status, reason = _sanitize_step_error(c_err, c_status)
+                step_diagnostics.append(_step_diag("scrapling", outcome, http_status=parsed_status, reason=reason))
+            else:
+                outcome, reason = _classify_guard_reason(c_guard_err, len(c_text or ""))
+                step_diagnostics.append(_step_diag("scrapling", outcome, http_status=c_status, reason=reason))
+            if c_text and len(c_text) > len(text or ""):
+                title, text, links, anchors, images, via = (
+                    c_title or title, c_text, c_links or links, c_anchors or anchors,
+                    c_images or images, "scrapling")
+                usable, guard_err, is_pdf, doc_type = c_usable, c_guard_err, c_is_pdf, c_doc_type
+                if c_parser_info:
+                    parser_info = c_parser_info
 
     # 5) CDP (patchright) escalation — real Chromium rendering as a last resort (slow, requires a browser).
     if not usable:
         from .video import is_video_or_audio_url
         if is_video_or_audio_url(url) or (effective_url and is_video_or_audio_url(effective_url)):
-            raise FetchError(f"미디어/비디오 URL은 웹 브라우저 크롤러(CDP)로 fallback할 수 없습니다: {effective_url or url}")
-        d_title, d_text, d_links, d_anchors, d_images = _fetch_cdp(url)
+            step_diagnostics.append(_step_diag("cdp", "skipped", reason="media_unsupported"))
+            summary = _format_step_summary(step_diagnostics)
+            raise FetchError(
+                f"미디어/비디오 URL은 웹 브라우저 크롤러(CDP)로 fallback할 수 없습니다 (steps={summary}): {effective_url or url}",
+                diagnostics=step_diagnostics,
+            )
+        d_res = _fetch_cdp(url)
+        d_title, d_text, d_links, d_anchors, d_images = d_res[:5]
+        d_err = getattr(d_res, "error", None)
         d_usable, d_guard_err = _is_usable(d_title or title, d_text)
         if d_usable:
             title, text, links, anchors, images, via = (
                 d_title or title, d_text, d_links or links, d_anchors or anchors,
                 d_images or images, "cdp")
             usable, guard_err, is_pdf, doc_type = True, None, False, "web"
-        elif d_text and len(d_text) > len(text or ""):
-            title, text, links, anchors, images, via = (
-                d_title or title, d_text, d_links or links, d_anchors or anchors,
-                d_images or images, "cdp")
-            usable, guard_err, is_pdf, doc_type = d_usable, d_guard_err, False, "web"
+            step_diagnostics.append(_step_diag("cdp", "ok"))
+        else:
+            if d_err and not d_text:
+                outcome, parsed_status, reason = _sanitize_step_error(d_err, None)
+                step_diagnostics.append(_step_diag("cdp", outcome, http_status=parsed_status, reason=reason))
+            else:
+                outcome, reason = _classify_guard_reason(d_guard_err, len(d_text or ""))
+                step_diagnostics.append(_step_diag("cdp", outcome, reason=reason))
+            if d_text and len(d_text) > len(text or ""):
+                title, text, links, anchors, images, via = (
+                    d_title or title, d_text, d_links or links, d_anchors or anchors,
+                    d_images or images, "cdp")
+                usable, guard_err, is_pdf, doc_type = d_usable, d_guard_err, False, "web"
 
     # 5) VLM 에스컬레이션 — 모든 텍스트 스크랩 후에도 본문이 빈약하지만 본문 이미지가 있는 경우 VLM 전사 시도
     if not usable and images:
@@ -428,16 +586,27 @@ def fetch_web(url: str, *, full_content: bool = False) -> Document:
                             parser_info["vlm_images_count"] = v_res.images_processed
                             parser_info["vlm_model"] = v_res.model
                             parser_info["vlm_language"] = v_res.language or target_vlm_lang
+                        step_diagnostics.append(_step_diag("vlm", "ok"))
+                    else:
+                        outcome, reason = _classify_guard_reason(v_guard_err, len(combined_text or ""))
+                        step_diagnostics.append(_step_diag("vlm", outcome, reason=reason))
+                else:
+                    step_diagnostics.append(_step_diag("vlm", "thin", reason="empty_content"))
             except ProviderUnavailableError:
                 raise
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("VLM transcription failed for %s: %s: %s", url, type(exc).__name__, exc)
+                step_diagnostics.append(_step_diag("vlm", "error", reason=_classify_exception_code(exc)))
+        else:
+            step_diagnostics.append(_step_diag("vlm", "skipped", reason="disabled"))
 
     # thin-guard & content-guard: 체인 끝까지 미달/차단이면 실패 처리(raw_inbox error → replay-failed 대상)
     if not usable:
         fail_reason = guard_err or err or f"본문 빈약(len={len(text or '')})"
+        summary = _format_step_summary(step_diagnostics)
         raise FetchError(
-            f"{fail_reason} (via={via}): {url}"
+            f"{fail_reason} (via={via}; steps={summary}): {url}",
+            diagnostics=step_diagnostics,
         )
 
     # canonical 은 서버 redirect 이후의 *실제 도달 URL* 기준(dedup 핵심).
@@ -533,7 +702,7 @@ def _fetch_static(
         except FetchError as e:
             return FetchStaticResult(None, "", [], {}, str(e), None, [], False, {})
         if resp.status_code >= 400:
-            return FetchStaticResult(None, "", [], {}, f"http {resp.status_code} for {url}", None, [], False, {})
+            return FetchStaticResult(None, "", [], {}, f"http {resp.status_code} for {url}", None, [], False, {}, http_status=int(resp.status_code))
 
         ctype = resp.headers.get("content-type", "").lower()
         cdisp = resp.headers.get("content-disposition", "").lower()
@@ -561,7 +730,7 @@ def _fetch_static(
             title, text, links, anchors, oerr, images = odt_res[:6]
             parser_info = {"odt_parser_used": "odt"}
             return FetchStaticResult(
-                title, text, links, anchors, oerr, str(resp.url), images, False, {}, parser_info=parser_info, doc_type="odt"
+                title, text, links, anchors, oerr, str(resp.url), images, False, {}, parser_info=parser_info, doc_type="odt", http_status=int(resp.status_code)
             )
 
         if (
@@ -593,7 +762,7 @@ def _fetch_static(
                 parser_info["pdf_parser_fallback_reason"] = getattr(pdf_res, "parser_fallback_reason")
             if getattr(pdf_res, "pdf_metadata", None):
                 parser_info["pdf_metadata"] = getattr(pdf_res, "pdf_metadata")
-            return FetchStaticResult(title, text, links, anchors, perr, str(resp.url), images, True, {}, parser_info=parser_info, doc_type="pdf")
+            return FetchStaticResult(title, text, links, anchors, perr, str(resp.url), images, True, {}, parser_info=parser_info, doc_type="pdf", http_status=int(resp.status_code))
 
         title, text, links, anchors, perr, images = _extract_html(
             resp.text, base_url=str(resp.url))
@@ -618,7 +787,7 @@ def _fetch_static(
                     raise
                 except Exception:  # noqa: BLE001 - ignore follow-up iframe fetch errors and keep the outer shell result
                     pass
-        return FetchStaticResult(title, text, links, anchors, perr, str(resp.url), images, False, {}, doc_type="web")
+        return FetchStaticResult(title, text, links, anchors, perr, str(resp.url), images, False, {}, doc_type="web", http_status=int(resp.status_code))
     except BlockedAddressError:
         raise
     except Exception as e:  # noqa: BLE001
@@ -929,7 +1098,7 @@ def _fetch_scrapling(
     try:
         status, headers, body, _final_url = _curl_get_guarded(url)
         if status and status >= 400:
-            return None, "", [], {}, [], False
+            return FetchScraplingResult(None, "", [], {}, [], False, {}, error=f"http {status}", http_status=int(status))
 
         ctype = headers.get("content-type", "").lower()
         cdisp = headers.get("content-disposition", "").lower()
@@ -949,7 +1118,7 @@ def _fetch_scrapling(
             )
             title, text, links, anchors, _, images = odt_res[:6]
             parser_info = {"odt_parser_used": "odt"}
-            return FetchScraplingResult(title, text, links, anchors, images, False, {}, parser_info=parser_info, doc_type="odt")
+            return FetchScraplingResult(title, text, links, anchors, images, False, {}, parser_info=parser_info, doc_type="odt", http_status=int(status) if status else None)
 
         if (
             "application/pdf" in ctype
@@ -979,15 +1148,16 @@ def _fetch_scrapling(
                 parser_info["pdf_parser_fallback_reason"] = getattr(pdf_res, "parser_fallback_reason")
             if getattr(pdf_res, "pdf_metadata", None):
                 parser_info["pdf_metadata"] = getattr(pdf_res, "pdf_metadata")
-            return FetchScraplingResult(title, text, links, anchors, images, True, {}, parser_info=parser_info, doc_type="pdf")
+            return FetchScraplingResult(title, text, links, anchors, images, True, {}, parser_info=parser_info, doc_type="pdf", http_status=int(status) if status else None)
 
         html = _decode_html(body, ctype)
         title, text, links, anchors, _, images = _extract_html(html, base_url=url)
-        return FetchScraplingResult(title, text, links, anchors, images, False, {}, doc_type="web")
+        return FetchScraplingResult(title, text, links, anchors, images, False, {}, doc_type="web", http_status=int(status) if status else None)
     except BlockedAddressError:
         raise
-    except Exception:  # noqa: BLE001
-        return FetchScraplingResult(None, "", [], {}, [], False, {})
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Scrapling fetch failed for %s: %s: %s", url, type(exc).__name__, exc)
+        return FetchScraplingResult(None, "", [], {}, [], False, {}, error=_classify_exception_code(exc))
 
 
 # Chromium has no network of its own: every request goes to this proxy address, where nothing answers. Only requests that ``_BrowserRequestGuard`` fulfills reach the page.
@@ -1135,7 +1305,9 @@ def render_html_cdp(
                     pass
     except (BlockedAddressError, ResponseTooLarge):
         raise
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("CDP rendering failed for %s: %s: %s", url, type(exc).__name__, exc)
+        _LAST_CDP_ERROR.set(_classify_exception_code(exc))
         rendered_html = None
     if guard.refusal is not None:
         raise guard.refusal
@@ -1171,13 +1343,18 @@ def _fetch_cdp(url: str) -> tuple[str | None, str, list[str], dict[str, str], li
     """
     from .http import BlockedAddressError
 
+    token = _LAST_CDP_ERROR.set(None)
     try:
         html = render_html_cdp(url)
+        cdp_err = _LAST_CDP_ERROR.get()
         if not html:
-            return None, "", [], {}, []
+            return FetchCdpResult(None, "", [], {}, [], error=cdp_err or "empty_html")
         title, text, links, anchors, _, images = _extract_html(str(html), base_url=url)
-        return title, text, links, anchors, images
+        return FetchCdpResult(title, text, links, anchors, images)
     except BlockedAddressError:
         raise
-    except Exception:  # noqa: BLE001
-        return None, "", [], {}, []
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("CDP fetch failed for %s: %s: %s", url, type(exc).__name__, exc)
+        return FetchCdpResult(None, "", [], {}, [], error=_classify_exception_code(exc))
+    finally:
+        _LAST_CDP_ERROR.reset(token)

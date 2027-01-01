@@ -1,6 +1,6 @@
 {
   "BROWSER_USER_AGENT": {
-    "value": "'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36'"
+    "value": "'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36'"
   },
   "BaseFetcher": {
     "class": "BaseFetcher",
@@ -28,7 +28,9 @@
   },
   "FetchError": {
     "class": "FetchError",
-    "methods": {}
+    "methods": {
+      "__init__": "(self, message: 'str', *, diagnostics: 'list[dict[str, Any]] | None' = None) -> 'None'"
+    }
   },
   "HTTPError": {
     "class": "httpx.HTTPError"

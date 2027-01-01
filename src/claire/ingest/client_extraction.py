@@ -516,8 +516,81 @@ _NON_RECOVERABLE_HTTP_RE = re.compile(
     r"\b(?:http(?:\s+error|\s+status)?\s*|status(?:\s+code)?\s*)(?:401|403|404)\b|\b(?:401|403|404)\s+(?:unauthorized|forbidden|not\s+found)\b",
     re.IGNORECASE,
 )
+_ACCESS_DENIED_HTTP_RE = re.compile(
+    r"\b(?:http(?:\s+error|\s+status)?\s*|status(?:\s+code)?\s*)(?:401|403)\b|\b(?:401|403)\s+(?:unauthorized|forbidden)\b",
+    re.IGNORECASE,
+)
+_NOT_FOUND_HTTP_RE = re.compile(
+    r"\b(?:http(?:\s+error|\s+status)?\s*|status(?:\s+code)?\s*)404\b|\b404\s+not\s+found\b",
+    re.IGNORECASE,
+)
 _SSRF_REFUSAL_MARKERS = ("ssrf policy violation", "ssrf", "private network", "refused address", "loopback")
 _MEDIA_STT_MARKERS = ("stt", "whisper", "transcrib", "youtube", "playlist", "caption", "audio", "video", "vlm")
+_VALID_STEP_OUTCOMES = frozenset({"ok", "http_error", "thin", "blocked", "low_quality", "error", "skipped"})
+_SAFE_DIAG_REASON_RE = re.compile(
+    r"^(?:http [1-5]\d\d|blocked: [a-z0-9_]+|low_quality: [a-z0-9_]+|thin_content\(len=\d+\)|[A-Za-z_][A-Za-z0-9_]{0,63})$"
+)
+_TIMEOUT_MARKERS = ("timeout", "timed out", "deadline")
+_SSL_MARKERS = ("ssl_or_browser_error", "ssl_error", "ssl error", "tls error", "certificate verify failed", "certificate error", "net::err_cert", "net::err_ssl")
+_PAYWALL_MARKERS = ("paywall_or_login", "paywall", "subscribe to read", "sign in to continue")
+_BOT_CHALLENGE_MARKERS = ("bot_challenge", "cloudflare", "captcha", "verify you are human")
+_THIN_MARKERS = ("thin_content", "empty_content", "본문 빈약")
+
+
+def _sanitize_step_diagnostics(raw: Any) -> list[dict[str, Any]]:
+    """Return a strictly prose-free list of diagnostic entries from an exception's diagnostics attribute (AED9)."""
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in raw:
+        if not isinstance(item, Mapping):
+            continue
+        raw_step = item.get("step")
+        if not isinstance(raw_step, str) or not raw_step.strip():
+            continue
+        step = raw_step.strip()[:64]
+        raw_outcome = item.get("outcome")
+        outcome = raw_outcome if isinstance(raw_outcome, str) and raw_outcome in _VALID_STEP_OUTCOMES else "error"
+        raw_status = item.get("http_status")
+        http_status = raw_status if isinstance(raw_status, int) and not isinstance(raw_status, bool) and 100 <= raw_status <= 599 else None
+        raw_reason = item.get("reason")
+        reason = raw_reason if isinstance(raw_reason, str) and _SAFE_DIAG_REASON_RE.fullmatch(raw_reason) else None
+        out.append({"step": step, "outcome": outcome, "http_status": http_status, "reason": reason})
+    return out
+
+
+def _classify_failure_class(
+    reason_only: str,
+    step_diagnostics: list[dict[str, Any]],
+    *,
+    is_ssrf: bool,
+    is_tombstoned: bool,
+    is_media_or_stt: bool,
+) -> str:
+    """Classify a failed URL staging attempt into a deterministic failure_class enum."""
+    diag_reasons = [str(d["reason"]).lower() for d in step_diagnostics if d.get("reason")]
+    diag_statuses = [int(d["http_status"]) for d in step_diagnostics if isinstance(d.get("http_status"), int)]
+    if is_ssrf:
+        return "ssrf_blocked"
+    if is_tombstoned:
+        return "tombstoned"
+    if is_media_or_stt or any(r == "media_unsupported" for r in diag_reasons) or "미디어/비디오" in reason_only:
+        return "media_unsupported"
+    if any(m in reason_only for m in _BOT_CHALLENGE_MARKERS) or any(m in r for r in diag_reasons for m in _BOT_CHALLENGE_MARKERS):
+        return "bot_challenge"
+    if "access_denied" in reason_only or _ACCESS_DENIED_HTTP_RE.search(reason_only) or any(s in (401, 403) for s in diag_statuses) or any(r == "blocked: access_denied" for r in diag_reasons):
+        return "access_denied"
+    if "not_found" in reason_only or _NOT_FOUND_HTTP_RE.search(reason_only) or 404 in diag_statuses or any(r == "low_quality: not_found" for r in diag_reasons):
+        return "not_found"
+    if any(m in reason_only for m in _PAYWALL_MARKERS) or any(m in r for r in diag_reasons for m in _PAYWALL_MARKERS):
+        return "paywall"
+    if any(m in reason_only for m in _SSL_MARKERS) or any(m in r for r in diag_reasons for m in _SSL_MARKERS):
+        return "ssl_error"
+    if any(m in reason_only for m in _TIMEOUT_MARKERS) or any(m in r for r in diag_reasons for m in _TIMEOUT_MARKERS):
+        return "timeout"
+    if any(m in reason_only for m in _THIN_MARKERS) or any(d.get("outcome") == "thin" for d in step_diagnostics):
+        return "thin_content"
+    return "fetch_error"
 
 
 def _build_adapter_recovery(url: str, err_msg: str, *, exc: BaseException | None = None) -> dict[str, Any]:
@@ -527,10 +600,12 @@ def _build_adapter_recovery(url: str, err_msg: str, *, exc: BaseException | None
     from .hosts import url_host
 
     reason_only = (err_msg or "").lower().replace(url.lower(), "")
+    step_diagnostics = _sanitize_step_diagnostics(getattr(exc, "diagnostics", None))
     is_ssrf = isinstance(exc, BlockedAddressError) or any(marker in reason_only for marker in _SSRF_REFUSAL_MARKERS)
     is_tombstoned = "tombstoned" in reason_only
     is_non_recoverable_http = bool(_NON_RECOVERABLE_HTTP_RE.search(reason_only))
-    is_media_or_stt = any(marker in reason_only for marker in _MEDIA_STT_MARKERS)
+    is_media_or_stt = any(marker in reason_only for marker in _MEDIA_STT_MARKERS) or "미디어/비디오" in reason_only or any(d.get("reason") == "media_unsupported" for d in step_diagnostics)
+    failure_class = _classify_failure_class(reason_only, step_diagnostics, is_ssrf=is_ssrf, is_tombstoned=is_tombstoned, is_media_or_stt=is_media_or_stt)
 
     eligible = not (is_ssrf or is_tombstoned or is_non_recoverable_http or is_media_or_stt)
     outline: dict[str, Any] | None = None
@@ -539,6 +614,7 @@ def _build_adapter_recovery(url: str, err_msg: str, *, exc: BaseException | None
             outline = probe_sanitized_dom_outline(url)
         except BlockedAddressError:
             eligible = False
+            failure_class = "ssrf_blocked"
             outline = None
         except Exception:  # noqa: BLE001 - outline probe failure must not hide original stage error
             outline = None
@@ -548,6 +624,8 @@ def _build_adapter_recovery(url: str, err_msg: str, *, exc: BaseException | None
         "failed_url": url,
         "host": url_host(url) or "",
         "failure_reason": err_msg,
+        "failure_class": failure_class,
+        "step_diagnostics": step_diagnostics,
         "guide_tool": "adapter_guide",
         "submit_tool": "adapter_submit",
         "sanitized_dom_outline": outline,
@@ -864,7 +942,8 @@ def restage_existing_source(
                 except TypeError:
                     doc = fetcher(target_url)
         except Exception as exc:  # noqa: BLE001
-            raise ClientExtractionError(400, "stage_failed", str(exc)) from exc
+            err_msg = str(exc)
+            raise ClientExtractionError(400, "stage_failed", err_msg, metadata={"adapter_recovery": _build_adapter_recovery(target_url, err_msg, exc=exc)}) from exc
 
         try:
             old_meta = json.loads(row["meta"] or "{}") if row["meta"] else {}
