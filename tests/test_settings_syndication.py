@@ -31,9 +31,9 @@ MEMBER_USERNAME = "alice_member"
 OTHER_USERNAME = "bob_member"
 JS_BUNDLE = Path(__file__).resolve().parent.parent / "src" / "bible" / "static" / "js" / "console_syndication.js"
 
-# The mcp and webmcp panels are pages of the account area; the other panels are pages of /settings.
+# The mcp panel is a page of the account area; the other panels are pages of /settings.
 def _section_path(slug: str) -> str:
-    return f"/account/{slug}" if slug in ("mcp", "webmcp") else f"/settings/{slug}"
+    return f"/account/{slug}" if slug == "mcp" else f"/settings/{slug}"
 
 
 SECTION_PANEL_IDS: dict[str, str] = {
@@ -43,7 +43,6 @@ SECTION_PANEL_IDS: dict[str, str] = {
     "rules": "panel-rules",
     "opml": "panel-opml",
     "mcp": "panel-mcp",
-    "webmcp": "panel-webmcp",
 }
 
 OPERATOR_ONLY_MARKERS: tuple[str, ...] = (
@@ -198,12 +197,8 @@ def test_ported_panels_preserve_control_ids_and_capability_metadata(env):
     for removed in ("pref-mcp-apitokens-tbody", "pref-mcp-clients-tbody", "pref-mcp-rbac-tbody", "pref-mcp-gaps"):
         assert removed not in mcp, removed
 
-    webmcp = get("webmcp")
-    for control in ("pref-webmcp-enabled", "pref-webmcp-exposed", "pref-webmcp-mode", "pref-webmcp-confirm", "pref-webmcp-activity", "pref-webmcp-tools-tbody", "pref-webmcp-sim-tool", "btn-webmcp-sim-run", "pref-webmcp-sim-input"):
-        assert f'id="{control}"' in webmcp, control
-    assert "document.modelContext" in webmcp
-    assert "consequentialHint" in webmcp
-    assert "requestUserInteraction" not in webmcp
+    # Retired prototype /account/webmcp returns 404.
+    assert env.client.get("/account/webmcp", headers=env.alice_owner, follow_redirects=False).status_code == 404
 
 
 def test_admin_viewer_mcp_section_links_to_admin_tokens(env):
@@ -219,7 +214,7 @@ def test_kb_query_scopes_section_to_the_personal_knowledge_base(env):
     """The settings of ``/settings/*`` are of the account: ``?kb=`` takes only the personal knowledge base of the caller (CT1). A shared knowledge base and a knowledge base of another account give 404."""
     _set_mode(env.db_file, "network")
     ref = str(env.alice_def.number)
-    resp = env.client.get(f"/account/webmcp?kb={ref}", headers=env.alice_owner)
+    resp = env.client.get(f"/account/mcp?kb={ref}", headers=env.alice_owner)
     assert resp.status_code == 200
     body = resp.text
     assert f'data-theme-ref="{ref}"' in body
@@ -230,8 +225,8 @@ def test_kb_query_scopes_section_to_the_personal_knowledge_base(env):
     assert str(env.bob_def.number) not in body
     assert str(env.admin_theme.number) not in body
     # ``Alice <Private>`` had an owner before version 28; now it is a shared knowledge base and not of the account.
-    assert env.client.get(f"/account/webmcp?kb={env.alice_private.number}", headers=env.alice_owner).status_code == 404
-    assert env.client.get(f"/account/webmcp?kb={env.bob_def.number}", headers=env.alice_owner).status_code == 404
+    assert env.client.get(f"/account/mcp?kb={env.alice_private.number}", headers=env.alice_owner).status_code == 404
+    assert env.client.get(f"/account/mcp?kb={env.bob_def.number}", headers=env.alice_owner).status_code == 404
 
 
 def test_single_mode_never_emits_admin_username_on_group_2_3_sections(env):
@@ -278,9 +273,8 @@ def test_js_bundle_scopes_storage_and_excludes_operator_data():
     assert 'meta[name="claire-storage-key"]' in src
     assert 'byId("console-kb-select")' in src
     assert "a[data-nav-section]" in src
-    assert "document.modelContext" in src
-    assert "consequentialHint" in src
-    assert "requestUserInteraction" not in src
+    assert "document.modelContext" not in src
+    assert "initWebMcp" not in src
     for marker in (*OPERATOR_ONLY_MARKERS, "admin-idp-host", "pref-userdb-"):
         assert marker not in src, marker
     # 패널 슬러그마다 초기화 함수가 있어야 한다.
@@ -303,7 +297,8 @@ def test_settings_mcp_client_bundles_panel_is_localized(env, monkeypatch: pytest
     assert 'id="pref-mcp-marketplace-git" class="pref-mono">https://github.com/fofwisdom/claire-agents.git<' in en_resp.text
     assert 'href="https://github.com/fofwisdom/claire-agents/releases"' in en_resp.text
     en_boot = _bootstrap(en_resp.text)
-    assert len(en_boot["syndication"]["mcp_tools"]) == 36
+    from claire.api.mcp_tools import get_mcp_tools_metadata
+    assert len(en_boot["syndication"]["mcp_tools"]) == len(get_mcp_tools_metadata()) == 40
     assert en_boot["syndication"]["agent_marketplace"] == {
         "repo": "fofwisdom/claire-agents",
         "git_url": "https://github.com/fofwisdom/claire-agents.git",

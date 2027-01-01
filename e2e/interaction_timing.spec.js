@@ -86,10 +86,10 @@ test('a click on a button gives a click record, and a link gives a navigation re
   expect(JSON.stringify(click)).not.toContain('?');
 
   // A link of the sidebar leaves the page: the next page gives the navigation record of that click.
-  await page.locator('#console-sidebar a[href="/admin/mcp"]').click();
-  await page.waitForURL('**/admin/mcp');
+  await page.locator('#console-sidebar a[href="/admin/plugins"]').click();
+  await page.waitForURL('**/admin/plugins');
   await page.waitForLoadState('load');
-  const navigation = await waitForRecord(page, (r) => r.kind === 'navigation' && r.slowest_path === '/admin/mcp');
+  const navigation = await waitForRecord(page, (r) => r.kind === 'navigation' && r.slowest_path === '/admin/plugins');
   expect(navigation.page).toBe('/admin/audit');
   expect(navigation.control).toMatch(/^a[.#[]/);
   expect(navigation.ack_ms).toBeGreaterThan(0);
@@ -106,7 +106,7 @@ test('a click on a button gives a click record, and a link gives a navigation re
       const lines = fs.readFileSync(API_LOG, 'utf8').split('\n').filter((line) => line.includes('[claire.web.interaction] interaction '));
       return [
         lines.some((line) => line.includes(` kind=click page=/admin/audit control=${REFRESH_LABEL} `) && line.includes(` slowest=GET:${TELEMETRY_PATH} `)),
-        lines.some((line) => line.includes(' kind=navigation page=/admin/audit control=a') && line.includes(' slowest=GET:/admin/mcp ')),
+        lines.some((line) => line.includes(' kind=navigation page=/admin/audit control=a') && line.includes(' slowest=GET:/admin/plugins ')),
       ];
     }).toEqual([true, true]);
   }

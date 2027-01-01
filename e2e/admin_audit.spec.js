@@ -13,7 +13,7 @@ function panel(page, id) {
   return page.locator('#admin-audit-tabs [role="tabpanel"][data-tabpanel="' + id + '"]');
 }
 
-test('/admin/audit: the administrator actions and the MCP calls are two tabs; /admin/mcp has no call records', async ({ page }) => {
+test('/admin/audit: the administrator actions and the MCP calls are two tabs; retired /admin/mcp returns 404', async ({ page }) => {
   await page.setViewportSize({ width: 1360, height: 900 });
   const errors = watchErrors(page);
   await authenticateOwner(page, 'auditadm1');
@@ -56,12 +56,10 @@ test('/admin/audit: the administrator actions and the MCP calls are two tabs; /a
   await expect(tab(page, 'admin')).toHaveAttribute('aria-selected', 'true');
   await expect(panel(page, 'admin')).toBeVisible();
 
-  // /admin/mcp keeps the RBAC comparison, and has no call records. The support bundles of the server are on /support/bundles.
-  await page.locator('#console-sidebar a[href="/admin/mcp"]').click();
-  await expect(page).toHaveURL(/\/admin\/mcp$/);
-  await expect(page.locator('#admin-mcp-rbac-card')).toBeVisible();
-  await expect(page.locator('#admin-support-bundle-card')).toHaveCount(0);
-  await expect(page.locator('#admin-mcp-telemetry-card')).toHaveCount(0);
+  // Retired prototype /admin/mcp is absent from the sidebar and returns 404.
+  await expect(page.locator('#console-sidebar a[href="/admin/mcp"]')).toHaveCount(0);
+  await expect(page.locator('#console-sidebar a[href="/admin/webmcp"]')).toHaveCount(0);
+  expect((await page.request.get('/admin/mcp', { maxRedirects: 0 })).status()).toBe(404);
 
   expect(errors).toEqual([]);
 });

@@ -560,10 +560,10 @@ curl -s -X POST https://claire.example.com/mcp \
 
 신규 클라이언트 인가는 콘솔 `/account/mcp`의 **OAuth 2.1 부여 관리 및 `agent_plugin` 번들 배포**만 사용한다(`claire token`, `/account/tokens`, `/admin/tokens`, 텔레그램 `/token`은 `ER7`에서 제거됨).
 
-### 4.1 WebUI OAuth 2.1 · API 레퍼런스 콘솔 (`/account/mcp`, `/admin/mcp`, `/reference`)
+### 4.1 WebUI OAuth 2.1 · API 레퍼런스 콘솔 (`/account/mcp`, `/admin/audit`, `/reference`)
 
-- **접근 권한**: `owner`만 `/account/mcp`에 들어간다. 루트 `/` 상세 메뉴에는 관리 패널이 없다.
-- **`/account/mcp` · `/admin/mcp`**: 최상단 빠른 시작 가이드(2단계 진행 체크리스트 — ① OAuth 2.1 연결, ② 첫 `agent_plugin` 추출 완료), OAuth 2.1 부여 관리 카드(`#pref-mcp-oauth-grants-host` / `#pref-mcp-grants-card`, `GET`/`POST`/`DELETE /api/me/oauth/grants` 조회 및 단건·클라이언트별·전체 폐기), 서버에 등록된 라이브 40종 `<domain>_<action>` MCP 도구(`tools/list`) 안내, Option A 전역 `"claire"` MCP 서버 연결 스니펫·`mcp_config.json` 내려받기(`#pref-mcp-download-mcp-config`), 공식 마켓플레이스 `fofwisdom/claire-agents`(`plugins/antigravity/claire/`, `plugins/claude/claire/`, `plugins/codex/claire/`) 빠른 설치 문구 및 가이드 링크, 그리고 `/reference` 대화형 API 레퍼런스 바로가기 링크를 제공한다.
+- **접근 권한**: `owner`만 `/account/mcp`에 들어간다. 루트 `/` 상세 메뉴에는 관리 패널이 없다. 관리자 MCP 호출 감사 로그는 `/admin/audit`(탭 `mcp`, `GET /api/admin/mcp/telemetry`)에 있고, 프로토타입이던 `/admin/mcp`·`/admin/webmcp`·`/account/webmcp`는 퇴역(404)하였다.
+- **`/account/mcp`**: 단일 정본 MCP 콘솔 페이지로 최상단 빠른 시작 가이드(2단계 진행 체크리스트 — ① OAuth 2.1 연결, ② 첫 `agent_plugin` 추출 완료), OAuth 2.1 부여 관리 카드(`#pref-mcp-oauth-grants-host` / `#pref-mcp-grants-card`, `GET`/`POST`/`DELETE /api/v1/me/oauth/grants` 조회 및 단건·클라이언트별·전체 폐기), 서버에 등록된 라이브 40종 `<domain>_<action>` MCP 도구(`tools/list`) 안내, Option A 전역 `"claire"` MCP 서버 연결 스니펫·`mcp_config.json` 내려받기(`#pref-mcp-download-mcp-config`), 공식 마켓플레이스 `fofwisdom/claire-agents`(`plugins/antigravity/claire/`, `plugins/claude/claire/`, `plugins/codex/claire/`) 빠른 설치 문구 및 가이드 링크, 그리고 `/reference` 대화형 API 레퍼런스 바로가기 링크를 제공한다.
 - **`GET /reference`**: Scalar 다중 문서 UI로, 비인증/`readonly` 사용자에게는 `v1`(`/openapi/v1.json`) 탭만, `owner`에게는 `account`(`/openapi/account.json`) 탭을, `admin`에게는 `admin`(`/openapi/admin.json`) 탭을 추가 노출한다. OAuth 2.1 `OAuth2` (`authorizationCode`, `S256` PKCE), `BearerAuth`, `SessionCookie` 인증 스키마를 선언한다.
 
 ---

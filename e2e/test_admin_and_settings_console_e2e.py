@@ -42,14 +42,14 @@ TEST_MASTER_KEY_HEX = "33" * 32
 BYOK_CANARY = "canary-console-e2e-key-4d5e6f708192a3b4"
 MODES = ("single", "network")
 
-ADMIN_SECTIONS: tuple[str, ...] = ("server", "federation", "accounts", "idp", "providers", "limits", "mcp", "webmcp")
+ADMIN_SECTIONS: tuple[str, ...] = ("server", "federation", "accounts", "idp", "providers", "limits", "audit")
 # The owner sections as (slug, path): the account pages are in /account/*, the knowledge base pages are in /settings/*.
 OWNER_SECTIONS: tuple[tuple[str, str], ...] = (
-    *((slug, f"/account/{slug}") for slug in ("profile", "security", "invites", "federation", "providers", "mcp", "webmcp")),
+    *((slug, f"/account/{slug}") for slug in ("profile", "security", "invites", "federation", "providers", "mcp")),
     *((slug, f"/settings/{slug}") for slug in ("kb", "reader", "feeds", "tags", "rules", "opml")),
 )
 MEMBER_OWNER_SECTIONS: tuple[tuple[str, str], ...] = OWNER_SECTIONS
-ADMIN_PROBE_PATHS: tuple[str, ...] = ("/admin", *(f"/admin/{slug}" for slug in ADMIN_SECTIONS), "/admin/tokens", "/admin/kb", "/admin/themes", "/moderation/oversight", "/moderation/themes", "/api/admin/mcp/telemetry")
+ADMIN_PROBE_PATHS: tuple[str, ...] = ("/admin", *(f"/admin/{slug}" for slug in ADMIN_SECTIONS), "/admin/mcp", "/admin/webmcp", "/admin/tokens", "/admin/kb", "/admin/themes", "/moderation/oversight", "/moderation/themes", "/api/admin/mcp/telemetry")
 
 
 @pytest.fixture(autouse=True)
@@ -184,6 +184,9 @@ def _assert_admin_sidebar(body: str, path: str) -> None:
     assert 'href="/settings/themes"' not in body, path
     assert 'href="/account/tokens"' not in body, path
     assert 'href="/admin/tokens"' not in body, path
+    assert 'href="/admin/mcp"' not in body, path
+    assert 'href="/admin/webmcp"' not in body, path
+    assert 'href="/account/webmcp"' not in body, path
 
 
 def _assert_moderation_sidebar(body: str, path: str, *, is_admin: bool) -> None:
@@ -294,6 +297,9 @@ def test_admin_console_navigation_across_all_sections(console_e2e, mode: str):
         f"/settings/kb/{env.admin_theme.number}",
         "/admin/kb",
         "/admin/themes",
+        "/admin/mcp",
+        "/admin/webmcp",
+        "/account/webmcp",
         "/account/tokens",
         "/admin/tokens",
         "/settings/tokens",
@@ -477,7 +483,7 @@ def test_single_mode_whoami_has_no_username_and_the_account_page_shows_it(consol
     for path, status in (("/admin", 302), ("/account", 302), ("/settings", 302)):
         resp = _get(env, path, env.admin)
         assert resp.status_code == status, path
-    for retired in ("/moderation", "/moderation/kb", "/moderation/oversight", "/moderation/themes", "/settings/themes", "/settings/kb/manage", "/admin/kb", "/admin/themes", "/account/tokens", "/admin/tokens", "/settings/tokens"):
+    for retired in ("/moderation", "/moderation/kb", "/moderation/oversight", "/moderation/themes", "/settings/themes", "/settings/kb/manage", "/admin/kb", "/admin/themes", "/admin/mcp", "/admin/webmcp", "/account/webmcp", "/account/tokens", "/admin/tokens", "/settings/tokens"):
         resp = _get(env, retired, env.admin)
         assert resp.status_code == 404, (retired, resp.status_code)
         assert "location" not in resp.headers, retired

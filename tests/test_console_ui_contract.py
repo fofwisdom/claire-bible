@@ -319,6 +319,9 @@ def test_all_console_html_routes_match_shell_contract_and_isolation(console_env)
         "/settings/themes",
         "/admin/kb",
         "/admin/themes",
+        "/admin/mcp",
+        "/admin/webmcp",
+        "/account/webmcp",
     ):
         r_retired = console_env.client.get(retired_path, headers=console_env.admin_owner, follow_redirects=False)
         assert r_retired.status_code == 404, retired_path

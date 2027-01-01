@@ -37,8 +37,6 @@ from .common import (
     json_error,
     not_found,
     open_db,
-    prototype_badge,
-    prototype_note,
     t_code,
     render_template,
     selectable_kb_nav_items,
@@ -192,7 +190,7 @@ SUPPORT_PIPELINE_SPEC = ConsoleSectionSpec(
 )
 SUPPORT_SPECS: tuple[ConsoleSectionSpec, ...] = (SUPPORT_BUNDLES_SPEC, SUPPORT_PIPELINE_SPEC)
 
-# The AI group of the account: who does the LLM jobs of the account (providers) and how AI agents connect (mcp, webmcp, tokens). The mcp and webmcp pages show their examples and their exposure for the selected knowledge base.
+# The AI group of the account: who does the LLM jobs of the account (providers) and how AI agents connect (mcp, agents). The mcp page shows its examples for the selected knowledge base.
 ACCOUNT_AI_SPECS: tuple[ConsoleSectionSpec, ...] = (
     ConsoleSectionSpec(
         slug="providers",
@@ -207,14 +205,6 @@ ACCOUNT_AI_SPECS: tuple[ConsoleSectionSpec, ...] = (
         area="account",
         group_id="ai",
         icon="puzzle",
-        theme_scoped=True,
-    ),
-    ConsoleSectionSpec(
-        slug="webmcp",
-        path="/account/webmcp",
-        area="account",
-        group_id="ai",
-        icon="graph",
         theme_scoped=True,
     ),
     ConsoleSectionSpec(
@@ -350,20 +340,6 @@ ADMIN_CONSOLE_GROUP_5_SPECS: tuple[ConsoleSectionSpec, ...] = (
         area="admin",
         group_id="admin_system",
         icon="shield",
-    ),
-    ConsoleSectionSpec(
-        slug="mcp",
-        path="/admin/mcp",
-        area="admin",
-        group_id="admin_system",
-        icon="pulse",
-    ),
-    ConsoleSectionSpec(
-        slug="webmcp",
-        path="/admin/webmcp",
-        area="admin",
-        group_id="admin_system",
-        icon="graph",
     ),
     ConsoleSectionSpec(
         slug="backups",
@@ -601,54 +577,6 @@ def _build_admin_section_body_and_extra(ctx: AccountsContext, slug: str, princip
 
         return admin_audit_body(ctx)
 
-    if slug == "mcp":
-        # The MCP call audit records are in /admin/audit (tab "mcp").
-        rbac_rows = (
-            f'<tr><td><code class="pref-mono">owner</code></td><td>{escape(t("console.admin.mcp.rbac_owner_design"))}</td><td>{escape(t("console.admin.mcp.rbac_owner_current"))}</td><td>{console_pill(t("console.admin.mcp.rbac_match"), tone="ok")}</td></tr>'
-            f'<tr><td><code class="pref-mono">write</code></td><td>{escape(t("console.admin.mcp.rbac_write_design"))}</td><td>{escape(t("console.admin.mcp.rbac_readonly_tools"))}</td><td>{console_pill(t("console.admin.mcp.rbac_review"), tone="warn")}</td></tr>'
-            f'<tr><td><code class="pref-mono">readonly</code></td><td>{escape(t("console.admin.mcp.rbac_readonly_design"))}</td><td>{escape(t("console.admin.mcp.rbac_readonly_tools"))}</td><td>{console_pill(t("console.admin.mcp.rbac_match"), tone="ok")}</td></tr>'
-            f'<tr><td><code class="pref-mono">anonymous</code></td><td>{escape(t("console.admin.mcp.rbac_anonymous_design"))}</td><td>{escape(t("console.admin.mcp.rbac_anonymous_current"))}</td><td>{console_pill(t("console.admin.mcp.rbac_stricter"), tone="neutral")}</td></tr>'
-        )
-        rbac_card = console_card(
-            escape(t("console.admin.mcp.rbac_title")),
-            prototype_note("admin-mcp-rbac-table", t("console.admin.mcp.rbac_note"))
-            + f'<p class="hint">{t_code("console.admin.mcp.rbac_hint", endpoint="/mcp")}</p>'
-            + console_table(
-                [t("console.admin.mcp.rbac_col_scope"), t("console.admin.mcp.rbac_col_design"), t("console.admin.mcp.rbac_col_current"), t("console.admin.mcp.rbac_col_result")],
-                rbac_rows,
-                tbody_id="pref-mcp-rbac-tbody",
-            ),
-            id="admin-mcp-rbac-card",
-            icon="compass",
-            badge_html=prototype_badge("admin-mcp-rbac-table", "static"),
-            actions_html=f'<a class="pref-btn" href="/reference" target="_blank" rel="noopener noreferrer">{escape(t("console.common.api_reference"))}</a>',
-            aria_label=t("console.admin.mcp.rbac_label"),
-        )
-        return rbac_card, {}
-
-    if slug == "webmcp":
-        # The server policy of WebMCP only. The account settings (exposure for each knowledge base, tools, confirmation) are in /account/webmcp.
-        webmcp_switch_row = (
-            '<div class="pref-row">'
-            '<div class="pref-row-label">'
-            f'<label for="admin-webmcp-enabled"><strong>{t_code("console.admin.webmcp.switch", api="document.modelContext")}</strong></label>'
-            f'<span>{t_code("console.admin.webmcp.switch_desc", header="Permissions-Policy: tools=()")}</span>'
-            "</div>"
-            f'<input id="admin-webmcp-enabled" type="checkbox" switch checked aria-label="{escape(t("console.admin.webmcp.switch_label"))}"/>'
-            "</div>"
-        )
-        webmcp_card = console_card(
-            t_code("console.admin.webmcp.title", header="Permissions-Policy"),
-            prototype_note("admin-webmcp-global-switch", t("console.admin.webmcp.note"))
-            + webmcp_switch_row
-            + f'<p class="hint" id="admin-webmcp-policy-hint">{t_code("console.admin.webmcp.state_hint", path="/account/webmcp")}</p>',
-            id="admin-webmcp-policy-card",
-            icon="graph",
-            badge_html=prototype_badge("admin-webmcp-global-switch", "client_only"),
-            aria_label=t("console.admin.webmcp.label"),
-        )
-        return webmcp_card, {}
-
     return (
         f'<div class="console-placeholder" data-area="admin" data-slug="{escape(slug)}">'
         f'<p class="console-desc">{t_code("console.admin.placeholder_path", path=f"/admin/{slug}")}</p>'
@@ -779,7 +707,7 @@ def _build_settings_account_section(
     owned_themes: list[KnowledgeBaseInfo],
     notice: str | None = None,
 ) -> SettingsSectionRender:
-    """The bodies of the ``/account/*`` sections other than ``mcp`` and ``webmcp``, and of ``/settings/kb`` and the owner moderation section (design P3-a).
+    """The bodies of the ``/account/*`` sections other than ``mcp``, and of ``/settings/kb`` and the owner moderation section (design P3-a).
 
     - Only existing APIs (C1): ``/api/me``, ``/api/me/password``, ``/api/auth/reauth``, ``/api/me/identities*``, ``/api/me/provider-keys*``, ``/api/invites``, ``/themes``.
     - A response for an account that is not the server administrator has no ``/admin/*`` link (invariant 3). Only the server administrator gets the ``/admin/providers`` link.

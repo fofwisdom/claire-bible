@@ -334,16 +334,18 @@ def test_e2e_reference_and_openapi_endpoints_in_live_app(tmp_path: Path) -> None
     assert "/openapi/account.json" in r_ref_admin.text
     assert "/openapi/admin.json" in r_ref_admin.text
 
-    # Console /account/mcp and /admin/mcp include /reference discoverability links.
+    # Console /account/mcp and admin console sidebar (/admin/audit) include /reference discoverability links; retired /admin/mcp returns 404.
     client.cookies.clear()
     r_mcp_owner = client.get("/account/mcp", headers={"Cookie": f"claire_session={alice_session}"})
     assert r_mcp_owner.status_code == 200
     assert 'href="/reference"' in r_mcp_owner.text
 
     client.cookies.clear()
-    r_mcp_admin = client.get("/admin/mcp", headers={"Cookie": f"claire_session={admin_session}"})
-    assert r_mcp_admin.status_code == 200
-    assert 'href="/reference"' in r_mcp_admin.text
+    r_audit_admin = client.get("/admin/audit", headers={"Cookie": f"claire_session={admin_session}"})
+    assert r_audit_admin.status_code == 200
+    assert 'href="/reference"' in r_audit_admin.text
+    client.cookies.clear()
+    assert client.get("/admin/mcp", headers={"Cookie": f"claire_session={admin_session}"}).status_code == 404
     assert security.ROUTE_POLICY[("GET", "/reference")].access == "read"
 
 

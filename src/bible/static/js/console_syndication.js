@@ -1,4 +1,4 @@
-/* Claire Settings Console controller for /settings/{reader,feeds,tags,rules,opml} and /account/{mcp,webmcp}.
+/* Claire Settings Console controller for /settings/{reader,feeds,tags,rules,opml} and /account/mcp.
  *
  * Ported from the legacy syndication_preferences.html panels (design P3-b). Each page holds one panel.
  * State is isolated per account and per theme: localStorage key "claire_synd_prefs_v2:<claire-storage-key>:t<theme ref>".
@@ -105,10 +105,9 @@
       includeCanonicalShareLink: true,
       quoteTemplate: "📌 {{title}} — {{url}} {{hashtags}}"
     },
-    mcpPolicy: { writeScope: "none", proposedTools: {} },
-    webmcpPolicy: { enabled: true, registration: "imperative", confirm: "write", showAgentActivity: true }
+    mcpPolicy: { writeScope: "none", proposedTools: {} }
   };
-  var NESTED = ["tagPolicy", "outboundPolicy", "mcpPolicy", "webmcpPolicy"];
+  var NESTED = ["tagPolicy", "outboundPolicy", "mcpPolicy"];
 
   function mergePrefs(parsed) {
     var merged = Object.assign(clone(DEFAULT_PREFS), parsed || {});
@@ -855,260 +854,13 @@
     });
   }
 
-  /* ── webmcp (per-theme exposure, registration, confirmation, tool table, simulator) ── */
-
-  /* tab: client | kb | any. kind: read | ui | write | publish. untrusted: returns third-party content (untrustedContentHint). */
-  var WEBMCP_TOOLS = [
-    { name: "synd_get_view", title: "현재 화면 상태", tab: "any", kind: "read", desc: "현재 탭 · 테마 · 목록 스타일 · 선택 항목", input: {}, example: {} },
-    { name: "kb_list_items", title: "스트림 항목 목록", tab: "kb", kind: "read", untrusted: true, desc: "현재 스트림에 보이는 항목 (필터 · 정렬 반영)", input: { stream: { type: "string", enum: ["all", "unread", "starred", "linked"] }, limit: { type: "integer", maximum: 50 } }, example: { stream: "unread", limit: 10 } },
-    { name: "kb_get_item", title: "항목 읽기", tab: "kb", kind: "read", untrusted: true, desc: "항목 1건의 수집 원문 · 수집 태그 · 적재 상태", input: { item_id: { type: "string" } }, required: ["item_id"], example: { item_id: "i0-3" } },
-    { name: "client_read_timeline", title: "타임라인 읽기", tab: "client", kind: "read", untrusted: true, desc: "열린 컬럼의 게시물 (CW · 필터 적용 결과 그대로)", input: { column: { type: "string", enum: ["home", "notifications", "local", "federated", "list"] }, limit: { type: "integer", maximum: 40 } }, example: { column: "home", limit: 5 } },
-    { name: "client_search", title: "연결 서버 검색", tab: "client", kind: "read", untrusted: true, desc: "연결 서버 검색 (계정 · 해시태그 · 게시물)", input: { q: { type: "string" }, type: { type: "string", enum: ["accounts", "hashtags", "statuses"] } }, required: ["q"], example: { q: "#ActivityPub", type: "statuses" } },
-    { name: "synd_set_view", title: "화면 전환", tab: "any", kind: "ui", desc: "탭 · 목록 스타일 · 분할 구조 전환", input: { tab: { type: "string", enum: ["client", "kb"] }, list_style: { type: "string", enum: ["list", "compact", "card", "roomy"] } }, example: { tab: "kb", list_style: "roomy" } },
-    { name: "synd_open_item", title: "리더에 열기", tab: "any", kind: "ui", desc: "항목 · 게시물을 리더에 열기", input: { id: { type: "string" } }, required: ["id"], example: { id: "p0-12" } },
-    { name: "client_compose_draft", title: "새 글 초안 채우기", tab: "client", kind: "ui", desc: "새 글 대화상자를 채움 (전송은 사용자가 직접)", input: { text: { type: "string" }, spoiler_text: { type: "string" }, visibility: { type: "string", enum: ["public", "unlisted", "private", "direct"] } }, required: ["text"], example: { text: "Mastodon 5.0 인용 정책 정리 #ActivityPub", visibility: "unlisted" } },
-    { name: "kb_ingest_item", title: "프로젝트 적재로 전달", tab: "kb", kind: "write", desc: "항목을 프로젝트 적재로 전달 (초점 지정)", input: { item_id: { type: "string" }, focus: { type: "string" } }, required: ["item_id"], example: { item_id: "i0-3", focus: "SQLite WAL 모드 변경점" } },
-    { name: "kb_subscribe", title: "수집 대상 추가", tab: "kb", kind: "write", desc: "수집 대상 추가 (AP · AT는 경유 계정 필수)", input: { url: { type: "string" }, folder: { type: "string" }, via_account: { type: "string" } }, required: ["url"], example: { url: "https://lwn.net/headlines/rss", folder: "엔지니어링 블로그" } },
-    { name: "client_interact", title: "게시물 상호작용", tab: "client", kind: "write", external: true, desc: "좋아요 · 북마크 · 부스트 (연결 계정으로 서버 반영)", input: { status_id: { type: "string" }, action: { type: "string", enum: ["favourite", "bookmark", "reblog"] } }, required: ["status_id", "action"], example: { status_id: "p0-12", action: "bookmark" } },
-    { name: "kb_publish", title: "발행 대화상자 열기", tab: "kb", kind: "publish", external: true, desc: "부스트 · 인용 · 적재 발행 (발행 대화상자에서 미리보기 확인 후 전송)", input: { item_id: { type: "string" }, mode: { type: "string", enum: ["boost", "quote", "ingested_publish"] }, accounts: { type: "array", items: { type: "string" } } }, required: ["item_id", "mode"], example: { item_id: "i0-3", mode: "quote", accounts: ["acc0-ap"] } }
-  ];
-
-  function webmcpState() {
-    if (!custom.webmcp) custom.webmcp = {};
-    return custom.webmcp;
-  }
-  function webmcpExposed() {
-    var st = webmcpState();
-    return st.exposed !== undefined ? st.exposed : true;
-  }
-  function webmcpToolBlocked(t) {
-    if (t.external && !THEME.isPublic) return "비공개 테마";
-    if (t.kind === "publish" && !getThemeAccounts().some(function (a) { return a.canPublish; })) return "발행 계정 없음";
-    return "";
-  }
-  function webmcpToolOn(t) {
-    if (webmcpToolBlocked(t)) return false;
-    var st = webmcpState().tools || {};
-    return st[t.name] !== undefined ? st[t.name] : t.kind !== "publish";
-  }
-  function webmcpNeedsConfirm(t) {
-    var mode = prefs.webmcpPolicy.confirm;
-    if (t.kind === "publish" || t.kind === "write") return true;
-    if (mode === "all") return true;
-    return mode === "ui_and_write" && t.kind === "ui";
-  }
-  function webmcpAnnotations(t) {
-    var a = { readOnlyHint: t.kind === "read" };
-    if (t.kind === "write" || t.kind === "publish") a.consequentialHint = true;
-    if (t.untrusted) a.untrustedContentHint = true;
-    return a;
-  }
-  function webmcpKindLabel(kind) { return { read: "읽기", ui: "화면 조작", write: "쓰기", publish: "외부 발행" }[kind] || kind; }
-  function webmcpKindPill(kind) { return { read: "pref-pill-mcp", ui: "pref-pill-at", write: "pref-pill-web", publish: "pref-pill-warn" }[kind] || ""; }
-  function webmcpTabLabel(tab) { return { any: "두 탭", client: "연합 클라이언트", kb: "지식베이스" }[tab] || tab; }
-  function webmcpSchema(t) {
-    var schema = { type: "object", properties: t.input || {} };
-    if (t.required) schema.required = t.required;
-    return schema;
-  }
-
-  function webmcpRegistrationCode(t) {
-    var confirm = webmcpNeedsConfirm(t);
-    var indent = function (s) { return s.replace(/\n/g, "\n  "); };
-    var lines = [
-      "const mc = document.modelContext ?? navigator.modelContext;  // 사양 · 이전 초안 이름",
-      "const registration = new AbortController();               // 테마 전환 · 비활성화 시 abort()",
-      "",
-      "await mc.registerTool({",
-      "  name: " + JSON.stringify(t.name) + ",",
-      "  title: " + JSON.stringify(t.title) + ",",
-      "  description: " + JSON.stringify(t.desc) + ",",
-      "  inputSchema: " + indent(JSON.stringify(webmcpSchema(t), null, 2)) + ",",
-      "  annotations: " + JSON.stringify(webmcpAnnotations(t)).replace(/"(\w+)":/g, "$1: ").replace(/,/g, ", ") + ",",
-      "  async execute(input, { signal }) {"
-    ];
-    if (confirm) {
-      lines.push(
-        "    const ok = await claireConfirm(" + JSON.stringify(t.name) + ", input, { signal });  // 페이지 자체 확인 창",
-        "    if (!ok) return { ok: false, error: \"user_denied\" };"
-      );
-    }
-    lines.push(
-      "    return SyndicationTools." + t.name + "(input, { signal });  // JSON 직렬화 가능한 값",
-      "  }",
-      "}, { signal: registration.signal });"
-    );
-    if (prefs.webmcpPolicy.registration === "both" && t.name === "kb_subscribe") {
-      lines.push("", "<!-- 선언형 (explainer 제안, 사양 외) -->",
-        "<form id=\"subscribe-form\" toolname=\"kb_subscribe\"",
-        "      tooldescription=\"수집 대상 추가 (AP · AT는 경유 계정 필수)\">",
-        "  <input name=\"url\" toolparamdescription=\"피드 URL 또는 @계정\">");
-    }
-    return lines.join("\n");
-  }
-
-  function webmcpSimResult(t, input) {
-    switch (t.name) {
-      case "synd_get_view": return { theme: THEME_REF, tab: prefs.appTab, list_style: prefs.listStyle, layout: prefs.layoutMode, selected: null };
-      case "kb_list_items": return { items: [{ id: "i0-3", title: "SQLite 3.51 Release", unread: true, linked: false }], truncated: false };
-      case "kb_get_item": return { id: input.item_id, source_tags: ["#SQLite", "#Release"], linked_doc_id: null };
-      case "client_read_timeline": return { column: input.column || "home", statuses: [{ id: "p0-12", account: "@w3c@w3c.social", spoiler_text: "", text: "…" }] };
-      case "client_search": return { statuses: 3, accounts: 0, hashtags: 1 };
-      case "synd_set_view": return { applied: input };
-      case "synd_open_item": return { opened: input.id };
-      case "client_compose_draft": return { compose_dialog: "opened", sent: false, note: "전송은 사용자가 직접 누릅니다" };
-      case "kb_ingest_item": return { ok: true, forwarded: input.item_id, focus: input.focus || "", queue: "project_ingest" };
-      case "kb_subscribe": return { ok: true, target_id: "f_agent_1", folder: input.folder || "기본 폴더" };
-      case "client_interact": return { ok: true, status_id: input.status_id, action: input.action, server: "social.example.com" };
-      case "kb_publish": return { ok: true, dialog: "publish", mode: input.mode, accounts: input.accounts || [], note: "전송은 발행 대화상자에서 사용자가 누릅니다" };
-      default: return {};
-    }
-  }
-
-  function renderWebMcpPanel() {
-    var hasDoc = "modelContext" in document;
-    var hasNav = typeof navigator !== "undefined" && "modelContext" in navigator;
-    var enabled = !!prefs.webmcpPolicy.enabled;
-    var exposed = webmcpExposed();
-    var support = byId("pref-webmcp-support");
-    support.dataset.tone = hasDoc || hasNav ? "ok" : "";
-    var insecure = window.isSecureContext ? "" : " 이 페이지는 보안 컨텍스트(HTTPS)가 아니어서 지원 브라우저에서도 API가 노출되지 않습니다.";
-    support.innerHTML = hasDoc
-      ? "<span data-icon='check-circle'></span> 이 브라우저에서 <code>document.modelContext</code>(사양 이름)를 감지했습니다." + insecure
-      : (hasNav
-        ? "<span data-icon='check-circle'></span> 이 브라우저는 이전 초안 이름인 <code>navigator.modelContext</code>를 제공합니다. 등록 코드는 두 이름을 모두 시도합니다." + insecure
-        : "<span data-icon='circle'></span> 이 브라우저는 <code>document.modelContext</code>를 제공하지 않습니다. 설정은 저장되며, WebMCP를 지원하는 브라우저에서 <code>/syndication</code>을 열면 적용됩니다." + insecure);
-
-    byId("pref-webmcp-enabled").checked = enabled;
-    byId("pref-webmcp-exposed").checked = exposed;
-    byId("pref-webmcp-exposed").disabled = !enabled;
-    byId("pref-webmcp-exposed-desc").innerHTML = THEME.isPublic
-      ? "테마를 바꾸면 이전 등록 신호를 <code>abort()</code>하고 새 테마의 도구를 다시 등록합니다."
-      : "<span data-icon='lock'></span> 비공개 테마: 조회 · 화면 조작 · 내부 적재 도구만 등록되고, 외부 서버에 반영되는 도구(상호작용 · 발행)는 등록되지 않습니다.";
-    byId("pref-webmcp-mode").value = prefs.webmcpPolicy.registration === "both" ? "both" : "imperative";
-    byId("pref-webmcp-confirm").value = prefs.webmcpPolicy.confirm;
-    byId("pref-webmcp-activity").checked = !!prefs.webmcpPolicy.showAgentActivity;
-
-    var live = enabled && exposed;
-    byId("pref-webmcp-tools-tbody").innerHTML = WEBMCP_TOOLS.map(function (t) {
-      var blocked = webmcpToolBlocked(t);
-      var on = webmcpToolOn(t);
-      var lockedConfirm = t.kind === "publish" || t.kind === "write";
-      var ann = webmcpAnnotations(t);
-      var hints = Object.keys(ann).filter(function (k) { return ann[k]; }).map(function (k) { return k.replace("Hint", ""); }).join(" · ") || "—";
-      return '<tr data-off="' + (on && live ? "false" : "true") + '">'
-        + '<td><input type="checkbox" switch data-webmcp-tool="' + escapeHtml(t.name) + '" ' + (on ? "checked" : "") + " " + (blocked || !live ? "disabled" : "") + ' aria-label="' + escapeHtml(t.name) + ' 등록"/></td>'
-        + '<td><code class="pref-mono">' + escapeHtml(t.name) + '</code><br/><span style="color:var(--muted);font-size:11px">' + escapeHtml(t.title) + "</span>" + (blocked ? '<br/><span style="color:var(--muted);font-size:11px"><span data-icon="block"></span> ' + escapeHtml(blocked) + "</span>" : "") + "</td>"
-        + '<td style="font-size:12px;white-space:nowrap">' + webmcpTabLabel(t.tab) + "</td>"
-        + '<td><span class="pref-pill ' + webmcpKindPill(t.kind) + '">' + webmcpKindLabel(t.kind) + "</span></td>"
-        + '<td class="pref-mono">' + escapeHtml(hints) + "</td>"
-        + '<td style="font-size:12px;white-space:nowrap">' + (webmcpNeedsConfirm(t) ? (lockedConfirm ? "<span data-icon='lock'></span> 항상" : "<span data-icon='alert'></span> 확인") : "—") + "</td>"
-        + '<td style="font-size:12px">' + escapeHtml(t.desc) + "</td></tr>";
-    }).join("");
-
-    var sel = byId("pref-webmcp-sim-tool");
-    var prev = sel.value || "kb_ingest_item";
-    sel.innerHTML = WEBMCP_TOOLS.map(function (t) { return '<option value="' + escapeHtml(t.name) + '" ' + (t.name === prev ? "selected" : "") + ">" + escapeHtml(t.name) + " — " + webmcpKindLabel(t.kind) + "</option>"; }).join("");
-    renderWebMcpSimTool(false);
-  }
-
-  function currentSimTool() {
-    var name = byId("pref-webmcp-sim-tool").value;
-    return WEBMCP_TOOLS.find(function (t) { return t.name === name; }) || WEBMCP_TOOLS[0];
-  }
-
-  function renderWebMcpSimTool(resetInput) {
-    var t = currentSimTool();
-    byId("pref-webmcp-code").textContent = webmcpRegistrationCode(t);
-    var input = byId("pref-webmcp-sim-input");
-    if (resetInput || !input.value || input.dataset.tool !== t.name) {
-      input.value = JSON.stringify(t.example || {}, null, 2);
-      input.dataset.tool = t.name;
-      byId("pref-webmcp-sim-output").replaceChildren();
-    }
-  }
-
-  function simBlock(label, obj, isError) {
-    return '<span style="font-size:12px;font-weight:700;' + (isError ? "color:#cf222e" : "") + '">' + escapeHtml(label) + '</span><pre class="pref-code">' + escapeHtml(typeof obj === "string" ? obj : JSON.stringify(obj, null, 2)) + "</pre>";
-  }
-  function setSimOutput(html) { byId("pref-webmcp-sim-output").innerHTML = html; }
-
-  function runWebMcpSimulation() {
-    var t = currentSimTool();
-    var input;
-    try {
-      input = JSON.parse(byId("pref-webmcp-sim-input").value || "{}");
-    } catch (_e) {
-      setSimOutput(simBlock("입력 JSON 파싱 실패", { error: "invalid JSON" }, true));
-      return;
-    }
-    if (!prefs.webmcpPolicy.enabled || !webmcpExposed() || !webmcpToolOn(t)) {
-      var why = !prefs.webmcpPolicy.enabled || !webmcpExposed() ? "WebMCP 비활성" : (webmcpToolBlocked(t) || "등록 해제된 도구");
-      setSimOutput(simBlock("getTools()에 없음 → 에이전트가 호출할 수 없음", { reason: why }, true));
-      return;
-    }
-    var missing = (t.required || []).filter(function (k) { return input[k] === undefined || input[k] === ""; });
-    if (missing.length) {
-      setSimOutput(simBlock("도구가 입력 오류를 JSON으로 반환", { ok: false, error: "invalid_input", missing: missing }, true));
-      return;
-    }
-    if (!webmcpNeedsConfirm(t)) {
-      setSimOutput(simBlock("execute() 결과 → JSON 문자열로 에이전트에 전달", webmcpSimResult(t, input)));
-      return;
-    }
-    setSimOutput('<div class="pref-confirm" role="alertdialog" aria-label="에이전트 요청 확인">'
-      + '<div><span data-icon="graph"></span> <b>브라우저 에이전트</b>가 <code class="pref-mono">' + escapeHtml(t.name) + "</code> (" + escapeHtml(t.title) + ") 실행을 요청합니다.</div>"
-      + '<pre class="pref-code" style="max-height:120px">' + escapeHtml(JSON.stringify(input, null, 2)) + "</pre>"
-      + (t.external ? '<div style="font-size:12px;color:var(--muted)">연결 계정으로 외부 서버에 반영됩니다.</div>' : "")
-      + '<div style="font-size:12px;color:var(--muted)">이 창은 페이지가 직접 띄웁니다. 에이전트가 호출을 취소하면 <code>signal</code>이 abort되어 창이 닫힙니다.</div>'
-      + '<div class="pref-confirm-actions"><button type="button" class="pref-btn" data-sim-answer="deny">거부</button><button type="button" class="pref-btn pref-btn-accent" data-sim-answer="allow">허용</button></div>'
-      + "</div>");
-    document.querySelectorAll("[data-sim-answer]").forEach(function (btn) {
-      btn.addEventListener("click", function () {
-        if (btn.getAttribute("data-sim-answer") === "allow") {
-          setSimOutput(simBlock("사용자 허용 → execute() 결과", webmcpSimResult(t, input)));
-        } else {
-          setSimOutput(simBlock("사용자 거부 → execute() 결과", { ok: false, error: "user_denied" }, true));
-        }
-      });
-    });
-  }
-
-  function initWebMcp() {
-    renderWebMcpPanel();
-    var pol = function (id, fn) {
-      onChange(id, function (el) { fn(el); savePrefs(); renderWebMcpPanel(); });
-    };
-    pol("pref-webmcp-enabled", function (el) { prefs.webmcpPolicy.enabled = el.checked; });
-    pol("pref-webmcp-mode", function (el) { prefs.webmcpPolicy.registration = el.value; });
-    pol("pref-webmcp-confirm", function (el) { prefs.webmcpPolicy.confirm = el.value; });
-    pol("pref-webmcp-activity", function (el) { prefs.webmcpPolicy.showAgentActivity = el.checked; });
-    onChange("pref-webmcp-exposed", function (el) {
-      webmcpState().exposed = el.checked;
-      if (persist()) showToast(el.checked ? "이 테마에서 WebMCP 도구를 등록합니다" : "이 테마의 WebMCP 도구 등록을 중단했습니다");
-      renderWebMcpPanel();
-    });
-    byId("panel-webmcp").addEventListener("change", function (e) {
-      var name = e.target.getAttribute && e.target.getAttribute("data-webmcp-tool");
-      if (!name) return;
-      var st = webmcpState();
-      st.tools = Object.assign({}, st.tools || {});
-      st.tools[name] = e.target.checked;
-      if (persist()) showToast("WebMCP 도구 " + name + " " + (e.target.checked ? "등록" : "등록 해제"));
-      renderWebMcpPanel();
-    });
-    onChange("pref-webmcp-sim-tool", function () { renderWebMcpSimTool(true); });
-    byId("btn-webmcp-sim-run").addEventListener("click", runWebMcpSimulation);
-  }
-
   var INIT = {
     reader: initReader,
     feeds: initFeeds,
     tags: initTags,
     rules: initRules,
     opml: initOpml,
-    mcp: initMcp,
-    webmcp: initWebMcp
+    mcp: initMcp
   };
   if (!INIT[SECTION]) throw new Error("unknown settings syndication section: " + SECTION);
   INIT[SECTION]();

@@ -26,6 +26,8 @@ Before this design, management screens were in many places: a preferences page o
 
 D2 changed after implementation: the inline drawer panels on the root page were removed. Now the console is the only place for providers, limits, themes, and tokens. Reason: one place for each control.
 
+D6 changed after implementation: `/account/mcp` is the single canonical MCP console page for both members and administrators; server-side MCP call audit records live in `/admin/audit` (tab `mcp`, `GET /api/admin/mcp/telemetry`), and the agent plugin catalog lives in `/admin/plugins` (tab `agent_plugin`). The static/client-only prototype pages `/admin/mcp`, `/admin/webmcp`, and `/account/webmcp` were retired (404), along with pre-release legacy compatibility redirects (D4).
+
 ## Invariants
 
 1. **Stealth 404.** A caller that is not the administrator gets 404 on every administrator path, before any redirect. Never 403 (B1, N5).

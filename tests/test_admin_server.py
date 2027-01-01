@@ -120,10 +120,11 @@ def test_admin_server_renders_inside_console_shell(settings: Settings) -> None:
             "/admin/providers",
             "/admin/limits",
             "/admin/audit",
-            "/admin/mcp",
         ):
             assert f'href="{path}"' in sidebar
         assert 'href="/admin/tokens"' not in sidebar
+        assert 'href="/admin/mcp"' not in sidebar
+        assert 'href="/admin/webmcp"' not in sidebar
         for mod_path in ("/moderation/kb", "/moderation/oversight", "/moderation/themes"):
             assert f'href="{mod_path}"' not in sidebar
         assert 'id="moderationlinkbtn"' not in body

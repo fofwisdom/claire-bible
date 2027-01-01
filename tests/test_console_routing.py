@@ -35,8 +35,6 @@ NEW_ADMIN_PATHS: tuple[str, ...] = (
     "/admin/providers",
     "/admin/limits",
     "/admin/audit",
-    "/admin/mcp",
-    "/admin/webmcp",
     "/api/admin/mcp/telemetry",
     "/admin/federation",
 )
@@ -54,7 +52,6 @@ ALL_SETTINGS_SECTION_PATHS: tuple[str, ...] = (
     "/settings/rules",
     "/settings/opml",
     "/account/mcp",
-    "/account/webmcp",
     "/account/agents",
 )
 
@@ -232,6 +229,9 @@ def test_index_redirects_and_retired_routes_return_404(console_env):
         f"/settings/kb/{console_env.admin_extra.number}",
         "/admin/kb",
         "/admin/themes",
+        "/admin/mcp",
+        "/admin/webmcp",
+        "/account/webmcp",
         "/account/tokens",
         "/admin/tokens",
         "/settings/tokens",
@@ -277,7 +277,7 @@ def test_retired_settings_account_redirects_return_404(console_env):
 
 
 def test_sidebar_groups_put_the_account_pages_before_the_knowledge_base_pages(console_env):
-    """The sidebar has the two account groups (workspace, ai) first, then the groups of ``/settings/*``; the AI group has the provider, MCP, and WebMCP pages."""
+    """The sidebar has the two account groups (workspace, ai) first, then the groups of ``/settings/*``; the AI group has the provider, MCP, and agents pages."""
     import re
 
     _set_mode(console_env.db_file, "network")
@@ -287,7 +287,7 @@ def test_sidebar_groups_put_the_account_pages_before_the_knowledge_base_pages(co
     groups = {m.group(1): re.findall(r'href="([^"?]+)', m.group(2)) for m in re.finditer(r'data-nav-group="([a-z_]+)">(.*?)</ul>', sidebar, re.S)}
     assert groups["workspace"] == ["/account/profile", "/account/security", "/account/invites", "/account/federation", "/account/telegram", "/account/notifications", "/account/backups"]
     assert groups["support"] == ["/support/bundles", "/support/pipeline"]
-    assert groups["ai"] == ["/account/providers", "/account/mcp", "/account/webmcp", "/account/agents"]
+    assert groups["ai"] == ["/account/providers", "/account/mcp", "/account/agents"]
     assert groups["kb"] == ["/settings/kb"] and groups["syndication"][0] == "/settings/reader" and len(groups["syndication"]) == 5
     assert 'data-active-area="account"' in html and 'data-nav-section="providers" aria-current="page"' in html
 
@@ -358,11 +358,13 @@ def test_unified_sidebar_and_strict_server_side_admin_dom_stripping(console_env)
         assert 'id="moderationlinkbtn"' not in html, path
 
     # Admin response separates /settings/* & /admin/* console sidebar from retired /moderation/* links and embeds oversight/themes in /syndication.
-    for path in ("/settings/reader", "/admin/providers", "/admin/limits", "/admin/mcp"):
+    for path in ("/settings/reader", "/admin/providers", "/admin/limits", "/admin/audit"):
         admin_resp = client.get(path, headers=console_env.admin_owner)
         assert admin_resp.status_code == 200, path
         sidebar = admin_resp.text.split('<nav class="console-sidebar"', 1)[1].split("</nav>", 1)[0]
         assert 'href="/account/profile"' in sidebar
+        assert 'href="/account/mcp"' in sidebar
+        assert 'href="/account/webmcp"' not in sidebar
         assert 'href="/settings/feeds"' in sidebar
         assert 'href="/admin/server"' in sidebar
         assert 'href="/admin/accounts"' in sidebar
@@ -371,8 +373,8 @@ def test_unified_sidebar_and_strict_server_side_admin_dom_stripping(console_env)
         assert 'href="/admin/limits"' in sidebar
         assert 'href="/admin/tokens"' not in sidebar
         assert 'href="/admin/audit"' in sidebar
-        assert 'href="/admin/mcp"' in sidebar
-        assert 'href="/admin/webmcp"' in sidebar
+        assert 'href="/admin/mcp"' not in sidebar
+        assert 'href="/admin/webmcp"' not in sidebar
         assert 'href="/moderation/kb"' not in sidebar
         assert 'href="/moderation/oversight"' not in sidebar
         assert 'href="/moderation/themes"' not in sidebar
@@ -500,7 +502,7 @@ def test_admin_audit_page_shows_admin_audit_rows_and_the_mcp_tab(console_env):
     assert 'id="pref-mcp-audit-tbody"' in tabs
 
 
-def test_all_eight_admin_sections_render_unified_shell_and_preserve_member_theme_privacy(console_env):
+def test_all_six_core_admin_sections_render_unified_shell_and_preserve_member_theme_privacy(console_env):
     _set_mode(console_env.db_file, "network")
     client = console_env.client
 
@@ -511,8 +513,6 @@ def test_all_eight_admin_sections_render_unified_shell_and_preserve_member_theme
         "providers": ("admin", "/admin/providers", 'id="admin-providers-host"', 'data-admin-panel-host="providers"'),
         "limits": ("admin", "/admin/limits", 'id="admin-limits-host"', 'data-admin-panel-host="limits"'),
         "audit": ("admin", "/admin/audit", 'id="admin-audit-actions-tbody"', 'id="pref-mcp-audit-tbody"'),
-        "mcp": ("admin", "/admin/mcp", 'id="pref-mcp-rbac-tbody"', 'id="admin-mcp-rbac-card"'),
-        "webmcp": ("admin", "/admin/webmcp", 'id="admin-webmcp-policy-card"', 'id="admin-webmcp-enabled"'),
     }
 
     for slug, (area, path, anchor_a, anchor_b) in expected_anchors.items():
@@ -526,15 +526,10 @@ def test_all_eight_admin_sections_render_unified_shell_and_preserve_member_theme
         assert '<script src="/static/js/console_admin.js" defer></script>' in body, path
         assert anchor_a in body, (path, anchor_a)
         assert anchor_b in body, (path, anchor_b)
-        if slug == "mcp":
-            # The WebMCP server policy is on /admin/webmcp only. The MCP call audit records are on /admin/audit only.
-            assert "admin-webmcp" not in body
-            assert "pref-mcp-audit-tbody" not in body
-            # The support bundles of the server are on /support/bundles (one page for all bundles).
-            assert "data-support-bundle-form" not in body
-        if slug == "webmcp":
-            # The page has only the server policy. The account settings of WebMCP (id pref-webmcp-*) are on /account/webmcp.
-            assert "pref-webmcp-" not in body and "/account/webmcp" in body
+
+    # Retired prototype MCP/WebMCP console paths return 404.
+    for retired in ("/admin/mcp", "/admin/webmcp", "/account/webmcp"):
+        assert client.get(retired, headers=console_env.admin_owner, follow_redirects=False).status_code == 404, retired
 
     # Oversight and themes panels now embed inside /syndication for admins only (D5/K5 privacy preserved).
     synd_admin = client.get("/syndication", headers=console_env.admin_owner)
@@ -547,8 +542,6 @@ def test_all_eight_admin_sections_render_unified_shell_and_preserve_member_theme
 
 ADMIN_PROTOTYPE_MARKERS: dict[str, tuple[tuple[str, str], ...]] = {
     "/admin/accounts": (("admin-accounts-byok-switch", "prototype"), ("admin-accounts-isolation-table", "static")),
-    "/admin/mcp": (("admin-mcp-rbac-table", "static"),),
-    "/admin/webmcp": (("admin-webmcp-global-switch", "client_only"),),
 }
 
 

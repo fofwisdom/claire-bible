@@ -20,7 +20,6 @@ const SETTINGS_ROUTES = [
   '/settings/reader',
   '/settings/feeds',
   '/account/mcp',
-  '/account/webmcp',
   '/account/agents',
 ];
 
@@ -33,8 +32,6 @@ const ADMIN_ROUTES = [
   '/admin/limits',
   '/admin/plugins',
   '/admin/audit',
-  '/admin/mcp',
-  '/admin/webmcp',
   '/admin/backups',
   '/admin/storage',
   '/admin/graph',
