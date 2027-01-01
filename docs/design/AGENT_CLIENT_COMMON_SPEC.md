@@ -1,7 +1,7 @@
-# Agent Client Common Specification (`claire` Plugin, `v0.0.27`)
+# Agent Client Common Specification (`claire` Plugin, `agent_plugins/`)
 
 - **Document Identifier**: `SPEC-AGENT-CLIENT-COMMON-20261122`
-- **Status**: Active Specification (`fofwisdom/claire-agents` `v0.0.27`) -> Implemented behavior in [`API_AND_MCP_GUIDE.md`](../implementation/API_AND_MCP_GUIDE.md) Section 3.4, [`EXTERNAL_ACCESS.md`](../implementation/EXTERNAL_ACCESS.md), [`EXTRACTION.md`](../implementation/EXTRACTION.md) Section 9, [`GLOSSARY.md`](../implementation/GLOSSARY.md), and [`INGESTION.md`](../implementation/INGESTION.md)
+- **Status**: Active Specification (`fofwisdom/claire-agents`, version in `agent_plugins/marketplace.toml`) -> Implemented behavior in [`API_AND_MCP_GUIDE.md`](../implementation/API_AND_MCP_GUIDE.md) Section 3.4, [`EXTERNAL_ACCESS.md`](../implementation/EXTERNAL_ACCESS.md), [`EXTRACTION.md`](../implementation/EXTRACTION.md) Section 9, [`GLOSSARY.md`](../implementation/GLOSSARY.md), and [`INGESTION.md`](../implementation/INGESTION.md)
 - **Date**: 2026-11-22 (updated 2026-11-25 for `v0.0.14` unified `claire` + subcommand UX, ChatGPT/Codex target, and revision-only `0.0.<n>` versioning; updated 2026-12-07 for `v0.0.16` 19-tool MCP alignment; updated 2026-12-09 for `v0.0.17` Codex plugin-only install, see [`CHATGPT_AGENT_CLIENT_DESIGN.md`](CHATGPT_AGENT_CLIENT_DESIGN.md) Section 3.1; `v0.0.18` Codex display name and brand icons, Section 3.2; `v0.0.19` Codex model name rule, Section 3.3; `v0.0.20` Silvercord link in the report after an ingest, and Claude working with an MCP server of any name, [`CLAUDE_AGENT_CLIENT_DESIGN.md`](CLAUDE_AGENT_CLIENT_DESIGN.md) Section 13; updated 2026-12-11 for `v0.0.21` extraction schema `agent-extract-v2`, made from the API-path schema, see [`EXTRACTION_PATH_PARITY_DESIGN.md`](EXTRACTION_PATH_PARITY_DESIGN.md) Section 11.1 `PO1`; updated 2026-12-11 for `v0.0.22` judgement answers with `agent-extract-v3`, the same design Section 9.3 `J-A`; updated 2026-12-17 for `v0.0.24` 1-source-1-document / no client-side pre-merge rule in `ingest` skill, `AGENTS.md` rules, and `extract_stage` contract; updated 2026-12-17 for `v0.0.25` blocking server HTTP ingest API calls, banning `extract_stage(text=...)` substitution for failed `extract_stage(url=...)` URLs, enforcing sequential per-KB extraction to prevent parallel judgement drift, and enforcing full API-path `render_detail_prompt` parity; updated 2026-12-17 for `v0.0.26` Claude plugin `displayName` ("Claire Bible") and 512x512 PNG brand icon, [`CLAUDE_AGENT_CLIENT_DESIGN.md`](CLAUDE_AGENT_CLIENT_DESIGN.md) Section 14; updated 2026-12-23 for `v0.0.27` `extract_spec` workflow/limit/lease/recovery unification, client template deduplication, `extract_release` tool, and same-account `force=True` lease takeover, [`AGENT_EXTRACTION_WORKFLOW_AND_LEASE_RECOVERY_DESIGN.md`](AGENT_EXTRACTION_WORKFLOW_AND_LEASE_RECOVERY_DESIGN.md))
 - **Related Documents**:
   - [`CLAUDE_AGENT_CLIENT_DESIGN.md`](CLAUDE_AGENT_CLIENT_DESIGN.md) (empirical lessons `T1`–`T26` and owner decisions `CD1`–`CD4`)
@@ -11,13 +11,13 @@
   - [`PRINCIPLES.md`](../PRINCIPLES.md) (`A1`–`A4`, `B1`–`B4`, `C1`–`C5`, `G1`)
   - [`WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md`](WORLDVIEW_ISOLATION_AND_CONTAMINATION_CONTROL_DESIGN.md) (Phase 1: worldview firewall, `based_on` vs `same_as`, worldview-scoped extraction spec)
   - [`DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md`](DECLARATIVE_TBOX_AND_RULE_INFERENCE_DESIGN.md) (Phase 2: declarative TBox, deterministic rule checks, temporal validity reconciliation)
-  - `agent_clients/`, `scripts/build_agent_marketplace.py`, `tests/test_agent_marketplace_build.py`
+  - `agent_plugins/`, `scripts/build_agent_marketplace.py`, `tests/test_agent_marketplace_build.py`
 
 ---
 
 ## 1. Purpose and Scope
 
-This specification defines the canonical, vendor-neutral contract for all first-party and third-party Claire Bible `agent_client` plugins built from `agent_clients/` into `fofwisdom/claire-agents`.
+This specification defines the canonical, vendor-neutral contract for all first-party and third-party Claire Bible `agent_client` plugins built from `agent_plugins/` into `fofwisdom/claire-agents`.
 
 Previous versions (`v0.2.0` and `v0.3.0`) exposed three user-facing skills and mixed client-specific branches in `scripts/build_agent_marketplace.py`. That split caused two defects:
 
@@ -25,13 +25,13 @@ Previous versions (`v0.2.0` and `v0.3.0`) exposed three user-facing skills and m
 2. Antigravity `plugin.json` silently dropped a fourth `suggestedPrompts` entry (`T` limit of 3 prompts).
 3. Client adapters duplicated skill/subagent conditionals in Python instead of declaring harness differences as data.
 
-Starting in `v0.4.0`, every `agent_client` target renders from shared templates under `agent_clients/common/` and a declarative `[adapter]` table in `agent_clients/clients/<target>/client.toml`.
+Starting in `v0.4.0`, every `agent_client` target renders from shared templates under `agent_plugins/common/` and a declarative `[adapter]` table in `agent_plugins/clients/<target>/client.toml`.
 
 ---
 
 ## 2. Core UX Invariant: Unified `claire` + Three Subcommands (`v0.0.14`+)
 
-Versioning policy (owner decision, 2026-11-25): agent client bundles use revision-only versions (`0.0.<n>`, starting at `0.0.14` matching the `agent_clients/` commit count) and increment only the final integer on each update (`scripts/build_agent_marketplace.py` enforces `^0\.0\.[1-9]\d*$` and exact parity between `marketplace.toml` and every `client.toml`).
+Versioning policy (owner decision, 2026-11-25): agent client bundles use revision-only versions (`0.0.<n>`, starting at `0.0.14` matching the initial bundle commit count) and increment only the final integer on each update (`scripts/build_agent_marketplace.py` enforces `^0\.0\.[1-9]\d*$` and exact parity between `agent_plugins/marketplace.toml` and every `client.toml`).
 
 Every Claire Bible client plugin exposes the **unified `claire` workflow with three logical subcommands**, formatted according to the harness adapter's `skill_naming` rule:
 
@@ -77,7 +77,7 @@ When the user asks to contribute personal documents to a shared KB, theme, or fe
 
 ## 3. Declarative Adapter Contract (`[adapter]` in `client.toml`)
 
-Each target lives under `agent_clients/clients/<target>/` and declares its harness capabilities in `client.toml` under `[adapter]`. The builder (`scripts/build_agent_marketplace.py`) reads `[adapter]` rather than branching on `target == "claude"`.
+Each target lives under `agent_plugins/clients/<target>/` and declares its harness capabilities in `client.toml` under `[adapter]`. The builder (`scripts/build_agent_marketplace.py`) reads `[adapter]` rather than branching on `target == "claude"`.
 
 ### 3.1 `[adapter]` Field Specification
 
@@ -87,8 +87,8 @@ Each target lives under `agent_clients/clients/<target>/` and declares its harne
 | `agent_naming` | `"hyphen_prefix"` \| `"plugin_colon"` | `"hyphen_prefix"` writes `agents/<plugin>-extractor.md` (`claire-extractor`). `"plugin_colon"` writes `agents/extractor.md`, referenced as `<plugin>:extractor` (`claire:extractor`, lesson `T7`). |
 | `tool_prefix` | `""` \| `"mcp__claire__"` | Prefix prepended to bare MCP tool names in the `allowed-tools` frontmatter (`""` for Antigravity, `"mcp__claire__"` for Claude). For Claude the prefix is only a permission pre-approval for a server with the name `claire`. The Claude bundle does not need that name: the skills find the server by its tools, and the instructions use tool names without a prefix ([`CLAUDE_AGENT_CLIENT_DESIGN.md`](CLAUDE_AGENT_CLIENT_DESIGN.md) Section 13). |
 | `handoff_mode` | `"direct_subagent"` \| `"forked_internal_skill"` | `"direct_subagent"` instructs the top-level skill to hand `document_id` directly to the extractor subagent. `"forked_internal_skill"` routes the handoff through a hidden forked internal runner skill (`Skill(<plugin>:<internal_runner_skill>)`, lessons `T7`, `T19`). |
-| `internal_runner_skill` | Non-empty skill slug (required iff `handoff_mode == "forked_internal_skill"`) | Name of the hidden internal runner skill rendered from `agent_clients/common/runner/SKILL.md.tmpl` (for Claude: `"extract-runner"`). Must set `user-invocable: false`, `context: fork`, `agent: <extractor_ref>`, and `allowed-tools` for the 8 extractor tools. |
-| `guard_mode` | `"rules"` \| `"claude_pre_tool_use_hook"` | `"rules"` renders `rules/AGENTS.md` from `agent_clients/common/rules/AGENTS.md.tmpl`. `"claude_pre_tool_use_hook"` omits `rules/AGENTS.md` (lesson `T2`) and writes the fixed fail-closed `hooks/hooks.json` with the two `PreToolUse` guards (lessons `T8`, `T9`, `T22`, decision `CD1`). |
+| `internal_runner_skill` | Non-empty skill slug (required iff `handoff_mode == "forked_internal_skill"`) | Name of the hidden internal runner skill rendered from `agent_plugins/common/runner/SKILL.md.tmpl` (for Claude: `"extract-runner"`). Must set `user-invocable: false`, `context: fork`, `agent: <extractor_ref>`, and `allowed-tools` for the 8 extractor tools. |
+| `guard_mode` | `"rules"` \| `"claude_pre_tool_use_hook"` | `"rules"` renders `rules/AGENTS.md` from `agent_plugins/common/rules/AGENTS.md.tmpl`. `"claude_pre_tool_use_hook"` omits `rules/AGENTS.md` (lesson `T2`) and writes the fixed fail-closed `hooks/hooks.json` with the two `PreToolUse` guards (lessons `T8`, `T9`, `T22`, decision `CD1`). |
 | `supports_allowed_tools` | `true` \| `false` | When `true`, emits `argument-hint` and `allowed-tools` in user skill frontmatter and `disallowedTools` + `model: inherit` (no `tools` key, because a `tools` entry needs the server name, lesson `T20`; without Antigravity keys `subagent` / `mainAgent`, lessons `T3`, `T10`) in extractor frontmatter. When `false`, emits Antigravity frontmatter (`subagent: true`, `mainAgent: false`, `tools`). |
 | `extractor_mcp_mode` | `"per_tool_list"` \| `"inherit_mcp"` (optional, default `"per_tool_list"`) | `"per_tool_list"` declares all 8 Claire MCP tools directly in `tools: [...]`. `"inherit_mcp"` emits `tools: [send_message]` and `inheritMcp: true` (valid only when `supports_allowed_tools == false`) for harnesses such as Antigravity whose agent `tools:` registry accepts built-in components only and delegates MCP access via `inheritMcp`. |
 
@@ -105,7 +105,7 @@ For Antigravity (`target = "antigravity"`), the harness UI silently drops any `s
 
 ### 3.3 How First-Party Harnesses Implement the Same Spec
 
-All three first-party targets consume the exact same `agent_clients/common/` skill, agent, and runner templates without per-client template forks:
+All three first-party targets consume the exact same `agent_plugins/common/` skill, agent, and runner templates without per-client template forks:
 
 | Aspect | Antigravity (`antigravity`) | Claude (`claude`) | Codex / ChatGPT (`codex`) |
 | :--- | :--- | :--- | :--- |
@@ -141,7 +141,7 @@ All first-party and third-party adapters MUST preserve all four defense layers d
 
 ## 5. Conformance Build Gates (`scripts/build_agent_marketplace.py`)
 
-Every change to `agent_clients/` or `scripts/build_agent_marketplace.py` MUST pass all deterministic build gates before publication to `fofwisdom/claire-agents`:
+Every change to `agent_plugins/` or `scripts/build_agent_marketplace.py` MUST pass all deterministic build gates before publication to `fofwisdom/claire-agents`:
 
 1. **Source Hygiene (`_validate_source_tree`)**: Reject symlinks, path escapes, executable mode bits (`0o111`), and forbidden script/binary extensions (`.py`, `.sh`, `.js`, `.ts`, etc.).
 2. **Declarative `[adapter]` & Prompt Validation (`_validate_client_meta`)**: Validate every `[adapter]` key and enum value, require `internal_runner_skill` iff `handoff_mode == "forked_internal_skill"`, and enforce `1 <= len(suggested_prompts) <= 3` when `suggested_prompts` is configured.
@@ -158,12 +158,12 @@ Every change to `agent_clients/` or `scripts/build_agent_marketplace.py` MUST pa
 
 ## 6. Guidance for Third-Party Harness Implementers
 
-Third-party maintainers can add support for a new AI agent harness without forking `agent_clients/common/` templates or weakening UX and security:
+Third-party maintainers can add support for a new AI agent harness without forking `agent_plugins/common/` templates or weakening UX and security:
 
 1. **Keep the 3-Subcommand User UX**:
    - Do not invent a separate user-facing `extract` command for pending extraction. Route URLs, files, notes, and pending queue drain through `claire:ingest` (Flows A–D), re-extraction from stored `raw_text` through `claire:regenerate`, and reading + user-confirmed contribution through `claire:query`.
 2. **Declare a New Target Adapter**:
-   - Create `agent_clients/clients/<target>/client.toml` and `agent_clients/clients/<target>/README.md.tmpl`.
+   - Create `agent_plugins/clients/<target>/client.toml` and `agent_plugins/clients/<target>/README.md.tmpl`.
    - Set `[adapter]` fields (`skill_naming`, `agent_naming`, `tool_prefix`, `handoff_mode`, `internal_runner_skill`, `guard_mode`, `supports_allowed_tools`) to match how the harness names skills/agents/MCP tools and enforces tool isolation.
    - Add `<target>` to `ALLOWED_TARGETS` and wire its manifest/packaging output in `scripts/build_agent_marketplace.py` using `[adapter]` attributes rather than ad-hoc target special cases.
 3. **Preserve Option A and the 4 Defense Layers**:
@@ -171,4 +171,4 @@ Third-party maintainers can add support for a new AI agent harness without forki
    - Confine `extract_read` to an MCP-only isolated subagent with an explicit 8-tool allow list (never a deny list). If the harness supports deterministic pre-tool hooks, enforce isolation with a fail-closed hook; if the harness cannot isolate subagents or hooks, require `readonly` OAuth scope so extraction reads are blocked on the server.
    - Keep `scripts/build_agent_marketplace.py` free of executable scripts inside plugin bundles unless an explicit owner-approved constant hook (matching `CD1`) is required for deterministic Layer 1 enforcement.
 4. **Verify Against Conformance Gates**:
-   - Run `.venv/bin/python scripts/build_agent_marketplace.py --source agent_clients --out /tmp/claire-agents-check --check --mcp-tools-file src/claire/api/mcp_tools.py` and `.venv/bin/pytest -q tests/test_agent_marketplace_build.py`.
+   - Run `.venv/bin/python scripts/build_agent_marketplace.py --source agent_plugins --out /tmp/claire-agents-check --check --mcp-tools-file src/claire/api/mcp_tools.py` and `.venv/bin/pytest -q tests/test_agent_marketplace_build.py`.

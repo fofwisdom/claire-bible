@@ -40,8 +40,25 @@ MCP_DESCRIPTION = (
     "client-extraction tools "
     "(`extract_spec`, `extract_stage`, `extract_queue`, `extract_claim`, `extract_release`, `extract_read`, `extract_submit`), "
     "and adapter-recovery tools "
-    "(`adapter_guide`, `adapter_submit`, `adapter_submission_list`, `adapter_submission_get`)."
+    "(`adapter_guide`, `adapter_submit`, `adapter_submission_list`, `adapter_submission_get`).\n\n"
+    "### Adapter Recovery (`adapter_recovery`)\n"
+    "On `stage_failed` from `POST /api/v1/extraction/stage` or MCP `extract_stage` (both new `url` staging and `document_id` with `refetch=True`), "
+    "`error.details.adapter_recovery` (REST) or `adapter_recovery` (MCP) includes existing keys "
+    "(`eligible`, `failed_url`, `host`, `failure_reason`, `guide_tool`, `submit_tool`, `sanitized_dom_outline`) plus:\n"
+    "- `failure_class`: `\"ssrf_blocked\"`, `\"tombstoned\"`, `\"access_denied\"`, `\"not_found\"`, `\"bot_challenge\"`, `\"paywall\"`, `\"ssl_error\"`, `\"media_unsupported\"`, `\"timeout\"`, `\"thin_content\"`, or `\"fetch_error\"`.\n"
+    "- `step_diagnostics`: prose-free list of `{\"step\": str, \"outcome\": \"ok\"|\"http_error\"|\"thin\"|\"blocked\"|\"low_quality\"|\"error\"|\"skipped\", \"http_status\": int | None, \"reason\": str | None}` (`step`: `static`, `scrapling`, `cdp`, `vlm`, or `adapter:<name>`; `reason`: fixed/sanitized diagnostic code only or `null`)."
 )
+
+_OPERATION_DESCRIPTION_SUFFIXES: dict[RouteKey, str] = {
+    ("POST", "/api/v1/extraction/stage"): (
+        " On `stage_failed` for both new `url` staging and `document_id` with `refetch=True`, "
+        "`error.details.adapter_recovery` includes `eligible`, `failed_url`, `host`, `failure_reason`, "
+        "`guide_tool`, `submit_tool`, `sanitized_dom_outline`, `failure_class` "
+        "(`ssrf_blocked`, `tombstoned`, `access_denied`, `not_found`, `bot_challenge`, `paywall`, "
+        "`ssl_error`, `media_unsupported`, `timeout`, `thin_content`, `fetch_error`), "
+        "and prose-free `step_diagnostics` entries (`step`, `outcome`, `http_status`, `reason`; `step` is `static`, `scrapling`, `cdp`, `vlm`, or `adapter:<name>`)."
+    ),
+}
 
 TAG_DESCRIPTIONS: dict[str, str] = {
     "System & Identity": "Health checks and caller authentication metadata.",
@@ -304,10 +321,11 @@ def generate_v1_openapi_spec(
         for err_status in spec.extra_statuses:
             responses[str(err_status)] = _error_response_entry(err_status)
 
+        description = spec.description + _OPERATION_DESCRIPTION_SUFFIXES.get((spec.method, spec.path), "")
         operation: dict[str, Any] = {
             "tags": [spec.tag],
             "summary": spec.summary,
-            "description": spec.description,
+            "description": description,
             "operationId": spec.operation_id,
             "x-claire-access": rule.access,
             "x-claire-surface": rule.surface,

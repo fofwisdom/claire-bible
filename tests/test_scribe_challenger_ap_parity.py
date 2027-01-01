@@ -233,7 +233,7 @@ def test_docs_api_and_mcp_guide_and_http_contract_synchronized() -> None:
     contract = (REPO_ROOT / "docs" / "implementation" / "API_HTTP_CONTRACT.md").read_text(encoding="utf-8")
 
     # API_AND_MCP_GUIDE.md checks against implemented _MCP_TOOL_SPECS and CaseDigestResponse/scribe_media.
-    assert "v0.0.29" in guide and "v0.0.28" not in guide
+    assert "agent_plugins/marketplace.toml" in guide and "v0.0.28" not in guide and "v0.0.27" not in guide
     assert "40종" in guide and "36종" not in guide and "32종" not in guide
     assert "SVG/Lottie" not in guide
     assert "problem_and_evidence" not in guide
